@@ -621,6 +621,9 @@ function rangeGet(url, range, signal, hops = 0) {
       resolve({ res, url });
     });
     req.on('error', reject);
+    // A connection that goes silent (CDN hiccup) would otherwise hang the whole download forever: after 60 s with no
+    // data it is dropped, and the piece is retried from where it stopped.
+    req.setTimeout(Number(process.env.DUET_DL_STALL_MS) || 60000, () => req.destroy(new Error('connection stalled')));
     signal?.addEventListener('abort', () => req.destroy(new LlamaError('Stopped.', { hint: 'aborted' })), { once: true });
   });
 }
