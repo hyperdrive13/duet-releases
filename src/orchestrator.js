@@ -43,7 +43,7 @@ function agentsSection(brain) {
     'You can create your own agents: specialists with their own role, instructions and tools that run on this PC with the same access as you. ' +
     'create_agent saves one for reuse, run_agent hands a saved agent a task, spawn_agent starts a one-off helper, list_agents shows them. ' +
     'Use agents to split big jobs, research in depth, or check your work from a second angle; read their reports and decide what to do. ' +
-    'Agents cannot create agents themselves.' +
+    'Agents cannot create agents themselves, but every agent sees who else is working (the registry) and can message the others with send_message; you can too. Search your long-term memory with search_memory.' +
     // No run counts here: they would change the system prompt after every agent run (list_agents shows them).
     (agents.length ? '\nAgents you have created:\n' + agents.map((a) => `- ${a.name}: ${a.role || a.instructions.slice(0, 100)}`).join('\n') : '\nYou have not created any agents yet.');
 }
@@ -94,6 +94,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
   const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
   return [
     `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
+    brain?.strand ? brain.strand.creatorSection() : '',
     identityLine(brain),
     toolsLine,
     `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
@@ -333,7 +334,12 @@ class TurnRunner {
   quietTools() {
     const c = this.local.cfg();
     if (c.kind !== 'llamacpp' || c.tools === 'off' || this.local.textTools?.has(c.model)) return {};
-    return { tools: [...require('./local').TOOL_DEFS, ...(this.useBrain ? AGENT_TOOL_DEFS : [])], toolChoice: 'none' };
+    return { tools: [...require('./local').TOOL_DEFS, ...(this.useBrain ? this.headToolDefs() : [])], toolChoice: 'none' };
+  }
+
+  /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry. */
+  headToolDefs() {
+    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : [])];
   }
 
   localSystem(takingOverFor) {
@@ -343,13 +349,14 @@ class TurnRunner {
   /** Keeps the local model's history inside its context window by summarising the oldest part. */
   async compactLocalHistory() {
     const sess = this.chat.sessions.local;
-    const budgetChars = this.local.cfg().ctx * 4 * 0.5; // ~4 chars/token, half the window for history
+    const budgetChars = this.local.cfg().ctx * 4 * (Number(this.settings.compactRatio) || 0.5); // ~4 chars/token, half the window for history
     const size = () => sess.messages.reduce((n, m) => n + String(m.content || '').length, 0);
-    if (size() <= budgetChars || sess.messages.length < 4) return;
+    if (size() <= budgetChars || sess.messages.length < Math.max(2, Number(this.settings.compactKeep) || 4)) return;
     const act = this.activity('Compacting the local model\'s history', { model: 'local', chatId: this.chat.id });
     try {
-      const keep = sess.messages.slice(-4);
-      const old = sess.messages.slice(0, -4).map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+      const K = Math.max(2, Number(this.settings.compactKeep) || 4);
+      const keep = sess.messages.slice(-K);
+      const old = sess.messages.slice(0, -K).map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
       const s = await this.local.summarize(old, { signal: this.abort.signal });
       sess.messages = [{ role: 'user', content: `[Summary of our earlier conversation]\n${s.text}` }, { role: 'assistant', content: 'Understood.' }, ...keep];
       sess.compactions = (sess.compactions || 0) + 1;
@@ -368,7 +375,15 @@ class TurnRunner {
     let delta = '';
     if (this.useBrain && this.brain?.localBriefing) { try { delta = this.brain.localBriefing().delta; } catch { /* the snapshot has it all */ } }
     const takeover = takingOverFor ? `[${NAME[takingOverFor]} is unavailable right now, so you are taking over its part in this conversation.]\n\n` : '';
-    const prompt = takeover + delta + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
+    // The strand: who else is working (registry + unread mail) and the memories recalled for this message. They go
+    // with the message, not the system prompt, so the cached prefix stays the same.
+    let strandText = '';
+    const strand = this.useBrain ? this.brain?.strand : null;
+    if (strand) {
+      try { strand.setAgent(localName(this.brain), { role: 'head (the local model)', status: 'working', task: String(body).slice(0, 160), parent: null }); } catch { /* registry busy */ }
+      try { strandText = strand.registryTable(localName(this.brain)) + await strand.recallBlock(body); } catch { /* recall unavailable */ }
+    }
+    const prompt = takeover + delta + strandText + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
     // Images go in once per turn, with the message that first carries the user's request.
     let images = [];
     if (!this.imagesSent && this.attached.some((a) => a.image) && prompt.includes(this.noteLocal)) {
@@ -415,7 +430,7 @@ class TurnRunner {
         const r2 = await this.local.runAgent({
           ...common, system: this.localSystem(takingOverFor),
           history: [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }],
-          prompt: SELF_CHECK_PROMPT, maxSteps: 15,
+          prompt: SELF_CHECK_PROMPT, maxSteps: Number(this.settings.selfCheckSteps) || 15,
         });
         add(r2.usage);
         this.recordUsage('local', entry, { modelName: r2.modelName, input: r2.usage.input, output: r2.usage.output });
@@ -438,8 +453,9 @@ class TurnRunner {
       }
     }
     speed.finish(totals);
+    if (strand) { try { strand.setAgent(localName(this.brain), { status: 'idle', lastResult: String(text).slice(0, 300) }); } catch { /* registry busy */ } }
     const { clean } = extractMemoryOps(text);
-    sess.messages.push({ role: 'user', content: clip(prompt, 8000) }, { role: 'assistant', content: clip(clean, 8000) });
+    sess.messages.push({ role: 'user', content: clip(prompt, Number(this.settings.historyClip) || 8000) }, { role: "assistant", content: clip(clean, Number(this.settings.historyClip) || 8000) });
     return this.done(entry, text, 'local');
   }
 
@@ -495,6 +511,7 @@ class TurnRunner {
     return {
       workspace: this.settings.projectDir || this.workspace,
       signal: this.abort.signal,
+      maxSteps: Number(agentName ? this.settings.subAgentSteps : this.settings.agentMaxSteps) || (agentName ? 25 : 50),
       onDelta: agentName ? null : (text) => {
         if (text === '\u0000reset') { entry.text = ''; this.send('reset', { entryId: entry.id }); return; }
         entry.text += text; this.send('delta', { entryId: entry.id, text });
@@ -507,13 +524,14 @@ class TurnRunner {
         this.send('tool', { entryId: entry.id, tool: tt });
       },
       approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }) : null,
-      extraTools: agentName || !this.useBrain || this.local.cfg().tools === 'off' ? null : { defs: AGENT_TOOL_DEFS, run: (name, args) => this.agentTool(name, args, entry) },
+      extraTools: agentName || !this.useBrain || this.local.cfg().tools === 'off' ? null : { defs: this.headToolDefs(), run: (name, args) => this.agentTool(name, args, entry) },
     };
   }
 
   /** Runs the agent tools the local model calls. */
   async agentTool(name, args, entry) {
     try {
+      if (this.brain?.strand && ['search_memory', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
         return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}`).join('\n') : 'No agents yet.' };
@@ -535,19 +553,29 @@ class TurnRunner {
   async runSubAgent(def, task, entry) {
     const label = def.name === 'helper' ? `helper (${String(def.role).slice(0, 40)})` : def.name;
     const act = this.activity(`Agent ${label} is working`, { model: 'local', chatId: this.chat.id });
+    const strand = this.useBrain ? this.brain?.strand : null;
+    if (strand) { try { strand.setAgent(label, { role: def.role || 'agent', status: 'working', task: task.slice(0, 160), parent: localName(this.brain) }); } catch { /* registry busy */ } }
     try {
       const system = [
         `You are "${label}", an agent created by ${localName(this.brain)} (the user's local model) inside Duet, running on the user's Windows PC.`,
+        strand ? strand.creatorSection() : '',
         def.role ? `Your role: ${def.role}` : '',
         def.instructions || '',
         `You can use these tools on this PC: ${def.tools.join(', ')}. Commands run with the user's rights. Work on the task you are given, check your results, ` +
         'and finish with a concise report: what you did, what you found, and anything that needs a decision.',
         this.useBrain ? this.brain.buildContext('local').split('## Memories')[1] ? '## What you know about the user' + this.brain.buildContext('local').split('## Memories')[1] : '' : '',
       ].filter(Boolean).join('\n\n');
-      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt: task, maxSteps: 25, allowedTools: def.tools });
+      // Sub-agents get the strand's memory search and mailbox (not agent creation), and see the registry.
+      const subTools = strand ? { defs: strand.toolDefs({ head: false }), run: (n, a) => strand.runTool(n, a, label) } : null;
+      const prompt = (strand ? strand.registryTable(label) : '') + task;
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: Number(this.settings.subAgentSteps) || 25, allowedTools: def.tools, extraTools: subTools });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
+      if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }
       return { output: `Report from agent ${label}:\n${r.text || '(no report)'}` };
+    } catch (e) {
+      if (strand) { try { strand.setAgent(label, { status: 'failed', lastResult: e.message }); } catch { /* registry busy */ } }
+      throw e;
     } finally { act.end(); }
   }
 
@@ -773,7 +801,22 @@ class TurnRunner {
       const usedTools = this.turn.entries.some((e) => e.model === 'local' && e.tools?.some((t) => t.status === 'done'));
       if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
       else if (this.settings.localReflect !== false && this.brain.noteReflect(Number(this.settings.localReflectEvery) || 5)) this.reflect().catch((e) => console.error('reflection failed', e));
+      // The strand's loop pass (distill skills, fold, commit), in the background on the background profile.
+      const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
+      if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
     }
+  }
+
+  async strandPass() {
+    const strand = this.brain.strand;
+    const act = this.activity(`${this.localLabel()} is distilling what it learned`, { model: 'local' });
+    try {
+      const recent = this.turn.entries.filter((e) => e.model === 'local').map((e) => `${(e.tools || []).map((t) => `[tool ${t.name} ${JSON.stringify(t.args || {}).slice(0, 300)} → ${t.status}]`).join('\n')}\n${e.text || ''}`).join('\n\n');
+      const ask = async (system, prompt) => require('./local').cleanModelText((await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+      const report = await strand.loopPass({ ask, recent: `USER: ${String(this.prompt).slice(0, 2000)}\n\n${recent}` });
+      if (report?.skills?.length) this.emit({ type: 'brain-changed', notes: report.skills.map((n) => ({ op: 'skill', name: n, by: 'local' })) });
+      return report;
+    } finally { act.end(); }
   }
 
   /** Background self-questioning about the user: insights go to its private memory, open questions to the Brain. */
@@ -787,7 +830,7 @@ class TurnRunner {
         'about them that would help me help them better? Reply with ONLY a JSON object, no prose: ' +
         '{"insights":[{"name":"kebab-slug","type":"user|project|feedback","description":"one line","body":"the insight and how it helps"}],' +
         '"questions":["a question you would like to ask the user"]} with at most 3 of each (use [] when there is nothing new).\n\n' + recent;
-      const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools() });
+      const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools(), role: "background" });
       const text = require('./local').cleanModelText(r.content);
       const m = /\{[\s\S]*\}/.exec(text);
       let j = null;
@@ -817,13 +860,13 @@ class TurnRunner {
         'Not "Claude", "Gemini", "Local", "Assistant" or your model name. One or two words. ' +
         'Reply with ONLY a JSON object, no prose and no code fence: {"name": "...", "reason": "one or two sentences, in first person, on why"}';
       for (let attempt = 0; attempt < 2; attempt++) {
-        const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools() });
+        const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools(), role: "background" });
         const text = require('./local').cleanModelText(r.content);
         const m = /\{[\s\S]*\}/.exec(text);
         let j = null;
         try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
         const name = String(j?.name || '').replace(/["'`*_]/g, '').trim();
-        if (name && name.length <= 32 && !/^(claude|gemini|chatgpt|grok|local|assistant)$/i.test(name) && !/qwen|huihui|gguf/i.test(name)) {
+        if (name && name.length <= 32 && !/^(claude|gemini|chatgpt|grok|local|assistant)$/i.test(name) && !/qwen|huihui|gguf|heretic|abliterat|uncensor|hermes/i.test(name)) {
           const id = this.brain.setIdentity({ name, reason: j.reason || '', model: this.local.cfg().model });
           try { this.brain.writeContext(this.workspace); } catch { /* next turn */ }
           this.emit({ type: 'identity-changed', identity: id });

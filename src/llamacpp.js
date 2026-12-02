@@ -170,6 +170,8 @@ class LlamaCpp {
     };
     const v = /version:\s*([^\r\n]+)/.exec((await run(exe, ['--version'], { timeout: 20000 })).err + '') || null;
     f.version = v ? v[1].trim() : null;
+    // Every option this build has, for the Control panel and for applying its overrides.
+    f.catalog = require('./llama-flags').parseHelp(text);
     this.helpCache.set(key, f);
     return f;
   }
@@ -370,7 +372,25 @@ class LlamaCpp {
     const p = s.localParams || {};
     if (n(p.main_gpu) != null) a.push('-mg', String(n(p.main_gpu)));
     a.push(...splitArgs(s.llamaExtraArgs));
+    // Control panel: any llama-server option, set by you, replaces Duet's own value for it.
+    if (s.llamaFlags && Object.keys(s.llamaFlags).length && f.catalog) return require('./llama-flags').applyOverrides(a, s.llamaFlags, f.catalog);
     return a;
+  }
+
+  /** The exact command line the next start would use (Control panel preview). */
+  async commandLine(name) {
+    const model = this.resolve(name);
+    if (!model) return null;
+    const args = await this.args(model, Number(this.s().llamaPort) || this.port || 8079);
+    return [this.exe(), ...args].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(' ');
+  }
+
+  /** Live server state for the Control panel: /props, /slots and /metrics (each may be off in the server). */
+  async live() {
+    if (!this.running()) return { running: false };
+    const get = async (p, text) => { try { const r = await fetch(`${this.url}${p}`); if (!r.ok) return null; return text ? r.text() : r.json(); } catch { return null; } };
+    const [props, slots, metrics] = await Promise.all([get('/props'), get('/slots'), get('/metrics', true)]);
+    return { running: true, url: this.url, model: this.model?.name, props, slots, metrics, vram: this.vram };
   }
 
   /**

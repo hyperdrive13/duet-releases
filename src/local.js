@@ -248,7 +248,7 @@ async function fetchUrl(url, offset = 0) {
   return `URL: ${r.url}\nStatus: ${r.status}\n\n${chunk}${more}`;
 }
 
-async function executeTool(name, args, { workspace, signal, onOutput }) {
+async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
   const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
   try {
     if (name === 'run_command') {
@@ -267,6 +267,7 @@ async function executeTool(name, args, { workspace, signal, onOutput }) {
     }
     if (name === 'write_file') {
       const p = abs(args.path);
+      if (protect && protect(p)) return { output: `Refused: ${p} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, String(args.content ?? ''), 'utf8');
       return { output: `Wrote ${Buffer.byteLength(String(args.content ?? ''))} bytes to ${p}` };
@@ -320,7 +321,24 @@ function llamaParams(c, think) {
   return out;
 }
 
-/** Ollama /api/show → { name, defaults: {temperature: 0.6, stop: [...]}, maxCtx, capabilities, family, params, quant }. */
+/**
+ * Control panel: the role's request profile (every llama-server sampling field) on top of Duet's own values.
+ * "head" = chat replies, agents and the self-check; "background" = reflection, naming, titles, summaries.
+ * A background job's own token cap and thinking switch still win (titles must stay short).
+ */
+function applyRoleProfile(body, settings, role, { maxTokens, think } = {}) {
+  const prof = settings.llamaRequest?.[role];
+  if (!prof || !Object.keys(prof).length) return body;
+  const extra = require('./llama-flags').requestBody(prof);
+  const kw = { ...(body.chat_template_kwargs || {}), ...(extra.chat_template_kwargs || {}) };
+  if (think === false || think === true) kw.enable_thinking = think;
+  Object.assign(body, extra);
+  if (Object.keys(kw).length) body.chat_template_kwargs = kw;
+  if (maxTokens) body.max_tokens = maxTokens;
+  return body;
+}
+
+/** Ollama /api/show →{ name, defaults: {temperature: 0.6, stop: [...]}, maxCtx, capabilities, family, params, quant }. */
 function parseShow(r, name) {
   const defaults = {};
   for (const line of String(r?.parameters || '').split('\n')) {
@@ -388,13 +406,18 @@ class LocalModel {
   llamaStatus(c) {
     const L = this.llama;
     const installed = L.installed();
-    const models = L.models().map((m) => ({ name: m.name, size: m.size, quant: (/[-_.:](I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|MXFP4)\b/i.exec(m.name) || [])[1]?.toUpperCase() || null, source: m.source, vision: !!m.mmproj }));
+    // Uncensored only (Models → Control): other models stay on disk but aren't offered. Embedding models are kept
+    // for the memory system. The selected model always shows, so it can be switched away from.
+    const { isUncensored, isEmbedding } = require('./model-catalog');
+    const only = this.getSettings().uncensoredOnly !== false;
+    const models = L.models().filter((m) => !only || isUncensored(m.name) || isUncensored(m.path) || isEmbedding(m.name) || m.name === c.model).map((m) => ({ name: m.name, size: m.size, quant: (/[-_.:](I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|MXFP4)\b/i.exec(m.name) || [])[1]?.toUpperCase() || null, source: m.source, vision: !!m.mmproj }));
     const v = L.version();
     return {
       running: installed, // ready to use: the server starts when a model is needed
       serverUp: L.running(), port: L.port, kind: c.kind, url: L.url || '', installed,
       version: v?.build || null, backend: v?.backend || null, exe: L.exe(), custom: !!String(this.getSettings().llamaPath || '').trim(),
       models, model: c.model, modelsDir: L.modelsDir(), elevated: isElevated(),
+      hidden: only ? L.models().length - models.length : 0, uncensoredOnly: only,
     };
   }
 
@@ -618,7 +641,7 @@ class LocalModel {
     }
   }
 
-  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0 }) {
+  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null }) {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     if (c.kind === 'ollama') await this.ensureServer();
@@ -633,6 +656,7 @@ class LocalModel {
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
       : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+    if (!isOllama) applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
     let r;
     try {
       r = await longPost(url, body, signal);
@@ -715,7 +739,7 @@ class LocalModel {
    * Agent loop: the model may call tools until it gives a final answer.
    * @returns {Promise<{text: string, usage: object, steps: number}>}
    */
-  async runAgent({ system, history = [], prompt, workspace, onDelta, onThinking, onUsage, onTool, onOutput, approve, signal, maxSteps = 50, extraTools = null, allowedTools = null, images = [] }) {
+  async runAgent({ system, history = [], prompt, workspace, onDelta, onThinking, onUsage, onTool, onOutput, approve, signal, maxSteps = 50, extraTools = null, allowedTools = null, images = [], role = null }) {
     // extraTools: { defs, run(name, args, { id }) } for things like agents; allowedTools restricts the built-in tools.
     const toolDefs = [...TOOL_DEFS.filter((t) => !allowedTools || allowedTools.includes(t.name)), ...(extraTools?.defs || [])];
     const c = this.cfg();
@@ -736,7 +760,7 @@ class LocalModel {
     for (let step = 1; step <= maxSteps; step++) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
       const tools = c.tools === 'off' || textMode ? null : toolDefs;
-      const r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal });
+      const r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
       usage.input += r.usage.input; usage.output += r.usage.output;
       usage.evalMs += r.usage.evalMs || 0; usage.promptMs += r.usage.promptMs || 0;
       if (r.noTools && c.tools !== 'off' && !textMode) {
@@ -767,7 +791,7 @@ class LocalModel {
           if (call.name === 'run_command') onOutput?.({ id, start: true, command: call.args?.command, cwd: call.args?.cwd || workspace });
           const extra = extraTools?.defs?.some((d) => d.name === call.name);
           if (!extra && !toolDefs.some((d) => d.name === call.name)) result = { output: `Tool ${call.name} is not available here.`, exitCode: -1 };
-          else result = extra ? await extraTools.run(call.name, call.args || {}, { id }) : await executeTool(call.name, call.args || {}, { workspace, signal, onOutput: (t) => onOutput?.({ id, text: t }) });
+          else result = extra ? await extraTools.run(call.name, call.args || {}, { id }) : await executeTool(call.name, call.args || {}, { workspace, signal, protect: this.protect || null, onOutput: (t) => onOutput?.({ id, text: t }) });
           if (call.name === 'run_command') onOutput?.({ id, end: true, exitCode: result.exitCode });
           onTool?.({ id, name: call.name, args: call.args, status: result.exitCode && result.exitCode !== 0 ? 'error' : 'done', output: result.output, exitCode: result.exitCode });
         }
@@ -786,9 +810,9 @@ class LocalModel {
       const r = await this.chatOnce({
         messages: [
           { role: 'system', content: 'You compress conversations into handoff briefs. Output only the brief.' },
-          { role: 'user', content: `${instruction || 'Compact this conversation into a handoff brief of at most 400 words. Keep every fact about the user, decisions made, open questions, file paths, commands, code identifiers and numbers. Drop pleasantries and repetition.'}\n\n---\n${text}` },
+          { role: "user", content: `${instruction || 'Compact this conversation into a handoff brief of at most 400 words. Keep every fact about the user, decisions made, open questions, file paths, commands, code identifiers and numbers. Drop pleasantries and repetition.'}\n\n---\n${text}` },
         ],
-        signal,
+        signal, role: "background",
       });
       if (cleanModelText(r.content)) return { text: cleanModelText(r.content), by: 'model', usage: r.usage };
     } catch (e) {

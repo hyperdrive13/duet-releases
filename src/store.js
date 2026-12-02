@@ -99,8 +99,45 @@ class Store {
       grokModel: '',
       chatgptDailyBudget: 0,
       grokDailyBudget: 0,
+      // ---- Duet multimodel spec (modded build) ----
+      uncensoredOnly: true,       // Models list offers only uncensored / abliterated builds (Models → Control)
+      llamaFlags: {},             // any llama-server option → value; replaces Duet's own value for it
+      llamaRequest: { head: {}, background: {} }, // per-request sampling profiles by role
+      controlPresets: {},         // named snapshots of the whole Control panel
+      agentMaxSteps: 50,          // tool steps per local answer
+      subAgentSteps: 25,          // tool steps per sub-agent run
+      selfCheckSteps: 15,         // tool steps the self-check may use
+      compactRatio: 0.5,          // share of the context the history may fill before it is summarised
+      compactKeep: 4,             // newest messages kept word for word when compacting
+      historyClip: 8000,          // characters kept per stored message
+      contextBudget: 20000,       // memory briefing bytes for Gemini
+      contextBudgetBig: 90000,    // memory briefing bytes for the other models
+      // The Möbius strand (memory core)
+      memoryMode: 'recall',       // 'recall': core memories briefed, the rest recalled per message; 'full': every memory briefed (stock)
+      memoryRecallK: 6,           // memories recalled per message
+      memoryRecallBytes: 6000,    // most bytes of recalled memory per message
+      memoryEmbedModel: '',       // GGUF for meaning search (blank = keyword search only)
+      memoryEmbedGpuLayers: 0,    // 0 = the embedding model runs on the CPU and leaves the GPU to the head model
+      memoryEmbedCtx: 8192,
+      memoryEmbedPooling: 'last',
+      memoryWeightKeyword: 1,
+      memoryWeightVector: 1.2,
+      memoryWeightStrength: 0.3,
+      memoryHalfLifeDays: 30,     // an unused memory's strength halves this often
+      memoryFollowLinks: true,    // recall follows [[links]] and rare shared tags one step
+      memoryLoop: true,           // background loop pass: distill skills, fold, commit
+      memoryLoopEvery: 3,         // local replies between loop passes
+      memoryDistill: true,
+      memoryGit: true,            // git history of the brain folder (needs git)
+      memoryCap: 400,             // above this, the weakest non-core memories are tagged #fading
       ...saved,
     };
+    // First run of the modded build: no silent updates (an official update would replace this build), no Ollama.
+    if (!this.settings.moddedMigrated) {
+      Object.assign(this.settings, { moddedMigrated: 1, autoUpdate: false, llamaUseOllamaModels: false, uncensoredOnly: true });
+      if (this.settings.localKind === 'ollama') this.settings.localKind = 'llamacpp';
+      try { this.write(this.settingsFile, this.settings); } catch { /* next save */ }
+    }
     fs.mkdirSync(this.workspace, { recursive: true });
     this.chats = this.read(this.chatsFile, []);
     // Turns that were running when the app closed can't be resumed.

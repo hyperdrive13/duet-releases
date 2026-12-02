@@ -136,6 +136,20 @@ contextBridge.exposeInMainWorld('duet', {
     log: () => ipcRenderer.invoke('llama:log'),
     autotune: () => ipcRenderer.invoke('llama:autotune'),
   },
+  control: {
+    catalog: () => ipcRenderer.invoke('control:catalog'),
+    preview: () => ipcRenderer.invoke('control:preview'),
+    live: () => ipcRenderer.invoke('control:live'),
+    restart: () => ipcRenderer.invoke('control:restart'),
+    testTools: () => ipcRenderer.invoke('control:testTools'),
+  },
+  strand: {
+    stats: () => ipcRenderer.invoke('strand:stats'),
+    setCreator: (text) => ipcRenderer.invoke('strand:setCreator', text),
+    history: () => ipcRenderer.invoke('strand:history'),
+    recall: (q) => ipcRenderer.invoke('strand:recall', q),
+    clearMail: () => ipcRenderer.invoke('strand:clearMail'),
+  },
   capacity: {
     status: () => ipcRenderer.invoke('capacity:status'),
     reset: (model) => ipcRenderer.invoke('capacity:reset', model),

@@ -46,7 +46,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 nativeTheme.themeSource = 'dark';
 
-let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys;
+let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand;
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -563,6 +563,34 @@ function registerRest() {
     if (!store.settings.localModel || store.settings.localKind === 'llamacpp' && !llama.resolve(store.settings.localModel)) store.saveSettings({ localModel: r.name });
     return r;
   }));
+  // ---- Models → Control (modded build) ----
+  ipcMain.handle("strand:stats", () => strand.stats());
+  ipcMain.handle("strand:setCreator", (_e, text) => strand.setCreator(text));
+  ipcMain.handle("strand:history", () => strand.history(40));
+  ipcMain.handle("strand:recall", async (_e, q) => (await strand.recall(String(q || ""))).map((h) => ({ name: h.m.name, description: h.m.description, score: h.score, via: h.via || null })));
+  ipcMain.handle("strand:clearMail", () => { require("fs").writeFileSync(strand.mailFile, "[]"); return true; });
+  ipcMain.handle('control:catalog', async () => {
+    const { REQUEST_FIELDS } = require('./llama-flags');
+    const { CATALOG } = require('./model-catalog');
+    let flags = null, version = null;
+    if (llama.installed()) { try { const f = await llama.flags(); flags = f.catalog; version = f.version; } catch { /* not runnable */ } }
+    return { flags, version, request: REQUEST_FIELDS, models: CATALOG, installed: llama.installed() };
+  });
+  ipcMain.handle('control:preview', async () => { try { return await llama.commandLine(store.settings.localModel); } catch (e) { return 'Error: ' + e.message; } });
+  ipcMain.handle('control:live', () => llama.live());
+  ipcMain.handle('control:restart', async () => { await llama.stop(); if (store.settings.localModel) await local.ensureServer(); emit({ type: 'local-changed' }); return llama.live(); });
+  ipcMain.handle('control:testTools', async () => {
+    // One call with a probe tool: a model whose template and tool parser work answers with a clean tool call.
+    const probe = { name: 'probe_tool', description: 'Diagnostic tool. Call it exactly once.', parameters: { type: 'object', properties: { word: { type: 'string' }, number: { type: 'integer' } }, required: ['word', 'number'] } };
+    const t0 = Date.now();
+    try {
+      const r = await local.chatOnce({ messages: [{ role: 'user', content: 'Call probe_tool with word="duet" and number=42. Do not write anything else.' }], tools: [probe], role: 'head' });
+      const call = r.toolCalls[0];
+      const ok = !!call && call.name === 'probe_tool' && call.args?.word === 'duet' && Number(call.args?.number) === 42;
+      const viaText = !call && /<tool_call>/.test(r.content);
+      return { ok, viaText, call: call || null, content: String(r.content || '').slice(0, 800), ms: Date.now() - t0, usage: r.usage };
+    } catch (e) { return { ok: false, error: e.message, hint: e.hint, ms: Date.now() - t0 }; }
+  });
   ipcMain.handle('llama:stop', async () => { await llama.stop(); emit({ type: 'local-changed' }); return true; });
   ipcMain.handle('llama:log', () => { try { return require('fs').readFileSync(llama.logFile, 'utf8').split(/\r?\n/).slice(-80).join('\n'); } catch { return ''; } });
   ipcMain.handle('llama:autotune', () => llamaRun('tune', 'Auto-tuning the local model', async (p, signal) => {
@@ -803,11 +831,16 @@ app.whenReady().then(() => {
   // The memory loop's events go to the window (the live view), and crossing over can be switched off in Settings.
   brain.onActivity = (e) => { emit({ type: 'memory-activity', event: e }); if (['crossed', 'kept', 'merged'].includes(e.type)) { try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ } } };
   brain.allowCrossing = () => store.settings.memoryCrossing !== false;
+  brain.getSettings = () => store.settings;
   usage = new Usage(app.getPath('userData'), { brain });
   keys = new Keys(app.getPath('userData'), safeStorage);
   limits = new Limits(app.getPath('userData'), { getSettings: () => store.settings, todayTokens: (mdl) => usage.todayTokens(mdl), notify: notifyLimit });
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
+  // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
+  strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
+  brain.strand = strand;
+  local.protect = (p) => strand.isProtected(p);
   artifacts = new Artifacts(app.getPath('userData'));
   protocol.handle(ARTIFACT_SCHEME, (req) => {
     const u = new URL(req.url);
@@ -848,7 +881,7 @@ app.on('second-instance', () => showMain());
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { llama?.stopNow(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { llama?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
 process.on('exit', () => { try { llama?.stopNow(); } catch { /* gone */ } });
 
 app.on('before-quit', (e) => {

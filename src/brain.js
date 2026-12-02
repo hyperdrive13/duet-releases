@@ -1069,20 +1069,24 @@ class Brain {
    * in one turn).
    */
   localBriefing({ rebase = false, noRebase = false, maxDeltaTokens = 1500 } = {}) {
-    const all = this.listMemories();
-    const blocks = new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
-    if (!this.localSnap || (rebase && !noRebase)) this.rebaseLocal(all, blocks);
+    const all = this.localSet(this.listMemories());
+    const blocks = new Map(all.filter((m) => m.scope.includes("local")).map((m) => [m.name, this.memoryBlock(m)]));
+    const mode = this.strand ? this.strand.mode() : "full";
+    if (!this.localSnap || this.localSnap.mode !== mode || (rebase && !noRebase)) this.rebaseLocal(all, blocks);
     let d = this.localDelta(blocks);
     if (!noRebase && d.tokens > maxDeltaTokens) { this.rebaseLocal(all, blocks); d = this.localDelta(blocks); }
     return { base: this.localSnap.text, delta: d.text, changes: d.count, deltaTokens: d.tokens, snapshotAt: this.localSnap.at };
   }
-  rebaseLocal(all = this.listMemories(), blocks = null) {
+  rebaseLocal(all = this.localSet(this.listMemories()), blocks = null) {
+    all = this.localSet(all);
     blocks ||= new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
     const hadSnap = !!this.localSnap;
-    this.localSnap = { text: this.buildContextText('local', all), blocks: new Map(blocks), at: Date.now() };
+    this.localSnap = { text: this.buildContextText("local", all), blocks: new Map(blocks), at: Date.now(), mode: this.strand ? this.strand.mode() : "full" };
     if (hadSnap) this.log({ type: 'rebased', model: 'local', count: blocks.size, tokens: Math.round(this.localSnap.text.length / 3.6) });
     return this.localSnap;
   }
+  /** Strand recall mode: only core memories sit in the local model's cached briefing; the rest are recalled per message. */
+  localSet(all) { return this.strand && this.strand.mode() === "recall" ? all.filter((m) => this.strand.isCore(m)) : all; }
   localDelta(blocks) {
     const snap = this.localSnap.blocks;
     const fresh = [], removed = [];
@@ -1125,7 +1129,8 @@ class Brain {
       `## Memories\n`; // no count here: it would change the start of the briefing with every new memory
     // Compact, and in a stable order (oldest first, so a new memory goes at the end): models that cache what they
     // have read (llama.cpp, Claude) reuse everything before the first change instead of reading it all again.
-    const budget = model === 'gemini' ? CONTEXT_BUDGET : CONTEXT_BUDGET_BIG;
+    const tune = this.getSettings?.() || {};
+    const budget = model === "gemini" ? (Number(tune.contextBudget) || CONTEXT_BUDGET) : (Number(tune.contextBudgetBig) || CONTEXT_BUDGET_BIG);
     const ordered = mems.slice().sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.name.localeCompare(b.name));
     // If they don't all fit (Gemini), the most-used and the about-you ones stay in full; the rest are listed.
     const rank = (m) => (this.state.memUse[m.name]?.count || 0) + (m.type === 'user' || m.type === 'feedback' ? 5 : 0) + (m.name === 'local-model-name' ? 100 : 0);

@@ -453,6 +453,7 @@
         <nav class="tabs" id="modelTabs">
           <button data-tab="local" class="active">Local models</button>
           <button data-tab="config">Configuration</button>
+          <button data-tab="control">Control</button>
           <button data-tab="handoff">Limits and hand-off</button>
           <button data-tab="access">Access</button>
         </nav>
@@ -589,6 +590,54 @@
         <div class="m-actions cfg-foot"><span class="add-msg" id="cfgMsg"></span><button class="small" id="cfgReset">Reset model options</button><button class="small primary" id="cfgSave">Save</button></div>
       </section>
 
+      <section class="tab-pane hidden" data-mpane="control">
+        <div class="ctl-bar">
+          <select id="ctlPresetList" aria-label="Presets"></select>
+          <button class="small" id="ctlPresetSave">Save preset</button>
+          <button class="small" id="ctlPresetDelete">Delete</button>
+          <button class="small" id="ctlExport">Export</button>
+          <button class="small" id="ctlImport">Import</button><input type="file" id="ctlImportFile" accept=".json,application/json" hidden />
+          <span class="grow"></span><small id="ctlDirty" class="muted"></small>
+          <button class="small" id="ctlRevert">Revert</button>
+          <button class="small" id="ctlSave">Save</button>
+          <button class="small primary" id="ctlApply">Apply and restart</button>
+        </div>
+
+        <h4 class="m-h">Live server</h4>
+        <div class="ctl-live" id="ctlLive"></div>
+        <pre class="ctl-cmd" id="ctlCmd"></pre>
+        <div class="ctl-bar"><button class="small" id="ctlRefresh">Refresh</button><button class="small" id="ctlTest">Test tool calling</button><span id="ctlTestOut" class="ctl-test"></span></div>
+
+        <h4 class="m-h">Uncensored models</h4>
+        <label class="check-row"><input type="checkbox" id="ctlUncensored" /> Offer only uncensored / abliterated models <small id="ctlHidden" class="muted"></small></label>
+        <p class="pane-note">Curated builds that keep Qwen-style tool calls. Figures are from each Hugging Face card. Run <b>Test tool calling</b> after loading one: no card tests tools after abliteration.</p>
+        <div id="ctlCatalog"></div>
+
+        <h4 class="m-h">Memory: the Möbius strand</h4>
+        <p class="pane-note">One loop: capture → store → recall → reflect → distill skills → identity → creator-anchored context → capture. Memory files stay the source of truth (Claude and Gemini still read them).</p>
+        <div class="ctl-live" id="strandStats"></div>
+        <div class="three-col" id="strandFields"></div>
+        <label class="ctl-creator">Creator anchor (pinned first in every local agent's prompt; agents can't change it)
+          <textarea id="strandCreator" rows="7" spellcheck="false"></textarea></label>
+        <div class="ctl-bar"><button class="small" id="strandCreatorSave">Save creator anchor</button><input type="search" id="strandQuery" placeholder="Try a recall: type what you'd ask" /><button class="small" id="strandRecall">Recall</button><button class="small" id="strandClearMail">Clear mailbox</button></div>
+        <div id="strandRecallOut" class="ctl-test"></div>
+        <details class="ctl-sec"><summary>Agent registry</summary><div id="strandRegistry"></div></details>
+        <details class="ctl-sec"><summary>Brain history (git)</summary><div id="strandHistory"></div></details>
+
+        <h4 class="m-h">Duet agent and memory limits</h4>
+        <div class="three-col" id="ctlTune"></div>
+
+        <h4 class="m-h">Request profiles</h4>
+        <p class="pane-note">Sent with every call. <b>Head</b>: replies, agents, self-check. <b>Background</b>: reflection, naming, titles, summaries. Blank = the server default (set below) or the model's own.</p>
+        <div class="ctl-bar"><nav class="tabs ctl-roles"><button data-role="head">Head</button><button data-role="background">Background</button></nav><button class="small" id="ctlCopyRole">Copy to the other role</button></div>
+        <div id="ctlRequest"></div>
+
+        <h4 class="m-h">llama-server options <small id="ctlVersion" class="muted"></small></h4>
+        <p class="pane-note">Every option of the installed llama-server, read from its own help. A value here replaces Duet's own for that option. Model, host and port stay managed by Duet.</p>
+        <div class="ctl-bar"><input type="search" id="ctlSearch" placeholder="Search options (e.g. cache, moe, draft, rope)" /><label class="check-row"><input type="checkbox" id="ctlChanged" /> Only changed</label><button class="small" id="ctlClearFlags">Clear all</button></div>
+        <div id="ctlFlags"></div>
+      </section>
+
       <section class="tab-pane hidden" data-mpane="handoff">
         <label class="switch-row"><input type="checkbox" id="failover" /> <span><b>Hand off to the local model when a model hits capacity</b><small>When Claude, Gemini, ChatGPT or Grok reports a usage or rate limit, or passes a daily budget you set below, Duet compacts the conversation and sends that step to the local model instead. This works in single-model and Collaborate chats.</small></span></label>
         <h4 class="m-h">Usage limits</h4>
@@ -647,6 +696,7 @@
   <script src="config-ui.js"></script>
   <script src="memory-loop-ui.js"></script>
   <script src="llama-ui.js"></script>
+  <script src="control-ui.js"></script>
   <script src="edit-ui.js"></script>
   <script src="shell-ui.js"></script>
   <script src="models-pick-ui.js"></script>
