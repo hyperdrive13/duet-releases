@@ -1,0 +1,1235 @@
+// Duet's shared brain: one memory store and one skill catalog used by both Claude and Gemini.
+//
+// Layout (inside Duet's userData folder):
+//   brain/memories/<slug>.md   one fact per file, same frontmatter format as Claude Code's memory files
+//   brain/skills/<name>/       Duet-native skills (shared with both models)
+//   brain/state.json           skill toggles, import bookkeeping, Duet-created agy conversation ids
+//
+// How the models see it (inside Duet's workspace, the CLIs' working folder):
+//   workspace/CLAUDE.md, workspace/GEMINI.md   generated brain context, read natively by each CLI
+//   workspace/.claude/skills/<name>/           skills shared *to* Claude (from Gemini and Duet)
+//   workspace/.agents/skills/<name>/           skills shared *to* Gemini (from Claude and Duet)
+//
+// Models save memories by ending a reply with a ```duet-memory block (JSON); Duet strips the block,
+// writes the memory, and shows a small note under the message.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const loopLib = require('./memory-loop');
+
+const HOME = process.env.USERPROFILE || process.env.HOME || '';
+const TYPES = ['user', 'feedback', 'project', 'reference'];
+const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' };
+const CONTEXT_BUDGET = 20000; // bytes for Gemini: agy caps a rule file at 24 KB
+const CONTEXT_BUDGET_BIG = 90000; // bytes for the others (every memory fits)
+
+// Skills that only work inside their home tool (they drive its own UI, browser or account features).
+const HOST_BOUND = new Set([
+  // Claude Code / claude.ai
+  'built-in-browser', 'chrome-browser', 'computer-use', 'docs', 'google-workspace', 'morning', 'import-memory',
+  'consolidate-memory', 'setup-claude', 'explain-usage',
+  // Antigravity
+  'agy-customizations', 'antigravity_guide', 'automation', 'conversations', 'generative_ui', 'migrate-agent-settings',
+  'migrate-workflows', 'native_swarm', 'swarm', 'antigravity-guide', 'permissioned-github', 'plugin', 'run-workflow', 'swarm_monitor',
+  'swarm_narrator', 'swarm_pane', 'ui-plugin-navigation',
+]);
+
+// Claude project folders created by Duet's own tests; their memories are not real user facts.
+const TEST_PROJECT = /duet-test-workspace|duet-pickup-test|duet-agy-skill-test|duet-brain-live|scratchpad-e2e|scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]+-duet-chat$/i;
+// Claude project folders that are Duet's own (its workspace, its learning folder) or temp folders.
+const DUET_PROJECT = /AppData-Roaming-Duet-|AppData-Local-Temp(-|$)/i;
+// Prompts Duet itself sends to agy (debates, recaps, history learning, checks): never learn from those conversations.
+const DUET_PROMPT = /^(You are Gemini, working with Claude|You are Claude, working with Gemini|Below are transcripts of past conversations|\[Context: earlier messages)|Do not save any memories for this question|^Write a 3 to 6 word title for this conversation/;
+
+// Who can see a memory: any combination of the three models. Default: all three.
+const MODELS = ['claude', 'gemini', 'local'];
+function normalizeScope(v) {
+  const list = Array.isArray(v) ? v : String(v || '').split(/[,\s+]+/);
+  const out = MODELS.filter((m) => list.map((x) => String(x).toLowerCase().trim()).includes(m));
+  return out.length ? out : [...MODELS];
+}
+const scopeKey = (scope) => normalizeScope(scope).join('+');
+const scopeLabel = (scope) => {
+  const n = { claude: 'Claude', gemini: 'Gemini', local: 'the local model' };
+  const sc = normalizeScope(scope);
+  if (sc.length === 3) return 'all three models';
+  if (sc.length === 1) return `only ${n[sc[0]]}`;
+  return `${n[sc[0]]} and ${n[sc[1]]}`;
+};
+
+const slugify = (s) =>
+  String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'memory';
+const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
+const nowIso = () => new Date().toISOString();
+
+// ---------- frontmatter ----------
+function parseFrontmatter(text) {
+  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  if (!m) return { data: {}, body: text.trim() };
+  const data = {};
+  const lines = m[1].split(/\r?\n/);
+  let parent = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const kv = /^(\s*)([\w.-]+):\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    const [, indent, key, rawVal] = kv;
+    let val = rawVal.trim();
+    if (/^[>|][-+]?$/.test(val)) {
+      // Folded / literal block scalar: gather the more-indented lines that follow.
+      const parts = [];
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === '')) {
+        if (lines[i + 1].length - lines[i + 1].trimStart().length <= indent.length && lines[i + 1].trim()) break;
+        parts.push(lines[++i].trim());
+      }
+      val = val.startsWith('>') ? parts.join(' ').replace(/\s+/g, ' ').trim() : parts.join('\n');
+    } else if (/^".*"$/.test(val)) {
+      try { val = JSON.parse(val); } catch { val = val.slice(1, -1); }
+    } else if (/^'.*'$/.test(val)) {
+      val = val.slice(1, -1).replace(/''/g, "'");
+    }
+    if (!indent && val === '') { parent = key; data[key] = data[key] || {}; continue; }
+    if (indent && parent && typeof data[parent] === 'object') data[parent][key] = val;
+    else { parent = null; data[key] = val; }
+  }
+  return { data, body: m[2].trim() };
+}
+
+function memoryToFile(mem) {
+  const q = (s) => JSON.stringify(String(s ?? ''));
+  return [
+    '---',
+    `name: ${mem.name}`,
+    `description: ${q(mem.description)}`,
+    'metadata:',
+    `  type: ${mem.type}`,
+    `  source: ${mem.source}`,
+    `  scope: ${normalizeScope(mem.scope).join(',')}`,
+    mem.origin ? `  origin: ${q(mem.origin)}` : null,
+    mem.tags?.length ? `  tags: ${mem.tags.join(',')}` : null,
+    `  created: ${mem.created}`,
+    `  updated: ${mem.updated}`,
+    '---',
+    '',
+    mem.body.trim(),
+    '',
+  ].filter((l) => l !== null).join('\n');
+}
+
+// ---------- duet-memory blocks in replies ----------
+const BLOCK_RE = /```duet-memory[^\n]*\n([\s\S]*?)(?:```|$)/g;
+
+function extractMemoryOps(text) {
+  const ops = [];
+  const clean = String(text || '').replace(BLOCK_RE, (_m, inner) => {
+    const s = inner.trim();
+    const candidates = [];
+    try {
+      const v = JSON.parse(s);
+      candidates.push(...(Array.isArray(v) ? v : [v]));
+    } catch {
+      for (const line of s.split(/\r?\n/)) { try { candidates.push(JSON.parse(line)); } catch { /* skip */ } }
+    }
+    for (const c of candidates) if (c && typeof c === 'object' && c.name) ops.push(c);
+    return '';
+  });
+  return { clean: clean.replace(/\n{3,}/g, '\n\n').trim(), ops };
+}
+
+// ---------- small fs helpers ----------
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 1)); };
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const listDirs = (p) => { try { return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => path.join(p, d.name)); } catch { return []; } };
+
+function findSkillDirs(root, maxDepth) {
+  const out = [];
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    if (fs.existsSync(path.join(dir, 'SKILL.md'))) { out.push(dir); return; }
+    for (const d of listDirs(dir)) {
+      const base = path.basename(d);
+      if (base.startsWith('.') || base === 'node_modules') continue;
+      walk(d, depth + 1);
+    }
+  };
+  if (isDir(root)) walk(root, 0);
+  return out;
+}
+
+function newestMtime(dir) {
+  let t = 0;
+  const walk = (d, depth) => {
+    if (depth > 4) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else { try { t = Math.max(t, fs.statSync(p).mtimeMs); } catch { /* skip */ } }
+    }
+  };
+  try { walk(dir, 0); } catch { /* unreadable */ }
+  return Math.round(t);
+}
+
+class Brain {
+  constructor(userDataDir, { claudeHome, geminiHome } = {}) {
+    this.dir = path.join(userDataDir, 'brain');
+    this.memDir = path.join(this.dir, 'memories');
+    this.skillDir = path.join(this.dir, 'skills');
+    this.stateFile = path.join(this.dir, 'state.json');
+    this.claudeHome = claudeHome || path.join(HOME, '.claude');
+    this.geminiHome = geminiHome || path.join(HOME, '.gemini');
+    fs.mkdirSync(this.memDir, { recursive: true });
+    fs.mkdirSync(this.skillDir, { recursive: true });
+    this.state = {
+      skills: {},              // skill id -> { claude: bool, gemini: bool } overrides
+      imported: {},            // origin path -> content hash (Claude memory imports)
+      learnedConversations: {}, // agy conversation id -> ISO time learned
+      duetAgyConversations: {}, // agy conversation ids created by Duet (never learned from)
+      cliLearnAfter: null,     // only learn from agy CLI conversations newer than this
+      lastImport: null,
+      lastLearn: null,
+      memHistory: {},          // memory name -> [{ at, by, how, chatId?, chatTitle?, detail? }] who created or changed it, and how
+      ...readJson(this.stateFile, {}),
+    };
+    this.state.memHistory ||= {};
+    this.state.memUse ||= {};    // memory name -> { count, last, by: { model: count } }: replies that drew on it
+    this.state.skillTags ||= {}; // skill id -> [tags]
+    this.projectCwds = {};
+    // Caches: memories are read once and kept until a file changes; each model's briefing is built once per change.
+    this.memCache = null;        // { key, list }
+    this.loopCache = null;       // { key, index, links }
+    this.ctxCache = new Map();   // model -> { key, text }
+    this.skillCache = null;      // { at, list }
+    this.activity = [];          // recent memory events, for the live view
+    this.onActivity = null;      // set by main: forwards events to the window
+    if (!this.state.cliLearnAfter) { this.state.cliLearnAfter = nowIso(); this.saveState(); }
+  }
+
+  saveState() { writeJson(this.stateFile, this.state); }
+
+  // ---------- memories ----------
+  /** What the memory files look like now (names, dates, sizes): when it changes, the cache is stale. */
+  memKey() {
+    let key = '';
+    for (const f of fs.readdirSync(this.memDir)) {
+      if (!f.endsWith('.md')) continue;
+      try { const st = fs.statSync(path.join(this.memDir, f)); key += `${f}:${st.mtimeMs}:${st.size};`; } catch { /* just removed */ }
+    }
+    return key + JSON.stringify(this.state.memHistory).length;
+  }
+  invalidate() { this.memCache = null; this.loopCache = null; this.ctxCache.clear(); }
+
+  listMemories() {
+    const key = this.memKey();
+    if (this.memCache?.key === key) return this.memCache.list.slice();
+    const out = [];
+    for (const f of fs.readdirSync(this.memDir)) {
+      if (!f.endsWith('.md')) continue;
+      const file = path.join(this.memDir, f);
+      const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
+      const md = data.metadata || {};
+      out.push({
+        name: data.name || f.slice(0, -3),
+        description: data.description || '',
+        type: TYPES.includes(md.type) ? md.type : 'reference',
+        source: md.source || 'duet',
+        origin: md.origin || null,
+        scope: normalizeScope(md.scope),
+        created: md.created || null,
+        updated: md.updated || md.modified || null,
+        tags: loopLib.cleanTags(md.tags || ''),
+        body,
+        file,
+        history: this.state.memHistory[data.name || f.slice(0, -3)] || [],
+      });
+    }
+    for (const m of out) m.provenance = this.provenanceOf(m);
+    out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+    this.memCache = { key, list: out };
+    this.loopCache = null;
+    return out.slice();
+  }
+
+  getMemory(name) { return this.listMemories().find((m) => m.name === slugify(name)) || null; }
+
+  /** Create or update a memory. Returns the saved memory. */
+  /**
+   * @param {object} input the memory's fields
+   * @param {{by?: string, how?: string, chatId?: string, chatTitle?: string, detail?: string}} [meta] who did it and how (kept in its history)
+   */
+  saveMemory(input, meta = {}) {
+    const name = slugify(input.name || input.description);
+    const existing = this.getMemory(name);
+    const mem = {
+      name,
+      description: String(input.description || existing?.description || name).replace(/\s+/g, ' ').trim().slice(0, 300),
+      type: TYPES.includes(input.type) ? input.type : existing?.type || 'reference',
+      // Where a memory came from never changes: a later edit by another model or by you goes into its history.
+      source: existing?.source || input.source || 'duet',
+      origin: input.origin ?? existing?.origin ?? null,
+      created: existing?.created || input.created || nowIso(),
+      updated: input.updated || nowIso(),
+      body: String(input.body ?? existing?.body ?? input.description ?? '').trim(),
+      scope: normalizeScope(input.scope ?? existing?.scope),
+      tags: input.tags !== undefined ? loopLib.cleanTags(input.tags) : existing?.tags || [],
+    };
+    const changed = !existing || existing.body !== mem.body || existing.description !== mem.description || existing.type !== mem.type || scopeKey(existing.scope) !== scopeKey(mem.scope);
+    fs.writeFileSync(path.join(this.memDir, name + '.md'), memoryToFile(mem), 'utf8');
+    this.invalidate();
+    if (changed || (input.tags !== undefined && (existing?.tags || []).join() !== mem.tags.join())) {
+      this.log({ type: !existing ? 'captured' : changed ? 'refined' : 'tagged', name, by: meta.by || input.source || 'duet', how: meta.how || (existing ? 'edited' : 'written'), description: mem.description, source: mem.source, scope: mem.scope });
+    }
+    if (changed) {
+      const what = !existing ? 'created' : existing.body !== mem.body || existing.description !== mem.description ? 'changed' : scopeKey(existing.scope) !== scopeKey(mem.scope) ? 'shared' : 'changed';
+      this.noteHistory(name, { by: meta.by || input.source || 'duet', how: meta.how || (existing ? 'edited' : 'written'), what, scope: mem.scope, ...(meta.chatId ? { chatId: meta.chatId, chatTitle: meta.chatTitle || '' } : {}), ...(meta.detail ? { detail: meta.detail } : {}) });
+    }
+    return { ...mem, file: path.join(this.memDir, name + '.md') };
+  }
+
+  noteHistory(name, ev) {
+    const list = this.state.memHistory[name] ||= [];
+    list.push({ at: nowIso(), ...ev });
+    if (list.length > 30) list.splice(0, list.length - 30);
+    this.saveState();
+  }
+
+  /** Where Claude Code ran a project (its transcripts record the folder). */
+  projectCwd(projDir) {
+    if (projDir in this.projectCwds) return this.projectCwds[projDir];
+    let cwd = null;
+    try {
+      for (const f of fs.readdirSync(projDir).filter((x) => x.endsWith('.jsonl')).slice(0, 3)) {
+        const fd = fs.openSync(path.join(projDir, f), 'r');
+        const buf = Buffer.alloc(65536);
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        fs.closeSync(fd);
+        const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(buf.toString('utf8', 0, n));
+        if (m) { cwd = JSON.parse('"' + m[1] + '"'); break; }
+      }
+    } catch { /* unreadable */ }
+    return (this.projectCwds[projDir] = cwd);
+  }
+
+  /**
+   * How a memory came to be: which model (or you) it came from and through what.
+   *   from: claude | gemini | local | chatgpt | grok | user | duet
+   *   kind: memory-file | global-file | history | chat | reflection | answer | identity | you | other
+   */
+  provenanceOf(m) {
+    const o = String(m.origin || '');
+    const claudeProjects = path.join(this.claudeHome, 'projects');
+    if (o && path.isAbsolute(o)) {
+      const lo = o.toLowerCase();
+      if (lo === path.join(this.claudeHome, 'CLAUDE.md').toLowerCase()) return { from: 'claude', kind: 'global-file', file: o };
+      if (lo === path.join(this.geminiHome, 'GEMINI.md').toLowerCase()) return { from: 'gemini', kind: 'global-file', file: o };
+      if (lo.startsWith(claudeProjects.toLowerCase() + path.sep)) {
+        const projDir = path.dirname(path.dirname(o));
+        return { from: 'claude', kind: 'memory-file', file: o, project: this.projectCwd(projDir) || path.basename(projDir) };
+      }
+      return { from: m.source, kind: 'other', file: o };
+    }
+    if (o === 'Claude Code session history') return { from: 'claude', kind: 'history' };
+    if (o === 'Antigravity conversation history') return { from: 'gemini', kind: 'history' };
+    if (o === 'reflection') return { from: 'local', kind: 'reflection' };
+    if (o.startsWith('duet-chat:')) {
+      const first = (m.history || []).find((h) => h.chatId);
+      return { from: m.source, kind: 'chat', chatId: o.slice(10), chatTitle: first?.chatTitle || '' };
+    }
+    if (o === 'answer') return { from: 'user', kind: 'answer' };
+    if (m.name === 'local-model-name') return { from: m.source === 'user' ? 'user' : 'local', kind: 'identity' };
+    if (o) return { from: m.source, kind: 'other', detail: o };
+    if (m.source === 'user') return { from: 'user', kind: 'you' };
+    if (['claude', 'gemini', 'local', 'chatgpt', 'grok'].includes(m.source)) return { from: m.source, kind: 'chat' };
+    return { from: m.source || 'duet', kind: 'other' };
+  }
+
+  deleteMemory(name) {
+    const file = path.join(this.memDir, slugify(name) + '.md');
+    if (!fs.existsSync(file)) return false;
+    fs.rmSync(file);
+    if (this.state.memHistory[slugify(name)]) { delete this.state.memHistory[slugify(name)]; this.saveState(); }
+    if (this.state.memUse[slugify(name)]) { delete this.state.memUse[slugify(name)]; this.saveState(); }
+    this.invalidate();
+    this.log({ type: 'forgot', name: slugify(name) });
+    return true;
+  }
+
+  /** Applies ops parsed from a model reply. Returns short notes for the UI. */
+  applyOps(ops, model, ctx = {}) {
+    const notes = [];
+    for (const op of ops) {
+      try {
+        if (op.op === 'forget' || op.op === 'delete') {
+          if (this.deleteMemory(op.name)) notes.push({ op: 'forget', name: slugify(op.name), by: model });
+        } else {
+          let scope = op.scope;
+          if (scope === 'private' || scope === 'self') scope = [model];
+          else if (scope === 'shared' || scope === 'all') scope = MODELS;
+          else if (scope == null) scope = this.getMemory(op.name)?.scope || (model === 'local' ? ['local'] : MODELS);
+          const isNew = !this.getMemory(op.name);
+          const mem = this.saveMemory({ ...op, scope, source: model, ...(isNew && ctx.chatId ? { origin: `duet-chat:${ctx.chatId}` } : {}) }, { by: model, how: 'chat', chatId: ctx.chatId, chatTitle: ctx.chatTitle });
+          notes.push({ op: 'save', name: mem.name, description: mem.description, type: mem.type, by: model, scope: mem.scope });
+        }
+      } catch { /* malformed op: ignore */ }
+    }
+    return notes;
+  }
+
+  // ---------- importing ----------
+  /** Imports Claude Code memory files (~/.claude/projects/*/memory/*.md) and global instruction files. */
+  importNative() {
+    const projects = path.join(this.claudeHome, 'projects');
+    const results = { added: [], updated: [], skipped: 0 };
+    const known = new Map(this.listMemories().map((m) => [m.name, m]));
+    const consider = (file, mem) => {
+      const content = fs.readFileSync(file, 'utf8');
+      const h = hash(content);
+      if (this.state.imported[file] === h) { results.skipped++; return; }
+      let name = slugify(mem.name);
+      const clash = known.get(name);
+      if (clash && clash.origin && clash.origin !== file) name = slugify(name + '-' + hash(file).slice(0, 4));
+      const wasThere = known.has(name);
+      const saved = this.saveMemory({ ...mem, name, origin: file }, { by: 'duet', how: mem.global ? 'global-file' : 'memory-file', detail: file });
+      known.set(saved.name, saved);
+      this.state.imported[file] = h;
+      (wasThere ? results.updated : results.added).push(saved.name);
+    };
+
+    for (const proj of listDirs(projects)) {
+      if (TEST_PROJECT.test(path.basename(proj))) continue;
+      const memDir = path.join(proj, 'memory');
+      let files = [];
+      try { files = fs.readdirSync(memDir).filter((f) => f.endsWith('.md') && f !== 'MEMORY.md'); } catch { continue; }
+      for (const f of files) {
+        const file = path.join(memDir, f);
+        const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
+        const md = data.metadata || {};
+        consider(file, {
+          name: data.name || f.slice(0, -3),
+          description: data.description || body.split('\n')[0],
+          type: md.type, body, source: 'claude', updated: md.modified || undefined,
+        });
+      }
+    }
+    // Global instruction files, if the user has them.
+    const globals = [
+      [path.join(this.claudeHome, 'CLAUDE.md'), 'claude', 'claude-global-instructions', "The user's global instructions for Claude Code (~/.claude/CLAUDE.md)"],
+      [path.join(this.geminiHome, 'GEMINI.md'), 'gemini', 'gemini-global-instructions', "The user's global instructions for Gemini (~/.gemini/GEMINI.md)"],
+    ];
+    for (const [file, source, name, description] of globals) {
+      if (!fs.existsSync(file)) continue;
+      const body = fs.readFileSync(file, 'utf8').trim();
+      if (body) consider(file, { name, description, type: 'feedback', body, source, global: true });
+    }
+    this.state.lastImport = nowIso();
+    this.saveState();
+    return results;
+  }
+
+  /** Agy conversation transcripts Duet may learn from (the user's own Antigravity conversations). */
+  learnableConversations() {
+    const roots = [
+      { dir: path.join(this.geminiHome, 'antigravity', 'brain'), app: 'Antigravity', after: null },
+      { dir: path.join(this.geminiHome, 'antigravity-cli', 'brain'), app: 'agy CLI', after: this.state.cliLearnAfter },
+    ];
+    const out = [];
+    for (const r of roots) {
+      for (const conv of listDirs(r.dir)) {
+        const id = path.basename(conv);
+        if (this.state.duetAgyConversations[id]) continue;
+        const t = path.join(conv, '.system_generated', 'logs', 'transcript.jsonl');
+        if (!fs.existsSync(t)) continue;
+        const st = fs.statSync(t);
+        if (r.after && st.birthtime < new Date(r.after)) continue;
+        if (DUET_PROMPT.test(Brain.firstGeminiRequest(t))) continue; // a conversation Duet itself started
+        out.push({ id, app: r.app, file: t, mtime: st.mtime.toISOString(), learned: !!this.state.learnedConversations[id] });
+      }
+    }
+    return out;
+  }
+
+  static firstGeminiRequest(file) {
+    try {
+      for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+        const ev = JSON.parse(line);
+        if (ev.type === 'USER_INPUT') return (/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(ev.content) || [])[1] || ev.content || '';
+      }
+    } catch { /* unreadable */ }
+    return '';
+  }
+
+  static transcriptText(file, cap = 12000) {
+    const parts = [];
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      if (typeof ev.content !== 'string') continue;
+      if (ev.type === 'USER_INPUT') {
+        const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(ev.content);
+        parts.push('USER: ' + (m ? m[1] : ev.content).slice(0, 1500));
+      } else if (ev.type === 'PLANNER_RESPONSE' && ev.content.trim()) {
+        parts.push('GEMINI: ' + ev.content.slice(0, 600));
+      }
+    }
+    return Brain.capText(parts.join('\n'), cap);
+  }
+
+  /** Keeps the start and (more of) the end of long text: early context plus final decisions. */
+  static capText(text, cap) {
+    if (text.length <= cap) return text;
+    const head = Math.floor(cap * 0.4);
+    return text.slice(0, head) + '\n…[middle of conversation omitted]…\n' + text.slice(text.length - (cap - head));
+  }
+
+  /** Claude Code session transcripts (~/.claude/projects/<project>/<session>.jsonl) Duet may learn from. */
+  learnableClaudeSessions() {
+    const out = [];
+    for (const proj of listDirs(path.join(this.claudeHome, 'projects'))) {
+      const base = path.basename(proj);
+      if (TEST_PROJECT.test(base) || DUET_PROJECT.test(base)) continue;
+      let files = [];
+      try { files = fs.readdirSync(proj).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
+      for (const f of files) {
+        const file = path.join(proj, f);
+        const st = fs.statSync(file);
+        const done = this.state.learnedClaudeSessions?.[file];
+        // Re-read a session only if it has grown a lot since it was learned.
+        const learned = !!done && st.size - (done.size || 0) < 150000;
+        out.push({ id: f.slice(0, -6), app: 'Claude Code', file, project: base, size: st.size, mtime: st.mtime.toISOString(), learned });
+      }
+    }
+    return out;
+  }
+
+  static claudeTranscriptText(file, cap = 14000) {
+    const parts = [];
+    let cwd = null;
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      if (!cwd && ev.cwd) cwd = ev.cwd;
+      if (ev.isMeta || ev.isSidechain) continue;
+      const content = ev.message?.content;
+      const text = typeof content === 'string' ? content
+        : Array.isArray(content) ? content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : '';
+      if (!text.trim() || text.startsWith('<') || text.startsWith('Caveat:')) continue;
+      if (ev.type === 'user') parts.push('USER: ' + text.slice(0, 1500));
+      else if (ev.type === 'assistant') parts.push('CLAUDE: ' + text.slice(0, 500));
+    }
+    return { cwd, text: Brain.capText(parts.join('\n'), cap) };
+  }
+
+  /** Saves memories a model distilled from history. Never replaces a memory that came from somewhere else. */
+  mergeLearned(items, source, origin, results) {
+    const label = source === 'claude' ? 'Claude Code history' : 'Antigravity history';
+    for (const it of items) {
+      if (!it || !it.name || !it.body) continue;
+      const had = this.getMemory(it.name);
+      let saved;
+      if (had && had.origin !== origin) {
+        if (had.body.includes(String(it.body).trim())) continue;
+        saved = this.saveMemory({ name: had.name, body: `${had.body}\n\n**Added from ${label}:** ${String(it.body).trim()}` }, { by: source, how: 'history', detail: label });
+      } else {
+        saved = this.saveMemory({ ...it, source, origin }, { by: source, how: 'history', detail: label });
+      }
+      (had ? results.updated : results.added).push(saved.name);
+    }
+  }
+
+  static distillPrompt(who, existing, chunks) {
+    return `Below are transcripts of past conversations between the user and ${who}. Extract durable memories: ` +
+      'facts about who the user is, their business, preferences, feedback on how they want an assistant to work, their ' +
+      'ongoing projects (with folder paths, hardware, versions and the decisions or fixes that were reached), and useful references. ' +
+      'Skip one-off questions, generic knowledge, test prompts, and anything secret (passwords, keys, tokens, account numbers). ' +
+      'One fact or project per memory; merge closely related facts.\n\n' +
+      `Memories that already exist (do not duplicate them; reuse a name only to add genuinely new details):\n${existing}\n\n` +
+      'Reply with ONLY a JSON array (no prose, no code fence). Each item: ' +
+      '{"name":"kebab-case-slug","type":"user|feedback|project|reference","description":"one line","body":"the fact, plus why it matters / how to apply it"}. ' +
+      'Reply [] if nothing is worth keeping.\n\n' + chunks;
+  }
+
+  static parseItems(text) {
+    const m = /\[[\s\S]*\]/.exec(text || '');
+    try { return m ? JSON.parse(m[0]) : []; } catch { return []; }
+  }
+
+  /**
+   * Distills durable memories from the user's past Antigravity conversations, using Gemini itself.
+   * @param {(prompt: string) => Promise<{text: string, sessionId: string}>} ask  runs one agy prompt
+   */
+  async learnFromGemini(ask, onProgress = () => {}, { limit } = {}) {
+    let todo = this.learnableConversations().filter((c) => !c.learned);
+    if (limit) todo = todo.slice(0, limit);
+    const results = { conversations: todo.length, added: [], updated: [], batches: 0 };
+    if (!todo.length) return results;
+    const batches = [];
+    let cur = [], size = 0;
+    for (const c of todo) {
+      const text = Brain.transcriptText(c.file);
+      if (!text.trim()) { this.state.learnedConversations[c.id] = nowIso(); continue; }
+      if (size + text.length > 18000 && cur.length) { batches.push(cur); cur = []; size = 0; }
+      cur.push({ ...c, text }); size += text.length;
+    }
+    if (cur.length) batches.push(cur);
+
+    for (let i = 0; i < batches.length; i++) {
+      onProgress({ batch: i + 1, of: batches.length });
+      const existing = this.listMemories().map((m) => `- ${m.name}: ${m.description}`).join('\n') || '(none)';
+      const chunks = batches[i].map((c, n) => `=== Conversation ${n + 1} (${c.app}, ${c.mtime.slice(0, 10)}) ===\n${c.text}`).join('\n\n');
+      const r = await ask(Brain.distillPrompt('Gemini', existing, chunks));
+      if (r.sessionId) this.trackAgyConversation(r.sessionId);
+      this.mergeLearned(Brain.parseItems(r.text), 'gemini', 'Antigravity conversation history', results);
+      for (const c of batches[i]) this.state.learnedConversations[c.id] = nowIso();
+      results.batches++;
+      this.saveState();
+    }
+    this.state.lastLearn = nowIso();
+    this.saveState();
+    return results;
+  }
+
+  /**
+   * Distills durable memories from the user's past Claude Code sessions, using Claude itself.
+   * @param {(prompt: string) => Promise<{text: string}>} ask  runs one claude -p prompt
+   */
+  async learnFromClaude(ask, onProgress = () => {}, { limit } = {}) {
+    this.state.learnedClaudeSessions ||= {};
+    let todo = this.learnableClaudeSessions().filter((c) => !c.learned);
+    if (limit) todo = todo.slice(0, limit);
+    const results = { conversations: todo.length, added: [], updated: [], batches: 0 };
+    if (!todo.length) return results;
+    const batches = [];
+    let cur = [], size = 0;
+    for (const c of todo) {
+      const { cwd, text } = Brain.claudeTranscriptText(c.file);
+      if (!text.trim()) { this.state.learnedClaudeSessions[c.file] = { size: c.size, at: nowIso() }; continue; }
+      if (size + text.length > 45000 && cur.length) { batches.push(cur); cur = []; size = 0; }
+      cur.push({ ...c, cwd, text }); size += text.length;
+    }
+    if (cur.length) batches.push(cur);
+
+    for (let i = 0; i < batches.length; i++) {
+      onProgress({ batch: i + 1, of: batches.length });
+      const existing = this.listMemories().map((m) => `- ${m.name}: ${m.description}`).join('\n') || '(none)';
+      const chunks = batches[i].map((c, n) =>
+        `=== Session ${n + 1} (Claude Code, ${c.mtime.slice(0, 10)}, folder: ${c.cwd || c.project}) ===\n${c.text}`).join('\n\n');
+      const r = await ask(Brain.distillPrompt('Claude Code (a coding assistant working in a folder on their PC)', existing, chunks));
+      this.mergeLearned(Brain.parseItems(r.text), 'claude', 'Claude Code session history', results);
+      for (const c of batches[i]) this.state.learnedClaudeSessions[c.file] = { size: c.size, at: nowIso() };
+      results.batches++;
+      this.saveState();
+    }
+    this.state.lastLearnClaude = nowIso();
+    this.saveState();
+    return results;
+  }
+
+  // ---------- the local model's self-chosen name ----------
+  /** { name, reason, chosenAt, model } once named; counters until then. */
+  getIdentity() {
+    const id = this.state.localIdentity ||= {};
+    if (!id.threshold) { id.threshold = 6 + Math.floor(Math.random() * 13); this.saveState(); } // a random point: reply 6-18
+    return id;
+  }
+
+  /**
+   * Counts a local-model reply. Returns true when it's time for the model to choose its name: after a random
+   * number of replies, once it has also used its tools (so it knows what it can do), and only once.
+   */
+  noteLocalReply({ usedTools = false, toolsEnabled = true } = {}) {
+    const id = this.getIdentity();
+    if (id.name) return false;
+    id.replies = (id.replies || 0) + 1;
+    if (usedTools) id.toolUses = (id.toolUses || 0) + 1;
+    this.saveState();
+    const knowsAbilities = !toolsEnabled || (id.toolUses || 0) > 0;
+    return id.replies >= id.threshold && knowsAbilities && !!this.listMemories().length;
+  }
+
+  setIdentity({ name, reason = '', model = null, chosenBy = 'model' }) {
+    const id = this.getIdentity();
+    Object.assign(id, { name: String(name).trim().slice(0, 40), reason: String(reason).trim().slice(0, 400), model, chosenBy, chosenAt: nowIso() });
+    this.saveState();
+    // Shared memory, so Claude and Gemini know it too.
+    this.saveMemory({
+      name: 'local-model-name', type: 'reference', source: chosenBy === 'model' ? 'local' : 'user',
+      description: `The local model in Duet is called ${id.name}`,
+      body: `The user's local model (${model || 'local model'}) in Duet is called **${id.name}**.` +
+        (chosenBy === 'model' ? ` It chose this name itself on ${id.chosenAt.slice(0, 10)}${id.reason ? `, because: ${id.reason}` : ''}.` : ' The user named it.') +
+        ` Refer to it as ${id.name}.`,
+    }, { by: chosenBy === 'model' ? 'local' : 'user', how: 'identity' });
+    return id;
+  }
+
+  /** Forget the name; the model chooses again at a new random point (or right away with soon=true). */
+  resetIdentity({ soon = false } = {}) {
+    this.state.localIdentity = { threshold: soon ? 1 : 6 + Math.floor(Math.random() * 13), replies: 0, toolUses: soon ? 1 : 0 };
+    this.saveState();
+    this.deleteMemory('local-model-name');
+    return this.state.localIdentity;
+  }
+
+  // ---------- agents created by the local model ----------
+  get agentDir() { const d = path.join(this.dir, 'agents'); fs.mkdirSync(d, { recursive: true }); return d; }
+  listAgents() {
+    let files = [];
+    try { files = fs.readdirSync(this.agentDir).filter((f) => f.endsWith('.json')); } catch { return []; }
+    return files.map((f) => readJson(path.join(this.agentDir, f), null)).filter(Boolean).sort((a, b) => String(b.lastRun || b.createdAt).localeCompare(String(a.lastRun || a.createdAt)));
+  }
+  getAgent(name) { return readJson(path.join(this.agentDir, slugify(name) + '.json'), null); }
+  saveAgent({ name, role, instructions, tools }) {
+    const slug = slugify(name);
+    if (!slug || !String(instructions || role || '').trim()) throw new Error('An agent needs a name and instructions.');
+    const prev = this.getAgent(slug) || {};
+    const valid = ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'];
+    const agent = {
+      ...prev, name: slug, role: String(role || prev.role || '').slice(0, 200), instructions: String(instructions || prev.instructions || '').slice(0, 6000),
+      tools: (Array.isArray(tools) ? tools : prev.tools || valid).filter((t) => valid.includes(t)),
+      createdAt: prev.createdAt || nowIso(), updatedAt: nowIso(), runs: prev.runs || 0,
+    };
+    if (!agent.tools.length) agent.tools = valid;
+    writeJson(path.join(this.agentDir, slug + '.json'), agent);
+    return agent;
+  }
+  noteAgentRun(name, summary) {
+    const a = this.getAgent(name);
+    if (!a) return;
+    a.runs = (a.runs || 0) + 1; a.lastRun = nowIso(); a.lastResult = String(summary || '').slice(0, 400);
+    writeJson(path.join(this.agentDir, a.name + '.json'), a);
+  }
+  deleteAgent(name) { fs.rmSync(path.join(this.agentDir, slugify(name) + '.json'), { force: true }); return true; }
+
+  // ---------- questions the local model has about the user (from its reflection) ----------
+  listQuestions() { return this.state.localQuestions || []; }
+  addQuestions(qs) {
+    const list = this.state.localQuestions ||= [];
+    for (const q of qs) {
+      const text = String(q || '').trim();
+      if (text && !list.some((x) => x.q.toLowerCase() === text.toLowerCase())) list.push({ id: crypto.randomUUID(), q: text.slice(0, 300), createdAt: nowIso() });
+    }
+    this.state.localQuestions = list.slice(-12);
+    this.saveState();
+    return this.state.localQuestions;
+  }
+  answerQuestion(id, answer) {
+    const q = (this.state.localQuestions || []).find((x) => x.id === id);
+    if (!q) return null;
+    const mem = this.saveMemory({
+      name: slugify(q.q).slice(0, 50), type: 'user', source: 'user', scope: ['local'],
+      description: q.q.slice(0, 200), body: `Q (asked by the local model): ${q.q}\nA (from the user): ${String(answer).trim()}`, origin: 'answer',
+    }, { by: 'user', how: 'answer' });
+    this.state.localQuestions = this.state.localQuestions.filter((x) => x.id !== id);
+    this.saveState();
+    return mem;
+  }
+  dismissQuestion(id) { this.state.localQuestions = (this.state.localQuestions || []).filter((x) => x.id !== id); this.saveState(); }
+  /** Counts local replies for background reflection; true every `every` replies. */
+  noteReflect(every = 5) {
+    this.state.reflectCount = (this.state.reflectCount || 0) + 1;
+    this.saveState();
+    return this.state.reflectCount % Math.max(1, every) === 0;
+  }
+
+  trackAgyConversation(id) {
+    if (id && !this.state.duetAgyConversations[id]) {
+      this.state.duetAgyConversations[id] = nowIso();
+      this.saveState();
+    }
+  }
+
+  // ---------- skills ----------
+  listSkills() {
+    // Scanning every skill folder (plugins included) takes a while: keep the list for 30 seconds.
+    if (this.skillCache && Date.now() - this.skillCache.at < 30000) return this.skillCache.list.map((s) => ({ ...s, tags: this.state.skillTags[s.id] || [] }));
+    const list = this.scanSkills();
+    this.skillCache = { at: Date.now(), list };
+    return list.map((s) => ({ ...s, tags: this.state.skillTags[s.id] || [] }));
+  }
+
+  scanSkills() {
+    const found = new Map();
+    const add = (dir, source) => {
+      const file = path.join(dir, 'SKILL.md');
+      let data = {};
+      try { data = parseFrontmatter(fs.readFileSync(file, 'utf8')).data; } catch { return; }
+      const name = slugify(data.name || path.basename(dir)).replace(/-/g, (c) => c);
+      const raw = data.name || path.basename(dir);
+      const id = `${source}:${raw}`;
+      if ([...found.values()].some((s) => s.source === source && s.name === raw)) return;
+      found.set(id, { id, name: raw, slug: name, description: data.description || '', source, dir });
+    };
+    // Claude: ~/.claude/skills (incl. synced claude.ai skills) and skills of enabled plugins.
+    for (const d of findSkillDirs(path.join(this.claudeHome, 'skills'), 3)) add(d, 'claude');
+    const settings = readJson(path.join(this.claudeHome, 'settings.json'), {});
+    for (const [key, on] of Object.entries(settings.enabledPlugins || {})) {
+      if (!on) continue;
+      const plugin = key.split('@')[0];
+      for (const base of [path.join(this.claudeHome, 'plugins', 'cache'), path.join(this.claudeHome, 'plugins', 'marketplaces')]) {
+        for (const market of listDirs(base)) {
+          for (const d of findSkillDirs(path.join(market, plugin), 4)) add(d, 'claude');
+          for (const d of findSkillDirs(path.join(market, 'plugins', plugin), 4)) add(d, 'claude');
+        }
+      }
+    }
+    // Gemini: agy's built-in skills and the user's global agy skills.
+    for (const d of findSkillDirs(path.join(this.geminiHome, 'antigravity-cli', 'builtin', 'skills'), 1)) add(d, 'gemini');
+    for (const d of findSkillDirs(path.join(this.geminiHome, 'config', 'skills'), 1)) add(d, 'gemini');
+    // Duet-native skills.
+    for (const d of findSkillDirs(this.skillDir, 1)) add(d, 'duet');
+
+    return [...found.values()].map((s) => {
+      const hostBound = HOST_BOUND.has(s.name) || HOST_BOUND.has(path.basename(s.dir));
+      const def = {
+        claude: s.source === 'claude' ? 'native' : s.source === 'duet' || !hostBound,
+        gemini: s.source === 'gemini' ? 'native' : s.source === 'duet' || !hostBound,
+      };
+      const o = this.state.skills[s.id] || {};
+      return {
+        ...s,
+        hostBound,
+        claude: def.claude === 'native' ? 'native' : (o.claude ?? def.claude),
+        gemini: def.gemini === 'native' ? 'native' : (o.gemini ?? def.gemini),
+      };
+    }).sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+  }
+
+  /** Creates (or, with overwrite, replaces) a Duet skill. Duet skills are shared with both models. */
+  createSkill({ name, description, body, overwrite = false, previousId = null }) {
+    this.skillCache = null; // the skill list changes
+    const slug = slugify(name);
+    if (!String(description || '').trim()) throw new Error('A skill needs a description: it tells the models when to use it.');
+    if (!String(body || '').trim()) throw new Error('A skill needs instructions.');
+    const dir = path.join(this.skillDir, slug);
+    if (previousId && previousId !== `duet:${slug}`) {
+      // Renamed while editing: move the folder (keeps scripts/references) and carry the toggles over.
+      const old = this.listSkills().find((s) => s.id === previousId && s.source === 'duet');
+      if (old) {
+        if (fs.existsSync(dir)) throw new Error(`A skill named "${slug}" already exists.`);
+        fs.renameSync(old.dir, dir);
+        if (this.state.skills[previousId]) { this.state.skills[`duet:${slug}`] = this.state.skills[previousId]; delete this.state.skills[previousId]; this.saveState(); }
+      }
+    } else if (fs.existsSync(dir) && !overwrite) {
+      throw new Error(`A skill named "${slug}" already exists.`);
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const fm = `---\nname: ${slug}\ndescription: ${JSON.stringify(String(description).replace(/\s+/g, ' ').trim())}\n---\n\n`;
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), fm + String(body).trim() + '\n', 'utf8');
+    this.skillCache = null;
+    return this.listSkills().find((s) => s.id === `duet:${slug}`);
+  }
+
+  /**
+   * Imports skills from a folder: either one skill folder (has SKILL.md) or a folder of skill folders.
+   * Copies them into the brain as Duet skills. Returns the imported names.
+   */
+  importSkillFolder(src) {
+    this.skillCache = null; // the skill list changes
+    const dirs = fs.existsSync(path.join(src, 'SKILL.md')) ? [src] : findSkillDirs(src, 1);
+    if (!dirs.length) throw new Error('No SKILL.md found in that folder or its subfolders.');
+    const names = [];
+    for (const d of dirs) {
+      const { data } = parseFrontmatter(fs.readFileSync(path.join(d, 'SKILL.md'), 'utf8'));
+      if (!data.description) throw new Error(`${path.basename(d)}/SKILL.md has no description in its frontmatter.`);
+      const slug = slugify(data.name || path.basename(d));
+      const dest = path.join(this.skillDir, slug);
+      if (path.resolve(d) === path.resolve(dest)) continue;
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.cpSync(d, dest, { recursive: true, dereference: true, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
+      names.push(slug);
+    }
+    this.skillCache = null;
+    return names;
+  }
+
+  /** Full text of a skill (any source) for viewing; Duet skills can also be edited. */
+  readSkill(id) {
+    const s = this.listSkills().find((x) => x.id === id);
+    if (!s) return null;
+    const { data, body } = parseFrontmatter(fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8'));
+    let files = [];
+    try { files = fs.readdirSync(s.dir).filter((f) => f !== 'SKILL.md'); } catch { /* none */ }
+    return { ...s, description: data.description || s.description, body, files, editable: s.source === 'duet' };
+  }
+
+  deleteSkill(id) {
+    this.skillCache = null; // the skill list changes
+    const s = this.listSkills().find((x) => x.id === id);
+    if (!s || s.source !== 'duet') throw new Error('Only Duet skills can be deleted here. Claude and Gemini skills belong to their own apps.');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+    delete this.state.skills[id];
+    this.saveState();
+    this.skillCache = null;
+    return true;
+  }
+
+  setSkill(id, model, enabled) {
+    this.state.skills[id] = { ...(this.state.skills[id] || {}), [model]: !!enabled };
+    this.skillCache = null;
+    this.saveState();
+  }
+
+  // ---------- tags and the loop ----------
+  setMemoryTags(name, tags) {
+    const m = this.getMemory(name);
+    if (!m) throw new Error(`No memory named ${name}`);
+    return this.saveMemory({ name: m.name, tags }, { by: 'user', how: 'tagged' });
+  }
+  setSkillTags(id, tags) {
+    const clean = loopLib.cleanTags(tags);
+    if (clean.length) this.state.skillTags[id] = clean; else delete this.state.skillTags[id];
+    this.saveState();
+    this.log({ type: 'tagged', skill: id, tags: clean });
+    return clean;
+  }
+
+  /** The search index and links, rebuilt only when the memories change. */
+  loopIndex() {
+    const list = this.listMemories();
+    const key = this.memCache.key;
+    if (this.loopCache?.key === key) return this.loopCache;
+    const index = loopLib.signatures(list);
+    this.loopCache = { key, index, links: loopLib.links(index) };
+    return this.loopCache;
+  }
+
+  /**
+   * After a reply: which memories it drew on (their distinctive words appear in it). Counted as recalled, for the
+   * loop and the live view. Returns [{ name, score, matched }].
+   */
+  markUsed(model, text) {
+    const clean = extractMemoryOps(text).clean;
+    if (!clean || clean.length < 20) return [];
+    const used = loopLib.usedIn(clean, this.loopIndex().index);
+    if (!used.length) return [];
+    const now = nowIso();
+    const today = now.slice(0, 10);
+    const mems = new Map(this.listMemories().map((m) => [m.name, m]));
+    for (const u of used) {
+      const s = this.state.memUse[u.name] ||= { count: 0, last: null, by: {}, days: [], laps: 0, lapMark: null };
+      s.count++; s.last = now; s.by[model] = (s.by[model] || 0) + 1;
+      s.days ||= []; if (!s.days.includes(today)) { s.days.push(today); if (s.days.length > 14) s.days.shift(); }
+      // A lap: recalled again after it was refined or crossed over since the last time round.
+      const m = mems.get(u.name);
+      const changedAt = Math.max(0, ...((m?.history) || []).filter((h) => h.what === 'changed' || h.what === 'merged' || h.how === 'crossed').map((h) => Date.parse(h.at) || 0));
+      if (changedAt && changedAt > (Date.parse(s.lapMark || m?.created || 0) || 0)) { s.laps = (s.laps || 0) + 1; s.lapMark = now; u.lap = s.laps; }
+    }
+    this.saveState();
+    this.log({ type: 'recalled', model, items: used });
+    this.loopStep();
+    return used;
+  }
+
+  /**
+   * One turn of the loop: memories that kept proving useful cross the twist (every model can read them), and
+   * near-duplicates are suggested for merging. this.allowCrossing() can turn crossing off (a setting).
+   */
+  loopStep() {
+    const { links } = this.loopIndex();
+    const memories = this.listMemories();
+    this.state.crossed ||= {};
+    this.state.mergeDismissed ||= [];
+    const { crossings, merges } = loopLib.advance({ memories, use: this.state.memUse, links, crossed: this.state.crossed, dismissed: this.state.mergeDismissed });
+    const crossing = typeof this.allowCrossing === 'function' ? this.allowCrossing() !== false : true;
+    if (crossing) {
+      for (const name of crossings) {
+        const m = memories.find((x) => x.name === name);
+        if (!m) continue;
+        this.state.crossed[name] = { at: nowIso(), from: m.scope };
+        this.saveMemory({ name, scope: MODELS }, { by: 'duet', how: 'crossed', detail: `was ${scopeLabel(m.scope)}` });
+        this.log({ type: 'crossed', name, from: m.scope, to: MODELS, description: m.description });
+      }
+    }
+    const before = new Set((this.state.mergeSuggestions || []).map((p) => `${p.a}|${p.b}`));
+    this.state.mergeSuggestions = merges;
+    for (const p of merges) if (!before.has(`${p.a}|${p.b}`)) this.log({ type: 'merge-suggested', a: p.a, b: p.b, score: p.score });
+    this.saveState();
+    return { crossings: crossing ? crossings : [], merges };
+  }
+
+  /** Undoes a crossing: the memory goes back to the models that could read it before, and stays there. */
+  keepPrivate(name) {
+    const c = this.state.crossed?.[name];
+    const m = this.getMemory(name);
+    if (!m) throw new Error(`No memory named ${name}`);
+    const scope = c?.from || ['local'];
+    this.state.crossed ||= {};
+    this.state.crossed[name] = { ...(c || {}), kept: true, keptAt: nowIso() };
+    this.saveState();
+    this.saveMemory({ name, scope }, { by: 'user', how: 'kept private' });
+    this.log({ type: 'kept', name, scope });
+    return this.getMemory(name);
+  }
+
+  /** Folds memory b into a: both texts, all tags, every model that could read either. b is removed. */
+  mergeMemories(aName, bName) {
+    const a = this.getMemory(aName), b = this.getMemory(bName);
+    if (!a || !b) throw new Error('Both memories must exist.');
+    const body = a.body.includes(b.body.trim()) ? a.body : `${a.body}\n\n${b.body}`.trim();
+    const scope = MODELS.filter((x) => a.scope.includes(x) || b.scope.includes(x));
+    const merged = this.saveMemory({ name: a.name, body, scope, tags: [...new Set([...(a.tags || []), ...(b.tags || [])])] }, { by: 'user', how: 'merged', detail: `merged in ${b.name}` });
+    // The merged memory keeps both use records.
+    const ua = this.state.memUse[a.name], ub = this.state.memUse[b.name];
+    if (ub) this.state.memUse[a.name] = { count: (ua?.count || 0) + ub.count, last: [ua?.last, ub.last].filter(Boolean).sort().pop(), by: { ...(ub.by || {}), ...(ua?.by || {}) }, days: [...new Set([...(ua?.days || []), ...(ub.days || [])])].sort().slice(-14), laps: Math.max(ua?.laps || 0, ub.laps || 0), lapMark: ua?.lapMark || null };
+    this.noteHistory(a.name, { by: 'user', how: 'merged', what: 'merged', detail: b.name });
+    this.deleteMemory(b.name);
+    this.state.mergeSuggestions = (this.state.mergeSuggestions || []).filter((p) => p.a !== b.name && p.b !== b.name);
+    this.saveState();
+    this.log({ type: 'merged', name: a.name, from: b.name });
+    return merged;
+  }
+  dismissMerge(a, b) {
+    this.state.mergeDismissed ||= [];
+    this.state.mergeDismissed.push({ a, b, at: nowIso() });
+    this.state.mergeSuggestions = (this.state.mergeSuggestions || []).filter((p) => !(p.a === a && p.b === b));
+    this.saveState();
+    return true;
+  }
+
+  /** A memory event, kept for the live view and sent to the window. */
+  log(ev) {
+    const e = { at: nowIso(), ...ev };
+    this.activity.push(e);
+    if (this.activity.length > 300) this.activity.splice(0, this.activity.length - 300);
+    try { this.onActivity?.(e); } catch { /* window gone */ }
+    return e;
+  }
+
+  /** Everything the Memory panel's two views show: the loop (memories with tags, links, use, stage), skills, recent activity. */
+  loop() {
+    const { index, links } = this.loopIndex();
+    // Merge suggestions are worked out after replies; the first time, work them out now.
+    if (!this.state.mergeSuggestions) {
+      this.state.mergeSuggestions = loopLib.advance({ memories: this.listMemories(), use: this.state.memUse, links, crossed: this.state.crossed || {}, dismissed: this.state.mergeDismissed || [] }).merges;
+      this.saveState();
+    }
+    const now = Date.now();
+    const memories = this.listMemories().map((m) => {
+      const use = this.state.memUse[m.name] || null;
+      const d = index.byName.get(m.name);
+      return {
+        ...m, use, links: links.get(m.name) || [], stage: loopLib.stageOf(m, use, now),
+        keywords: d ? [...d.sig.keys()].slice(0, 6) : [], suggested: loopLib.suggestTags(m, index, m.tags),
+      };
+    });
+    return {
+      memories, skills: this.listSkills(), agents: this.listAgents(), identity: this.getIdentity(), activity: this.activity.slice(-150),
+      crossed: this.state.crossed || {}, merges: this.state.mergeSuggestions || [],
+      crossing: typeof this.allowCrossing === 'function' ? this.allowCrossing() !== false : true,
+    };
+  }
+
+  // ---------- workspace ----------
+  /** Builds the brain context text one model reads (CLAUDE.md / GEMINI.md). */
+  buildContext(model) {
+    const t0 = Date.now();
+    const list = this.listMemories();
+    const key = this.memCache.key;
+    const hit = this.ctxCache.get(model);
+    if (hit?.key === key) return hit.text;
+    const text = this.buildContextText(model, list);
+    this.ctxCache.set(model, { key, text, ms: Date.now() - t0, ...this.contextStats(model, list, text) });
+    return text;
+  }
+  /** A model is about to answer: note that it reads its briefing (for the live view). */
+  noteRead(model) {
+    const t0 = Date.now();
+    const had = this.ctxCache.get(model);
+    const fresh = !had || had.key !== this.memKey();
+    this.buildContext(model);
+    const e = this.ctxCache.get(model);
+    this.logContext(model, { ...e, ms: fresh ? e.ms : Date.now() - t0 }, !fresh, t0);
+  }
+  contextStats(model, list, text) {
+    return { count: list.filter((m) => m.scope.includes(model) || (!MODELS.includes(model) && m.scope.length === MODELS.length)).length, tokens: Math.round(text.length / 3.6) };
+  }
+  logContext(model, entry, cached, t0) {
+    // One event per model per few seconds is plenty (a turn can build the same briefing several times).
+    const last = this.lastCtxLog?.[model] || 0;
+    if (Date.now() - last < 5000) return;
+    (this.lastCtxLog ||= {})[model] = Date.now();
+    this.log({ type: 'context', model, count: entry.count, tokens: entry.tokens, ms: entry.ms ?? Date.now() - t0, cached });
+  }
+
+  /** One memory as the models read it. */
+  memoryBlock(m) {
+    const by = { claude: 'Claude', gemini: 'Gemini', local: 'the local model', duet: 'Duet', user: 'the user' }[m.source] || m.source;
+    const vis = m.scope.length === 3 ? '' : ` · only ${scopeLabel(m.scope).replace(/^only /, '')}`;
+    const body = String(m.body || '').trim();
+    return `\n### ${m.name}: ${m.description}\n(${m.type}, from ${by}${m.updated ? ', ' + String(m.updated).slice(0, 10) : ''}${vis}${m.tags?.length ? ', #' + m.tags.join(' #') : ''})${body && body !== m.description ? '\n' + body : ''}\n`;
+  }
+
+  /**
+   * The local model's briefing, in two parts, so it can reuse what it has already read:
+   *   base   every memory as of a snapshot; byte-for-byte the same from one message to the next
+   *   delta  what changed since (memories saved, changed or forgotten), sent with the message
+   * The model gets every memory either way. On a model like Qwen3.6 (part recurrent) any change inside what it has
+   * read makes it read everything again, so changes go at the end. When the updates grow past maxDeltaTokens the
+   * snapshot is rebuilt (rebase: true forces it). noRebase never rebuilds (for building the same system prompt twice
+   * in one turn).
+   */
+  localBriefing({ rebase = false, noRebase = false, maxDeltaTokens = 1500 } = {}) {
+    const all = this.listMemories();
+    const blocks = new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
+    if (!this.localSnap || (rebase && !noRebase)) this.rebaseLocal(all, blocks);
+    let d = this.localDelta(blocks);
+    if (!noRebase && d.tokens > maxDeltaTokens) { this.rebaseLocal(all, blocks); d = this.localDelta(blocks); }
+    return { base: this.localSnap.text, delta: d.text, changes: d.count, deltaTokens: d.tokens, snapshotAt: this.localSnap.at };
+  }
+  rebaseLocal(all = this.listMemories(), blocks = null) {
+    blocks ||= new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
+    const hadSnap = !!this.localSnap;
+    this.localSnap = { text: this.buildContextText('local', all), blocks: new Map(blocks), at: Date.now() };
+    if (hadSnap) this.log({ type: 'rebased', model: 'local', count: blocks.size, tokens: Math.round(this.localSnap.text.length / 3.6) });
+    return this.localSnap;
+  }
+  localDelta(blocks) {
+    const snap = this.localSnap.blocks;
+    const fresh = [], removed = [];
+    for (const [name, b] of blocks) if (snap.get(name) !== b) fresh.push(b);
+    for (const name of snap.keys()) if (!blocks.has(name)) removed.push(name);
+    if (!fresh.length && !removed.length) return { text: '', count: 0, tokens: 0 };
+    const text = '[Memory updates since your briefing: these add to or replace the memories in your briefing.' +
+      (fresh.length ? `\n${fresh.join('')}` : '\n') +
+      (removed.length ? `Forgotten, so ignore them in your briefing: ${removed.join(', ')}\n` : '') + ']\n\n';
+    return { text, count: fresh.length + removed.length, tokens: Math.round(text.length / 3.6) };
+  }
+
+  buildContextText(model, all) {
+    const me = model === 'local' ? 'the local model' : NAMES[model];
+    const other = model === 'local' ? 'Claude and Gemini' : model === 'claude' ? 'Gemini and the local model' : model === 'gemini' ? 'Claude and the local model' : 'Claude, Gemini and the local model';
+    // ChatGPT and Grok read the shared memories (memory scopes name Claude, Gemini and Local).
+    const mems = all.filter((m) => m.scope.includes(model) || (!MODELS.includes(model) && m.scope.length === MODELS.length));
+    const by = (m) => ({ claude: 'Claude', gemini: 'Gemini', local: 'the local model', duet: 'Duet', user: 'the user' }[m.source] || m.source);
+    const header =
+      `# Duet shared brain\n\n` +
+      `You are ${me}, running inside Duet, a desktop app where the user talks to Claude and Gemini, separately or ` +
+      `together (in a debate followed by a combined answer). You and ${other} share this brain. Its memories were saved by ` +
+      `either of you, imported from your own past memories, or written by the user. Treat them as background knowledge ` +
+      `about the user and their work. They can be out of date, so verify specifics (paths, versions, settings) before ` +
+      `relying on them, and never mention this file unless asked.\n\n` +
+      `## Saving memories\n\n` +
+      `When you learn something worth knowing in future conversations (who the user is, their preferences, feedback ` +
+      `on how to work, ongoing projects and decisions, useful references), save it by ending your reply with a block like:\n\n` +
+      '```duet-memory\n{"op":"save","name":"short-kebab-slug","type":"user|feedback|project|reference","scope":"shared","description":"one-line summary","body":"the fact, plus why it matters and how to apply it","tags":["optional","topic","tags"]}\n```\n\n' +
+      `- "scope" says who can read it: "shared" (all three models), "private" (only you), or a list such as ["claude","local"]. ` +
+      `${model === 'local' ? 'Your default is "private": your own memory. Use "shared" for facts about the user that Claude and Gemini should know too.' : 'Your default is "shared".'}\n` +
+      `- One fact per memory; put several JSON objects on separate lines for several facts.\n` +
+      `- Reuse an existing name to update that memory. To delete a wrong one: {"op":"forget","name":"slug"}.\n` +
+      `- Save when the user tells you something about themselves, corrects you, or states a preference. Don't save ` +
+      `one-off task details, general knowledge, or secrets (passwords, keys, account numbers).\n` +
+      `- Duet removes the block from what the user sees and shows a short note instead; don't mention it in prose.\n` +
+      `- In a debate, save only facts about the user or their work, never opinions about the other model.\n\n` +
+      `## Skills\n\nSkills from ${other} and Duet are installed in this workspace next to your own; use them when they fit.\n\n` +
+      require('./artifacts').ARTIFACT_GUIDE + '\n' +
+      `## Memories\n`; // no count here: it would change the start of the briefing with every new memory
+    // Compact, and in a stable order (oldest first, so a new memory goes at the end): models that cache what they
+    // have read (llama.cpp, Claude) reuse everything before the first change instead of reading it all again.
+    const budget = model === 'gemini' ? CONTEXT_BUDGET : CONTEXT_BUDGET_BIG;
+    const ordered = mems.slice().sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.name.localeCompare(b.name));
+    // If they don't all fit (Gemini), the most-used and the about-you ones stay in full; the rest are listed.
+    const rank = (m) => (this.state.memUse[m.name]?.count || 0) + (m.type === 'user' || m.type === 'feedback' ? 5 : 0) + (m.name === 'local-model-name' ? 100 : 0);
+    const blockOf = (m) => this.memoryBlock(m);
+    const full = new Set();
+    let used = Buffer.byteLength(header);
+    for (const m of mems.slice().sort((a, b) => rank(b) - rank(a))) {
+      const n = Buffer.byteLength(blockOf(m));
+      if (used + n < budget - 2000) { full.add(m.name); used += n; }
+    }
+    let out = header;
+    const index = [];
+    for (const m of ordered) {
+      if (full.has(m.name)) out += blockOf(m);
+      else index.push(`- ${m.name}: ${m.description} (full text: ${m.file})`);
+    }
+    if (index.length) out += `\n### More memories (read the file when relevant)\n${index.join('\n')}\n`;
+    if (!mems.length) out += '\n_No memories yet._\n';
+    return out;
+  }
+
+  /** Rewrites CLAUDE.md and GEMINI.md in the workspace from the current memories. */
+  writeContext(workspace) {
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'CLAUDE.md'), this.buildContext('claude'), 'utf8');
+    fs.writeFileSync(path.join(workspace, 'GEMINI.md'), this.buildContext('gemini'), 'utf8');
+    // Codex (ChatGPT) and Grok Build read AGENTS.md.
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), this.buildContext('chatgpt').replace('You are ChatGPT,', 'You are ChatGPT or Grok (whichever is reading this),'), 'utf8');
+  }
+
+  /** Removes the brain from the workspace (used when the brain is switched off). */
+  clearWorkspace(workspace) {
+    // No memories, but the models still need to know how to make artifacts.
+    fs.mkdirSync(workspace, { recursive: true });
+    const guide = `# Duet\n\nYou are running inside Duet, a desktop chat app.\n\n${require('./artifacts').ARTIFACT_GUIDE}`;
+    for (const f of ['CLAUDE.md', 'GEMINI.md', 'AGENTS.md']) fs.writeFileSync(path.join(workspace, f), guide, 'utf8');
+    const manifestFile = path.join(workspace, '.duet', 'skills-manifest.json');
+    const manifest = readJson(manifestFile, { claude: {}, gemini: {} });
+    const targets = { claude: path.join(workspace, '.claude', 'skills'), gemini: path.join(workspace, '.agents', 'skills') };
+    for (const model of ['claude', 'gemini']) {
+      for (const dirName of Object.keys(manifest[model] || {})) fs.rmSync(path.join(targets[model], dirName), { recursive: true, force: true });
+    }
+    writeJson(manifestFile, { claude: {}, gemini: {} });
+  }
+
+  /** Writes context files and syncs shared skills into the CLIs' working folder. */
+  applyToWorkspace(workspace) {
+    this.writeContext(workspace);
+
+    const manifestFile = path.join(workspace, '.duet', 'skills-manifest.json');
+    const manifest = readJson(manifestFile, { claude: {}, gemini: {} });
+    const targets = { claude: path.join(workspace, '.claude', 'skills'), gemini: path.join(workspace, '.agents', 'skills') };
+    const skills = this.listSkills();
+    const native = { claude: new Set(), gemini: new Set() };
+    for (const s of skills) if (s.source !== 'duet') native[s.source].add(s.name);
+    const counts = { claude: 0, gemini: 0 };
+
+    for (const model of ['claude', 'gemini']) {
+      fs.mkdirSync(targets[model], { recursive: true });
+      const want = {};
+      for (const s of skills) {
+        if (s[model] !== true || native[model].has(s.name)) continue;
+        want[slugify(s.name)] = { src: s.dir, mtime: newestMtime(s.dir) };
+      }
+      for (const [dirName, info] of Object.entries(want)) {
+        const dest = path.join(targets[model], dirName);
+        const prev = manifest[model][dirName];
+        if (!prev || prev.src !== info.src || prev.mtime !== info.mtime || !fs.existsSync(dest)) {
+          fs.rmSync(dest, { recursive: true, force: true });
+          fs.cpSync(info.src, dest, {
+            recursive: true, dereference: true,
+            filter: (p) => !/[\\/](node_modules|\.git|\.staging)([\\/]|$)/.test(p),
+          });
+        }
+        counts[model]++;
+      }
+      for (const dirName of Object.keys(manifest[model])) {
+        if (!want[dirName]) fs.rmSync(path.join(targets[model], dirName), { recursive: true, force: true });
+      }
+      manifest[model] = want;
+    }
+    writeJson(manifestFile, manifest);
+    return counts;
+  }
+
+  stats() {
+    const mems = this.listMemories();
+    const bySource = {};
+    const byScope = {};
+    for (const m of mems) { bySource[m.source] = (bySource[m.source] || 0) + 1; byScope[scopeKey(m.scope)] = (byScope[scopeKey(m.scope)] || 0) + 1; }
+    return {
+      dir: this.dir,
+      memories: mems.length,
+      bySource,
+      byScope,
+      questions: (this.state.localQuestions || []).length,
+      agents: this.listAgents().length,
+      lastImport: this.state.lastImport,
+      lastLearn: this.state.lastLearn,
+      learnable: this.learnableConversations().filter((c) => !c.learned).length,
+      learnableClaude: this.learnableClaudeSessions().filter((c) => !c.learned).length,
+      lastLearnClaude: this.state.lastLearnClaude || null,
+    };
+  }
+}
+
+module.exports = { Brain, extractMemoryOps, parseFrontmatter, slugify, HOST_BOUND, normalizeScope, scopeKey, MODELS };

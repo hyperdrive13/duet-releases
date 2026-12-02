@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';" />
+  <title>Ask Duet</title>
+  <link rel="stylesheet" href="quick.css" />
+</head>
+<body>
+  <form class="quick" id="quickForm">
+    <div class="q-top">
+      <svg class="q-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><circle cx="11" cy="12" r="6.5" fill="none" stroke="#e5a640" stroke-width="1.8"/><circle cx="21" cy="12" r="6.5" fill="none" stroke="#55c3ec" stroke-width="1.8"/><circle cx="16" cy="20.5" r="6.5" fill="none" stroke="#f07ba3" stroke-width="1.8"/></svg>
+      <textarea id="q" rows="2" placeholder="Ask Duet…" spellcheck="true" aria-label="Your question"></textarea>
+    </div>
+    <div class="q-row">
+      <div class="q-keys" role="radiogroup" aria-label="Who answers">
+        <button type="button" data-m="claude" role="radio"><i class="led claude"></i>Claude</button>
+        <button type="button" data-m="gemini" role="radio"><i class="led gemini"></i>Gemini</button>
+        <button type="button" data-m="chatgpt" role="radio"><i class="led chatgpt"></i>ChatGPT</button>
+        <button type="button" data-m="grok" role="radio"><i class="led grok"></i>Grok</button>
+        <button type="button" data-m="local" role="radio"><i class="led local"></i>Local</button>
+        <button type="button" data-m="all" role="radio"><i class="led claude"></i><i class="led gemini"></i><i class="led local"></i>Together</button>
+      </div>
+      <span class="q-hint"><kbd>Enter</kbd> ask &nbsp; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> ask in the background &nbsp; <kbd>Esc</kbd> close</span>
+    </div>
+  </form>
+  <script src="quick.js"></script>
+</body>
+</html>

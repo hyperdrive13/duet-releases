@@ -1,0 +1,803 @@
+// Local model support: talks to Ollama (default) or any OpenAI-compatible local server (LM Studio, llama.cpp,
+// Jan, ...). Handles listing / downloading / deleting models, streaming chat, and an agent loop that gives the
+// model full access to this PC through tools (PowerShell, read/write/list files). Every tool call is reported
+// to the UI as it happens.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+
+const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '' };
+
+class LocalError extends Error {
+  constructor(message, { hint, detail } = {}) { super(message); this.hint = hint; this.detail = detail; }
+}
+
+/** Is something listening on the server's port? (Answers or not.) */
+function portOpen(url) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(url); } catch { return resolve(false); }
+    const sock = require('net').connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80) });
+    const done = (v) => { sock.destroy(); resolve(v); };
+    sock.setTimeout(1500, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+/** The model's runner died while starting (before any text): Ollama's "llama-server process has terminated", a CUDA error. */
+function isRunnerCrash(e) {
+  if (!e || e.hint === 'aborted' || e.detail === 'after-text') return false;
+  return /(llama-server|llama runner|runner) process (has )?terminated|exit status 0xc0000409|CUDA error|llama\.cpp stopped while loading/i.test(`${e.message} ${e.detail || ''}`);
+}
+
+/**
+ * POST to the local model server with no time limits. Node's fetch drops a response after 5 minutes without new
+ * data, and Ollama sends nothing while a model writes a tool call (a whole file, say), so long tool calls were
+ * cut off with "terminated". Returns a fetch-like { ok, status, text(), json(), body } where body yields chunks.
+ */
+function longPost(url, payload, signal) {
+  const u = new URL(url);
+  const mod = u.protocol === 'https:' ? require('https') : require('http');
+  const data = Buffer.from(JSON.stringify(payload));
+  return new Promise((resolve, reject) => {
+    const req = mod.request(u, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length } }, (res) => {
+      res.setTimeout(0);
+      const text = () => new Promise((ok, bad) => { let s = ''; res.setEncoding('utf8'); res.on('data', (d) => (s += d)); res.on('end', () => ok(s)); res.on('error', bad); });
+      resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body: res, text, json: () => text().then(JSON.parse) });
+    });
+    req.setTimeout(0);
+    req.on('error', reject);
+    if (signal) {
+      if (signal.aborted) { req.destroy(new Error('aborted')); return; }
+      signal.addEventListener('abort', () => req.destroy(new Error('aborted')), { once: true });
+    }
+    req.end(data);
+  });
+}
+
+// ---------- environment ----------
+let elevatedCache = null;
+/** True when Duet (and so every command the model runs) has Administrator rights. */
+function isElevated() {
+  if (elevatedCache !== null) return elevatedCache;
+  try {
+    const out = execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/groups'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    elevatedCache = /S-1-16-12288|S-1-16-16384/.test(out); // High or System integrity level
+  } catch { elevatedCache = false; }
+  return elevatedCache;
+}
+
+function findOllama() {
+  const local = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama.exe');
+  if (fs.existsSync(local)) return local;
+  try {
+    const r = spawnSync('where.exe', ['ollama'], { encoding: 'utf8', windowsHide: true });
+    return r.stdout.split(/\r?\n/).find((l) => l.trim().endsWith('.exe'))?.trim() || null;
+  } catch { return null; }
+}
+
+// ---------- tools the model can use ----------
+const TOOL_DEFS = [
+  {
+    name: 'run_command',
+    description: 'Run a PowerShell command on the user\'s Windows PC and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'PowerShell command or script to run' },
+        cwd: { type: 'string', description: 'Working directory (optional; defaults to the workspace)' },
+        timeout_sec: { type: 'number', description: 'Timeout in seconds (default 120, max 1800)' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'read_file',
+    description: 'Read a text file anywhere on the PC. Long files are paged by line.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute path (or relative to the workspace)' },
+        offset: { type: 'number', description: 'First line to read (1-based, optional)' },
+        limit: { type: 'number', description: 'Number of lines (optional, default 400)' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: 'Create or overwrite a text file anywhere on the PC (parent folders are created).',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, content: { type: 'string' } },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'web_search',
+    description: 'Search the internet (DuckDuckGo). Returns result titles, links and snippets. Use for current information, docs, downloads, prices, news.',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, max_results: { type: 'number', description: 'Default 8, max 20' } }, required: ['query'] },
+  },
+  {
+    name: 'fetch_url',
+    description: 'Open a web page or file URL and return its readable text (HTML is converted to text; JSON and plain text are returned as-is). Long pages are paged.',
+    parameters: { type: 'object', properties: { url: { type: 'string' }, offset: { type: 'number', description: 'Character offset to continue a long page (optional)' } }, required: ['url'] },
+  },
+  {
+    name: 'list_dir',
+    description: 'List the files and folders in a directory.',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  },
+];
+
+/** Tool instructions in Qwen's native text format, for models whose chat template doesn't declare tools. */
+function textToolPrompt(defs = TOOL_DEFS) {
+  return '# Tools\n\nYou may call one or more functions to assist with the user query.\n\n' +
+    'You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n' +
+    defs.map((t) => JSON.stringify({ type: 'function', function: t })).join('\n') +
+    '\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n' +
+    '<tool_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>\n\n' +
+    'After a call you will receive the result inside <tool_response></tool_response>. Then continue, or give your final answer.';
+}
+
+/** Pulls <tool_call>{...}</tool_call> blocks out of model text. */
+function parseTextToolCalls(text) {
+  const calls = [];
+  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const j = safeJson(m[1].replace(/^```(json)?|```$/g, '').trim());
+    if (j && j.name) calls.push({ id: `call_t${calls.length + 1}`, name: j.name, args: typeof j.arguments === 'string' ? safeJson(j.arguments) : j.arguments || {} });
+  }
+  return calls;
+}
+
+/** Removes reasoning and tool-call markup from text shown to the user. */
+const cleanModelText = (t) => String(t || '')
+  .replace(/<think>[\s\S]*?<\/think>/g, '')
+  .replace(/<think>[\s\S]*$/, '')
+  .replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '')
+  .replace(/\n{3,}/g, '\n\n')
+  .trim();
+
+const clipOut = (s, max = 16000) => (s.length <= max ? s : s.slice(0, 4000) + `\n…[${s.length - max} chars omitted]…\n` + s.slice(-(max - 4000)));
+
+function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
+  return new Promise((resolve) => {
+    const t = Math.max(1, Math.min(1800, Number(timeoutSec) || 120));
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true });
+    let out = '';
+    const onData = (d) => { const t = d.toString(); out += t; onOutput?.(t); if (out.length > 400000) out = out.slice(-200000); };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); }, t * 1000);
+    const abort = () => spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    signal?.addEventListener('abort', abort);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, output: `Failed to start PowerShell: ${e.message}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      resolve({ exitCode: timedOut ? 124 : code, output: clipOut(out.trim()) + (timedOut ? `\n[timed out after ${t}s]` : '') });
+    });
+  });
+}
+
+// ---------- internet ----------
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
+const decodeEntities = (s) => String(s)
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
+  .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_m, n) => String.fromCodePoint(parseInt(n, 16)));
+
+/** Turns HTML into readable text: drops scripts/styles/nav chrome, keeps headings, paragraphs, lists and links. */
+function htmlToText(html) {
+  let h = String(html)
+    .replace(/<(script|style|noscript|svg|iframe|head)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(nav|footer|aside)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1];
+  h = h.replace(/<a [^>]*href="([^"#][^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, t) => {
+    const txt = t.replace(/<[^>]+>/g, '').trim();
+    return txt && /^https?:/.test(href) ? `${txt} (${href})` : txt;
+  });
+  h = h.replace(/<h([1-6])[^>]*>/gi, (_m, n) => '\n\n' + '#'.repeat(Number(n)) + ' ')
+    .replace(/<li[^>]*>/gi, '\n- ').replace(/<(br|\/p|\/div|\/tr|\/h[1-6]|\/li|\/section|\/article)[^>]*>/gi, '\n')
+    .replace(/<td[^>]*>/gi, ' | ').replace(/<[^>]+>/g, ' ');
+  const text = decodeEntities(h).replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return (title ? `Title: ${decodeEntities(title).trim()}\n\n` : '') + text;
+}
+
+async function webSearch(query, max = 8) {
+  const r = await fetch('https://html.duckduckgo.com/html/', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA },
+    body: new URLSearchParams({ q: query }).toString(), signal: AbortSignal.timeout(20000),
+  });
+  const html = await r.text();
+  const results = [];
+  // Each result: <a class="result__a" href=...>title</a> ... <a class="result__snippet" ...>snippet</a>
+  const blocks = html.split(/<a[^>]*class="result__a"/).slice(1);
+  for (const blk of blocks) {
+    if (results.length >= max) break;
+    const href0 = (/href="([^"]+)"/.exec(blk) || [])[1];
+    if (!href0) continue;
+    let href = decodeEntities(href0);
+    const uddg = /[?&]uddg=([^&]+)/.exec(href);
+    if (uddg) href = decodeURIComponent(uddg[1]);
+    if (/duckduckgo\.com\/y\.js|ad_domain=/.test(href)) continue; // ads
+    const title = (/>([\s\S]*?)<\/a>/.exec(blk) || [])[1] || '';
+    const snip = (/class="result__snippet"[^>]*>([\s\S]*?)<\/(a|div)>/.exec(blk) || [])[1] || '';
+    results.push({ url: href, title: decodeEntities(title.replace(/<[^>]+>/g, '')).trim(), snippet: decodeEntities(snip.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() });
+  }
+  return results;
+}
+
+async function fetchUrl(url, offset = 0) {
+  const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/json,text/plain,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+  const type = r.headers.get('content-type') || '';
+  if (!/text|json|xml|javascript/.test(type)) {
+    return `${r.status} ${r.statusText} · ${type || 'unknown type'} · ${r.headers.get('content-length') || '?'} bytes. This is a binary file; download it with run_command (Invoke-WebRequest -OutFile) if you need it.`;
+  }
+  const body = await r.text();
+  const text = /html/.test(type) ? htmlToText(body) : body;
+  const start = Math.max(0, Number(offset) || 0);
+  const chunk = text.slice(start, start + 24000);
+  const more = start + 24000 < text.length ? `\n\n[showing characters ${start}-${start + chunk.length} of ${text.length}; call fetch_url again with offset ${start + 24000} for more]` : '';
+  return `URL: ${r.url}\nStatus: ${r.status}\n\n${chunk}${more}`;
+}
+
+async function executeTool(name, args, { workspace, signal, onOutput }) {
+  const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
+  try {
+    if (name === 'run_command') {
+      const cwd = args.cwd ? abs(args.cwd) : workspace;
+      const r = await runPowerShell(String(args.command || ''), { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
+      return { exitCode: r.exitCode, output: r.output || '(no output)' };
+    }
+    if (name === 'read_file') {
+      const text = fs.readFileSync(abs(args.path), 'utf8');
+      const lines = text.split(/\r?\n/);
+      const from = Math.max(1, Number(args.offset) || 1);
+      const count = Math.max(1, Math.min(4000, Number(args.limit) || 400));
+      const slice = lines.slice(from - 1, from - 1 + count).join('\n');
+      const more = from - 1 + count < lines.length ? `\n[lines ${from}-${from + count - 1} of ${lines.length}; use offset to read more]` : '';
+      return { output: clipOut(slice, 40000) + more };
+    }
+    if (name === 'write_file') {
+      const p = abs(args.path);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, String(args.content ?? ''), 'utf8');
+      return { output: `Wrote ${Buffer.byteLength(String(args.content ?? ''))} bytes to ${p}` };
+    }
+    if (name === 'web_search') {
+      const results = await webSearch(String(args.query || ''), Math.max(1, Math.min(20, Number(args.max_results) || 8)));
+      return { output: results.length ? results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n') : 'No results.' };
+    }
+    if (name === 'fetch_url') {
+      if (!/^https?:\/\//i.test(String(args.url || ''))) return { output: 'Only http(s) URLs can be fetched.', exitCode: -1 };
+      return { output: await fetchUrl(String(args.url), args.offset) };
+    }
+    if (name === 'list_dir') {
+      const p = abs(args.path);
+      const items = fs.readdirSync(p, { withFileTypes: true }).slice(0, 500).map((d) => {
+        let size = '';
+        try { if (d.isFile()) size = ` (${fs.statSync(path.join(p, d.name)).size} bytes)`; } catch { /* skip */ }
+        return `${d.isDirectory() ? '[dir] ' : ''}${d.name}${size}`;
+      });
+      return { output: `${p}\n${items.join('\n') || '(empty)'}` };
+    }
+    return { output: `Unknown tool: ${name}`, exitCode: -1 };
+  } catch (e) {
+    return { output: `Error: ${e.message}`, exitCode: -1 };
+  }
+}
+
+// ---------- model options ----------
+/** Ollama sampling/output options Duet passes when set (Models → Configuration). */
+const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'min_p', 'typical_p', 'repeat_penalty', 'repeat_last_n', 'presence_penalty', 'frequency_penalty', 'seed', 'num_predict', 'num_keep'];
+
+/** The same options for an OpenAI-compatible server (LM Studio and llama.cpp also take top_k, min_p, repeat_penalty). */
+function openAiParams(c) {
+  const p = c.params;
+  const out = {};
+  for (const k of ['temperature', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'presence_penalty', 'frequency_penalty', 'seed']) if (p[k] != null) out[k] = p[k];
+  if (p.num_predict != null && p.num_predict > 0) out.max_tokens = p.num_predict;
+  if (c.stop.length) out.stop = c.stop;
+  return out;
+}
+
+/** llama-server extras: thinking switch for the chat template, tokens kept, typical P, prompt caching. */
+function llamaParams(c, think) {
+  const p = c.params;
+  const out = { cache_prompt: true };
+  if (p.typical_p != null) out.typical_p = p.typical_p;
+  if (p.num_keep != null) out.n_keep = p.num_keep;
+  if (p.repeat_last_n != null) out.repeat_last_n = p.repeat_last_n;
+  if (think === true || think === false) out.chat_template_kwargs = { enable_thinking: think };
+  else if (typeof think === 'string') out.chat_template_kwargs = { reasoning_effort: think };
+  return out;
+}
+
+/** Ollama /api/show → { name, defaults: {temperature: 0.6, stop: [...]}, maxCtx, capabilities, family, params, quant }. */
+function parseShow(r, name) {
+  const defaults = {};
+  for (const line of String(r?.parameters || '').split('\n')) {
+    const m = /^(\S+)\s+(.+)$/.exec(line.trim());
+    if (!m) continue;
+    let v = m[2].trim();
+    if (/^".*"$/.test(v)) v = v.slice(1, -1);
+    else if (Number.isFinite(Number(v))) v = Number(v);
+    if (m[1] === 'stop') (defaults.stop ||= []).push(String(v));
+    else defaults[m[1]] = v;
+  }
+  const info = r?.model_info || {};
+  const ctxKey = Object.keys(info).find((k) => k.endsWith('.context_length'));
+  const layersKey = Object.keys(info).find((k) => k.endsWith('.block_count'));
+  return {
+    name,
+    defaults,
+    maxCtx: ctxKey ? Number(info[ctxKey]) : null,
+    layers: layersKey ? Number(info[layersKey]) : null,
+    capabilities: Array.isArray(r?.capabilities) ? r.capabilities : [],
+    family: r?.details?.family || null,
+    params: r?.details?.parameter_size || null,
+    quant: r?.details?.quantization_level || null,
+  };
+}
+
+// ---------- provider ----------
+class LocalModel {
+  /** @param {() => object} getSettings @param {{logDir?: string}} [opts] logDir: where a server Duet starts writes its output */
+  constructor(getSettings, { logDir, llama } = {}) { this.getSettings = getSettings; this.logDir = logDir || null; this.llama = llama || null; }
+
+  cfg() {
+    const s = this.getSettings();
+    const p = s.localParams || {};
+    const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    // 'llamacpp': Duet runs llama.cpp itself (no Ollama); 'ollama'; 'openai': any OpenAI-compatible server.
+    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : 'ollama';
+    return {
+      kind,
+      url: kind === 'llamacpp' ? (this.llama?.url || '') : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
+      model: s.localModel || '',
+      ctx: Math.max(2048, Number(s.localCtx) || 32768),
+      keepAlive: s.localKeepAlive || '30m',
+      // How the model is spread over the GPU and system RAM (Ollama options). Defaults were benchmarked on a
+      // Defaults scale with the PC's cores and RAM (see store.js); all are editable in Models.
+      hw: {
+        ...(s.localGpuLayers !== '' && s.localGpuLayers != null && s.localGpuLayers !== 'auto' ? { num_gpu: Number(s.localGpuLayers) } : {}),
+        ...(Number(s.localThreads) > 0 ? { num_thread: Number(s.localThreads) } : {}),
+        ...(s.localMlock !== false ? { use_mlock: true } : {}),
+        ...(Number(s.localBatch) > 0 ? { num_batch: Number(s.localBatch) } : {}),
+        ...(p.use_mmap === 'on' ? { use_mmap: true } : p.use_mmap === 'off' ? { use_mmap: false } : {}),
+        ...(num(p.main_gpu) != null ? { main_gpu: num(p.main_gpu) } : {}),
+      },
+      // Sampling and output (Models → Configuration). Blank = the model's own default.
+      params: Object.fromEntries(SAMPLING_KEYS.map((k) => [k, num(p[k])]).filter(([, v]) => v != null)),
+      stop: (Array.isArray(p.stop) ? p.stop : String(p.stop || '').split('\n')).map((x) => String(x)).filter((x) => x.length),
+      think: { on: true, off: false, low: 'low', medium: 'medium', high: 'high' }[p.think],
+      tools: ['full', 'ask', 'off'].includes(s.localTools) ? s.localTools : 'full',
+    };
+  }
+
+  configured() { return !!this.cfg().model; }
+
+  /** Status when Duet runs llama.cpp itself: installed, running, and every model it can use. */
+  llamaStatus(c) {
+    const L = this.llama;
+    const installed = L.installed();
+    const models = L.models().map((m) => ({ name: m.name, size: m.size, quant: (/[-_.:](I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|MXFP4)\b/i.exec(m.name) || [])[1]?.toUpperCase() || null, source: m.source, vision: !!m.mmproj }));
+    const v = L.version();
+    return {
+      running: installed, // ready to use: the server starts when a model is needed
+      serverUp: L.running(), port: L.port, kind: c.kind, url: L.url || '', installed,
+      version: v?.build || null, backend: v?.backend || null, exe: L.exe(), custom: !!String(this.getSettings().llamaPath || '').trim(),
+      models, model: c.model, modelsDir: L.modelsDir(), elevated: isElevated(),
+    };
+  }
+
+  async fetchJson(url, opts = {}, timeoutMs = 5000) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { ...opts, signal: opts.signal || ctl.signal });
+      const text = await r.text();
+      if (!r.ok) throw new LocalError(`${r.status} ${r.statusText}`, { detail: text.slice(0, 1000) });
+      return text ? JSON.parse(text) : {};
+    } finally { clearTimeout(t); }
+  }
+
+  /** Server status + installed models. */
+  async status() {
+    const c = this.cfg();
+    if (c.kind === 'llamacpp') return this.llamaStatus(c);
+    try {
+      if (c.kind === 'ollama') {
+        const v = await this.fetchJson(`${c.url}/api/version`, {}, 2500);
+        const tags = await this.fetchJson(`${c.url}/api/tags`, {}, 5000);
+        const models = (tags.models || []).map((m) => ({
+          name: m.name, size: m.size, modified: m.modified_at,
+          family: m.details?.family, params: m.details?.parameter_size, quant: m.details?.quantization_level,
+        }));
+        return { running: true, kind: c.kind, url: c.url, version: v.version, models, model: c.model, elevated: isElevated(), installed: !!findOllama() };
+      }
+      const list = await this.fetchJson(`${c.url}/v1/models`, {}, 4000);
+      return { running: true, kind: c.kind, url: c.url, models: (list.data || []).map((m) => ({ name: m.id })), model: c.model, elevated: isElevated() };
+    } catch (e) {
+      return { running: false, kind: c.kind, url: c.url, models: [], model: c.model, error: e.message, elevated: isElevated(), installed: c.kind === 'ollama' ? !!findOllama() : null };
+    }
+  }
+
+  /**
+   * Starts `ollama serve` if Ollama is installed but its server isn't running.
+   * If something already listens on the port (Ollama busy loading a big model, say), it waits for it instead:
+   * a second server would bind beside the first (the Ollama app listens on all addresses when exposed to the
+   * network), and two servers each think the whole graphics card is theirs.
+   */
+  async ensureServer() {
+    const c = this.cfg();
+    let s = await this.status();
+    if (c.kind === 'llamacpp') { if (c.model) await this.llama.ensure(c.model); return this.status(); }
+    if (s.running || c.kind !== 'ollama') return s;
+    if (await portOpen(c.url)) {
+      for (let i = 0; i < (Number(process.env.DUET_SERVER_WAIT_TRIES) || 15) && !s.running; i++) { await new Promise((r) => setTimeout(r, 2000)); s = await this.status(); }
+      if (s.running) return s;
+      throw new LocalError('Ollama is running but not answering.', { hint: 'It may still be loading a model. If it stays stuck, quit Ollama from its tray icon and start it again.', detail: s.error });
+    }
+    const exe = this.ollamaExe();
+    if (!exe) throw new LocalError('Ollama is not installed.', { hint: 'Install it from ollama.com or run `winget install Ollama.Ollama`.' });
+    this.spawnServer(exe);
+    for (let i = 0; i < 30 && !s.running; i++) { await new Promise((r) => setTimeout(r, 500)); s = await this.status(); }
+    if (!s.running) throw new LocalError('Could not start the Ollama server.', { detail: s.error });
+    return s;
+  }
+
+  /** Where ollama.exe is (tests replace this). */
+  ollamaExe() { return findOllama(); }
+
+  /** Starts `ollama serve` in the background; its output goes to ollama-serve.log in Duet's folder, so a crash leaves a trace. */
+  spawnServer(exe, env = process.env) {
+    let out = 'ignore';
+    try { if (this.logDir) out = fs.openSync(path.join(this.logDir, 'ollama-serve.log'), 'a'); } catch { /* no log */ }
+    const child = spawn(exe, ['serve'], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
+    child.unref();
+    if (typeof out === 'number') fs.close(out, () => {});
+  }
+
+  /**
+   * The model's own defaults and limits (Ollama /api/show): sampling parameters from its Modelfile, the longest
+   * context it was trained for, and what it can do (tools, thinking, vision).
+   */
+  async showModel(name) {
+    const c = this.cfg();
+    const model = name || c.model;
+    if (c.kind === 'llamacpp') {
+      const i = model ? this.llama.info(model) : null;
+      return i && { name: model, defaults: i.sampling, maxCtx: i.maxCtx, layers: i.layers, experts: i.experts, capabilities: i.capabilities, family: i.arch, params: i.params, quant: i.quant, file: i.file, source: i.source, size: i.size };
+    }
+    if (c.kind !== 'ollama' || !model) return null;
+    const r = await this.fetchJson(`${c.url}/api/show`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }, 8000);
+    return parseShow(r, model);
+  }
+
+  /** Downloads a model (Ollama only), streaming progress { status, completed, total }. */
+  async pull(name, onProgress, signal) {
+    const c = this.cfg();
+    if (c.kind !== 'ollama') throw new LocalError('Downloading models is only built in for Ollama. Use your server\'s own app (e.g. LM Studio) for others.');
+    await this.ensureServer();
+    const r = await fetch(`${c.url}/api/pull`, { method: 'POST', body: JSON.stringify({ model: name, stream: true }), signal });
+    if (!r.ok) throw new LocalError(`Download failed: ${r.status}`, { detail: await r.text() });
+    let buf = '', last = null;
+    for await (const chunk of r.body) {
+      buf += Buffer.from(chunk).toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.error) throw new LocalError(`Download failed: ${ev.error}`);
+        last = ev;
+        onProgress?.(ev);
+      }
+    }
+    if (last?.status !== 'success') throw new LocalError('Download did not finish.', { detail: JSON.stringify(last) });
+    return true;
+  }
+
+  async remove(name) {
+    const c = this.cfg();
+    if (c.kind === 'llamacpp') { this.llama.deleteModel(name); return true; }
+    if (c.kind !== 'ollama') throw new LocalError('Deleting models is only built in for Ollama.');
+    await this.fetchJson(`${c.url}/api/delete`, { method: 'DELETE', body: JSON.stringify({ model: name }) }, 15000);
+    return true;
+  }
+
+  /** Models currently loaded in memory (Ollama /api/ps). */
+  async loaded() {
+    const c = this.cfg();
+    if (c.kind === 'llamacpp') return this.llama.loaded();
+    if (c.kind !== 'ollama') return [];
+    try {
+      const r = await this.fetchJson(`${c.url}/api/ps`, {}, 3000);
+      return (r.models || []).map((m) => ({ name: m.name, size: m.size, vram: m.size_vram, expires: m.expires_at, ctx: m.context_length }));
+    } catch { return []; }
+  }
+
+  /**
+   * Loads the model into memory and primes it with the system prompt (brain memories, tools), so the first
+   * real message starts fast. Ollama keeps the prompt prefix cached while the model stays loaded.
+   */
+  async load(system) {
+    const c = this.cfg();
+    if (!c.model) throw new LocalError('No local model selected.');
+    if (c.kind === 'llamacpp') {
+      // Start llama-server and read the system prompt once: it keeps that prefix cached for the first message.
+      await this.llama.ensure(c.model);
+      const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false } });
+      await r.text();
+      return { loaded: true, models: await this.loaded() };
+    }
+    if (c.kind !== 'ollama') return { loaded: true };
+    await this.ensureServer();
+    // A big model can take longer than 5 minutes to load, so no time limit here either.
+    const r = await longPost(`${c.url}/api/chat`, { model: c.model, stream: false, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, num_predict: 1, ...c.hw },
+      messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }] });
+    if (!r.ok) throw new LocalError(`Could not load ${c.model}.`, { detail: (await r.text()).slice(0, 1500) });
+    await r.json();
+    return { loaded: true, models: await this.loaded() };
+  }
+
+  /**
+   * Speed test with the current hardware settings: reads the real system prompt (memories, tools) and writes
+   * ~200 tokens. Returns prompt and generation speed plus how the model is split over GPU and RAM.
+   */
+  async speedTest(system) {
+    const c = this.cfg();
+    if (c.kind === 'llamacpp') {
+      await this.llama.ensure(c.model);
+      const t0 = Date.now();
+      const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || '' }, { role: 'user', content: 'Explain in about 150 words how to tune a PID loop for a 3D printer hotend.' }], max_tokens: 200, stream: false, cache_prompt: false, chat_template_kwargs: { enable_thinking: false } }).then((x) => x.json());
+      const t = r.timings || {};
+      if (!t.predicted_per_second) throw new LocalError(`Speed test failed: ${r.error?.message || 'no timings'}`);
+      const m = this.llama.loaded()[0] || {};
+      return { seconds: (Date.now() - t0) / 1000, generate: t.predicted_per_second, prompt: t.prompt_per_second, promptTokens: t.prompt_n, gpuGB: (m.vram || 0) / 1e9, totalGB: (m.size || 0) / 1e9 };
+    }
+    if (c.kind !== 'ollama') throw new LocalError('The speed test needs Ollama.');
+    await this.ensureServer();
+    const t0 = Date.now();
+    const r = await fetch(`${c.url}/api/generate`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: c.model, stream: false, think: false, keep_alive: c.keepAlive, system,
+        prompt: 'Explain in about 150 words how to tune a PID loop for a 3D printer hotend.',
+        options: { num_ctx: c.ctx, num_predict: 200, ...c.hw } }),
+    }).then((x) => x.json());
+    if (r.error) throw new LocalError(`Speed test failed: ${r.error}`);
+    const m = (await this.loaded()).find((x) => x.name === c.model) || {};
+    return {
+      seconds: (Date.now() - t0) / 1000,
+      generate: r.eval_count / (r.eval_duration / 1e9),
+      prompt: r.prompt_eval_count / Math.max(1e-9, r.prompt_eval_duration / 1e9),
+      promptTokens: r.prompt_eval_count,
+      gpuGB: (m.vram || 0) / 1e9, totalGB: (m.size || 0) / 1e9,
+    };
+  }
+
+  /** Unloads models from memory (GPU/RAM). With no name, unloads everything Ollama has loaded. */
+  async release(name) {
+    const c = this.cfg();
+    if (c.kind === 'llamacpp') { const names = this.llama.loaded().map((m) => m.name); await this.llama.stop(); return { released: names }; }
+    if (c.kind !== 'ollama') return { released: [] };
+    const names = name ? [name] : (await this.loaded()).map((m) => m.name);
+    for (const n of names) {
+      await fetch(`${c.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: n, keep_alive: 0 }) }).catch(() => {});
+    }
+    return { released: names };
+  }
+
+  /**
+   * One streamed model call. Returns { content, toolCalls, usage }.
+   * When the model's runner crashes while starting on the graphics card (Ollama: "llama-server process has
+   * terminated … CUDA error"), Ollama starts a fresh one on the next request, which usually works: one more try.
+   */
+  async chatOnce(opts) {
+    try { return await this.chatOnceRaw(opts); } catch (e) {
+      if (!isRunnerCrash(e) || opts.signal?.aborted) throw e;
+      await new Promise((r) => setTimeout(r, Number(process.env.DUET_CRASH_RETRY_MS) || 3000));
+      try { return await this.chatOnceRaw(opts); } catch (e2) {
+        if (!isRunnerCrash(e2)) throw e2;
+        const cuda = /CUDA|cuda/.test(`${e2.message} ${e2.detail || ''}`);
+        throw new LocalError(cuda ? 'The local model crashed while starting on your graphics card, twice.' : 'The local model crashed while starting, twice.', {
+          hint: cuda
+            ? "CUDA couldn't start, usually because the graphics card's memory was full. Close other apps using the GPU (games, browsers with many tabs, other AI apps) or lower the context size or GPU layers in Models, then retry."
+            : 'Retry in a moment. If it keeps happening, restart Ollama from its tray icon.',
+          detail: `${e2.message}\n${e2.detail || ''}`.trim(),
+        });
+      }
+    }
+  }
+
+  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0 }) {
+    const c = this.cfg();
+    if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
+    if (c.kind === 'ollama') await this.ensureServer();
+    if (c.kind === 'llamacpp') {
+      try { await this.llama.ensure(c.model); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
+      c.url = this.llama.url;
+    }
+    const isOllama = c.kind === 'ollama';
+    const url = isOllama ? `${c.url}/api/chat` : `${c.url}/v1/chat/completions`;
+    // quick: small background jobs (a chat title) answer straight away, without thinking first.
+    const think = noThink ? undefined : quick ? false : c.think;
+    const body = isOllama
+      ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
+      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+    let r;
+    try {
+      r = await longPost(url, body, signal);
+    } catch (e) {
+      if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
+      throw new LocalError(`Can't reach the local model server at ${c.url}.`, { hint: 'Start Ollama (or your local server) and try again.', detail: e.message });
+    }
+    if (!r.ok) {
+      const detail = await r.text();
+      if (/does not support tools/i.test(detail) && tools) {
+        // Model can't use tools: answer without them.
+        return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink }).then((x) => ({ ...x, noTools: true }));
+      }
+      // Thinking switched on or off for a model that has no thinking mode: ask again without it.
+      if (/does not support thinking|think value .* not supported|invalid think/i.test(detail) && c.think !== undefined && !noThink) {
+        return this.chatOnceRaw({ messages, tools, onDelta, onThinking, onUsage, signal, noThink: true });
+      }
+      throw new LocalError(`Local model error (${r.status}).`, { detail: detail.slice(0, 2000), hint: /not found/i.test(detail) ? `Model "${c.model}" isn't installed. Download it in Models.` : undefined });
+    }
+    let buf = '', content = '', usage = { input: 0, output: 0 };
+    let oaTimings = null, oaUsage = null;
+    const toolCalls = [];
+    const oaTools = {}; // OpenAI streams tool calls in pieces, keyed by index
+    const handle = (line) => {
+      if (!isOllama) {
+        if (!line.startsWith('data:')) return;
+        line = line.slice(5).trim();
+        if (line === '[DONE]') return;
+      }
+      const ev = JSON.parse(line);
+      if (isOllama) {
+        if (ev.error) throw new LocalError(`Local model error: ${ev.error}`, { detail: content ? 'after-text' : undefined });
+        const m = ev.message || {};
+        if (m.thinking) onThinking?.(m.thinking);
+        if (m.content) { content += m.content; onDelta?.(m.content); }
+        for (const tc of m.tool_calls || []) {
+          toolCalls.push({ id: `call_${toolCalls.length + 1}`, name: tc.function?.name, args: typeof tc.function?.arguments === 'string' ? safeJson(tc.function.arguments) : tc.function?.arguments || {} });
+        }
+        if (ev.done) { usage = { input: ev.prompt_eval_count || 0, output: ev.eval_count || 0, evalMs: (ev.eval_duration || 0) / 1e6, promptMs: (ev.prompt_eval_duration || 0) / 1e6, loadMs: (ev.load_duration || 0) / 1e6 }; onUsage?.(usage); }
+      } else {
+        const d = ev.choices?.[0]?.delta || {};
+        if (d.reasoning_content || d.reasoning) onThinking?.(d.reasoning_content || d.reasoning);
+        if (d.content) { content += d.content; onDelta?.(d.content); }
+        for (const tc of d.tool_calls || []) {
+          const t = oaTools[tc.index ?? 0] ||= { id: tc.id || `call_${(tc.index ?? 0) + 1}`, name: '', args: '' };
+          if (tc.id) t.id = tc.id;
+          if (tc.function?.name) t.name += tc.function.name;
+          if (tc.function?.arguments) t.args += tc.function.arguments;
+        }
+        // llama.cpp reports exact timings (reading and writing speed), sometimes in a chunk of their own.
+        if (ev.timings) oaTimings = ev.timings;
+        if (ev.usage) oaUsage = ev.usage;
+      }
+    };
+    try {
+      for await (const chunk of r.body) {
+        buf += Buffer.from(chunk).toString('utf8');
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line) handle(line);
+        }
+      }
+      if (buf.trim()) handle(buf.trim());
+    } catch (e) {
+      if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
+      throw e instanceof LocalError ? e : new LocalError(`Local model stream failed: ${e.message}`);
+    }
+    for (const t of Object.values(oaTools)) toolCalls.push({ id: t.id, name: t.name, args: safeJson(t.args) });
+    if (!isOllama && (oaUsage || oaTimings)) {
+      const t = oaTimings || {};
+      usage = { input: oaUsage?.prompt_tokens ?? t.prompt_n ?? 0, output: oaUsage?.completion_tokens ?? t.predicted_n ?? 0, evalMs: t.predicted_ms || 0, promptMs: t.prompt_ms || 0 };
+      onUsage?.(usage);
+    }
+    if (c.kind === 'llamacpp') this.llama.touch();
+    return { content, toolCalls, usage };
+  }
+
+  /**
+   * Agent loop: the model may call tools until it gives a final answer.
+   * @returns {Promise<{text: string, usage: object, steps: number}>}
+   */
+  async runAgent({ system, history = [], prompt, workspace, onDelta, onThinking, onUsage, onTool, onOutput, approve, signal, maxSteps = 50, extraTools = null, allowedTools = null, images = [] }) {
+    // extraTools: { defs, run(name, args, { id }) } for things like agents; allowedTools restricts the built-in tools.
+    const toolDefs = [...TOOL_DEFS.filter((t) => !allowedTools || allowedTools.includes(t.name)), ...(extraTools?.defs || [])];
+    const c = this.cfg();
+    this.textTools ||= new Set(); // models known to lack native tool support
+    let textMode = c.tools !== 'off' && this.textTools.has(c.model);
+    const isOllama = c.kind === 'ollama';
+    const sys = () => (textMode ? `${system}\n\n${textToolPrompt(toolDefs)}` : system);
+    // Images (base64) ride on a user message: Ollama takes an images array, OpenAI-style servers take content parts.
+    const withImages = (m) => {
+      if (!m.images?.length) return m;
+      if (isOllama) return m;
+      const { images: imgs, ...rest } = m;
+      return { ...rest, content: [{ type: 'text', text: String(m.content) }, ...imgs.map((b) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${b}` } }))] };
+    };
+    const messages = [{ role: 'system', content: sys() }, ...history.map(withImages), withImages({ role: 'user', content: prompt, ...(images.length ? { images } : {}) })];
+    const usage = { input: 0, output: 0, evalMs: 0, promptMs: 0 };
+    let text = '';
+    for (let step = 1; step <= maxSteps; step++) {
+      if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
+      const tools = c.tools === 'off' || textMode ? null : toolDefs;
+      const r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal });
+      usage.input += r.usage.input; usage.output += r.usage.output;
+      usage.evalMs += r.usage.evalMs || 0; usage.promptMs += r.usage.promptMs || 0;
+      if (r.noTools && c.tools !== 'off' && !textMode) {
+        // The model's template has no tool support: switch to the text protocol and re-ask.
+        this.textTools.add(c.model);
+        textMode = true;
+        messages[0] = { role: 'system', content: sys() };
+        if (!parseTextToolCalls(r.content).length) { text = ''; onDelta?.('\u0000reset'); continue; }
+      }
+      let calls = r.toolCalls;
+      let viaText = false;
+      if (!calls.length && c.tools !== 'off') { calls = parseTextToolCalls(r.content); viaText = calls.length > 0; }
+      if (!calls.length) return { text: cleanModelText(text), usage, steps: step, modelName: c.model };
+      if (text && !text.endsWith('\n')) { text += '\n\n'; onDelta?.('\n\n'); }
+      if (viaText) messages.push({ role: 'assistant', content: r.content });
+      else messages.push(isOllama
+        ? { role: 'assistant', content: r.content, tool_calls: calls.map((t) => ({ function: { name: t.name, arguments: t.args } })) }
+        : { role: 'assistant', content: r.content || null, tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) });
+      const textResults = [];
+      for (const call of calls) {
+        const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        onTool?.({ id, name: call.name, args: call.args, status: 'running' });
+        let result;
+        if (c.tools === 'ask' && approve && !(await approve({ id, name: call.name, args: call.args }))) {
+          result = { output: 'The user declined to run this.', exitCode: -1 };
+          onTool?.({ id, name: call.name, args: call.args, status: 'denied', output: result.output });
+        } else {
+          if (call.name === 'run_command') onOutput?.({ id, start: true, command: call.args?.command, cwd: call.args?.cwd || workspace });
+          const extra = extraTools?.defs?.some((d) => d.name === call.name);
+          if (!extra && !toolDefs.some((d) => d.name === call.name)) result = { output: `Tool ${call.name} is not available here.`, exitCode: -1 };
+          else result = extra ? await extraTools.run(call.name, call.args || {}, { id }) : await executeTool(call.name, call.args || {}, { workspace, signal, onOutput: (t) => onOutput?.({ id, text: t }) });
+          if (call.name === 'run_command') onOutput?.({ id, end: true, exitCode: result.exitCode });
+          onTool?.({ id, name: call.name, args: call.args, status: result.exitCode && result.exitCode !== 0 ? 'error' : 'done', output: result.output, exitCode: result.exitCode });
+        }
+        const content = (result.exitCode != null ? `exit code ${result.exitCode}\n` : '') + result.output;
+        if (viaText) textResults.push(`<tool_response>\n${content}\n</tool_response>`);
+        else messages.push(isOllama ? { role: 'tool', content, tool_name: call.name } : { role: 'tool', tool_call_id: call.id, content });
+      }
+      if (viaText) messages.push({ role: 'user', content: textResults.join('\n') });
+    }
+    return { text: (cleanModelText(text) + '\n\n_(Stopped after the maximum number of tool steps.)_').trim(), usage, steps: maxSteps, modelName: c.model };
+  }
+
+  /** Summarises text with the local model (used for compaction). Falls back to keeping the end of the text. */
+  async summarize(text, { instruction, signal, maxChars = 6000 } = {}) {
+    try {
+      const r = await this.chatOnce({
+        messages: [
+          { role: 'system', content: 'You compress conversations into handoff briefs. Output only the brief.' },
+          { role: 'user', content: `${instruction || 'Compact this conversation into a handoff brief of at most 400 words. Keep every fact about the user, decisions made, open questions, file paths, commands, code identifiers and numbers. Drop pleasantries and repetition.'}\n\n---\n${text}` },
+        ],
+        signal,
+      });
+      if (cleanModelText(r.content)) return { text: cleanModelText(r.content), by: 'model', usage: r.usage };
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+    return { text: '…' + text.slice(-maxChars), by: 'truncate', usage: null };
+  }
+}
+
+function safeJson(s) { try { return JSON.parse(s || '{}'); } catch { return { _raw: s }; } }
+
+module.exports = { LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };

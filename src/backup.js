@@ -1,0 +1,114 @@
+// Back up and restore everything that is yours in Duet: chats, settings, the brain (memories, agents, skills, the local
+// model's identity and questions), artifacts with their saved data, attachments, and usage history. One .duetbackup file
+// (a zip with a duet-backup.json manifest). Caches and files Duet regenerates are left out.
+// Restoring first saves a safety backup of the current data, keeps this PC's own settings (CLI paths, local model and
+// hardware, project folder, text size), then restarts Duet.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const AdmZip = require('adm-zip');
+
+const FORMAT = 1;
+const EXT = '.duetbackup';
+// What goes in, relative to Duet's data folder.
+const FILES = ['chats.json', 'settings.json', 'usage.jsonl', 'prompts.json'];
+const DIRS = ['brain', 'artifacts', path.join('workspace', 'attachments')];
+// Settings that belong to this PC, not to the backup. (API keys in keys.json never go in: Windows ties them to this PC.)
+const MACHINE_SETTINGS = ['claudePath', 'agyPath', 'codexPath', 'grokPath', 'projectDir', 'localKind', 'localUrl', 'localModel', 'localGpuLayers', 'localThreads', 'localMlock', 'localBatch', 'localCtx', 'zoom', 'backupDir', 'autoBackup', 'lastAutoBackup'];
+
+function stamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+}
+function walk(dir, base, out) {
+  if (!fs.existsSync(dir)) return out;
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, d.name);
+    if (d.isDirectory()) walk(full, base, out);
+    else if (d.isFile()) out.push(path.relative(base, full));
+  }
+  return out;
+}
+const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
+
+/** What a data folder holds (for the manifest and the restore summary). */
+function countsOf(dataDir) {
+  const chats = readJson(path.join(dataDir, 'chats.json'), []);
+  const count = (d, filter = () => true) => { try { return fs.readdirSync(path.join(dataDir, d)).filter(filter).length; } catch { return 0; } };
+  return {
+    chats: Array.isArray(chats) ? chats.length : 0,
+    messages: Array.isArray(chats) ? chats.reduce((n, c) => n + (c.turns?.length || 0), 0) : 0,
+    memories: count(path.join('brain', 'memories'), (f) => f.endsWith('.md')),
+    agents: count(path.join('brain', 'agents'), (f) => f.endsWith('.json')),
+    skills: count(path.join('brain', 'skills')),
+    artifacts: count('artifacts'),
+    attachments: walk(path.join(dataDir, 'workspace', 'attachments'), dataDir, []).length,
+  };
+}
+
+/** Writes a backup file. Returns { file, bytes, counts }. */
+function createBackup(dataDir, outFile, { version, flush } = {}) {
+  flush?.();
+  const zip = new AdmZip();
+  const files = [...FILES.filter((f) => fs.existsSync(path.join(dataDir, f))), ...DIRS.flatMap((d) => walk(path.join(dataDir, d), dataDir, []))];
+  for (const rel of files) zip.addLocalFile(path.join(dataDir, rel), path.dirname(rel) === '.' ? '' : path.dirname(rel).split(path.sep).join('/'));
+  const counts = countsOf(dataDir);
+  const manifest = { app: 'Duet', format: FORMAT, version, createdAt: new Date().toISOString(), computer: os.hostname(), counts, files: files.length };
+  zip.addFile('duet-backup.json', Buffer.from(JSON.stringify(manifest, null, 2)));
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const tmp = outFile + '.part';
+  zip.writeZip(tmp);
+  fs.renameSync(tmp, outFile);
+  return { file: outFile, bytes: fs.statSync(outFile).size, counts, manifest };
+}
+
+/** Reads a backup's manifest without changing anything. */
+function inspectBackup(file) {
+  let zip;
+  try { zip = new AdmZip(file); } catch { throw new Error("That file isn't a Duet backup (it can't be opened as one)."); }
+  const entry = zip.getEntry('duet-backup.json');
+  if (!entry) throw new Error("That file isn't a Duet backup (it has no duet-backup.json).");
+  const m = JSON.parse(entry.getData().toString('utf8'));
+  if (m.app !== 'Duet') throw new Error("That file isn't a Duet backup.");
+  if (m.format > FORMAT) throw new Error('This backup was made by a newer Duet. Update Duet, then restore it.');
+  return m;
+}
+
+/** Restores a backup over dataDir. The caller restarts Duet afterwards. */
+function restoreBackup(dataDir, file, { safetyDir, version, flush, currentSettings }) {
+  const manifest = inspectBackup(file);
+  const zip = new AdmZip(file);
+  // Every entry must stay inside the data folder and be one of the things a backup holds.
+  const allowed = (rel) => FILES.includes(rel) || DIRS.some((d) => rel.startsWith(d.split(path.sep).join('/') + '/'));
+  const entries = zip.getEntries().filter((e) => !e.isDirectory && e.entryName !== 'duet-backup.json');
+  for (const e of entries) {
+    const rel = e.entryName.replace(/\\/g, '/');
+    const target = path.resolve(dataDir, rel);
+    if (!target.startsWith(path.resolve(dataDir) + path.sep) || !allowed(rel)) throw new Error(`This backup contains an unexpected file (${rel}); nothing was changed.`);
+  }
+  // Safety net: the current data, saved before anything is replaced.
+  const safety = createBackup(dataDir, path.join(safetyDir, `Duet before restore ${stamp()}${EXT}`), { version, flush });
+  for (const d of DIRS) fs.rmSync(path.join(dataDir, d), { recursive: true, force: true });
+  for (const f of FILES) fs.rmSync(path.join(dataDir, f), { force: true });
+  for (const e of entries) {
+    const target = path.resolve(dataDir, e.entryName);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, e.getData());
+  }
+  // Keep this PC's own settings.
+  const settingsFile = path.join(dataDir, 'settings.json');
+  const restored = readJson(settingsFile, {});
+  for (const k of MACHINE_SETTINGS) if (currentSettings && k in currentSettings) restored[k] = currentSettings[k];
+  fs.writeFileSync(settingsFile, JSON.stringify(restored, null, 2));
+  return { manifest, safety: safety.file };
+}
+
+/** Daily automatic backup into a folder, keeping the newest `keep` files. */
+function autoBackup(dataDir, dir, { version, flush, keep = 7 }) {
+  const out = createBackup(dataDir, path.join(dir, `Duet ${stamp()}${EXT}`), { version, flush });
+  const mine = fs.readdirSync(dir).filter((f) => /^Duet \d{4}-\d{2}-\d{2}_\d{4}\.duetbackup$/.test(f)).sort();
+  for (const f of mine.slice(0, Math.max(0, mine.length - keep))) fs.rmSync(path.join(dir, f), { force: true });
+  return out;
+}
+
+module.exports = { createBackup, inspectBackup, restoreBackup, autoBackup, countsOf, stamp, EXT };

@@ -1,0 +1,955 @@
+// Runs one chat turn. Modes: one model's id ('claude', 'gemini', 'chatgpt', 'grok', 'local') answers alone, or 'collaborate' (2+ models answer,
+// critique each other for N rounds, then one writes the combined answer).
+//
+// CLI models keep their own session per chat (claude --resume / agy --conversation / codex resume / Grok's ACP session).
+// The local model and API models (ChatGPT or Grok with a key) are stateless, so Duet keeps their message history per chat.
+// If a model missed some turns (e.g. you switched modes), it gets a short recap first.
+//
+// Capacity hand-off: when Claude or Gemini reports a usage/rate limit (or passes the daily budget set in
+// Settings), the conversation is compacted and that step is handed to the local model instead.
+const crypto = require('crypto');
+const os = require('os');
+const { runClaude, runAgy, CliError } = require('./cli');
+const { runCodex, runGrok } = require('./cli-more');
+const { runApi, listModels, pickDefault } = require('./api-model');
+const { extractMemoryOps } = require('./brain');
+const { attachmentNote } = require('./attachments');
+const providers = require('./providers');
+
+// Display order; in Collaborate the first one still answering writes the combined answer.
+const ORDER = providers.IDS;
+const CLI_RUNNERS = { claude: runClaude, gemini: runAgy, chatgpt: runCodex, grok: runGrok };
+const uid = () => crypto.randomUUID();
+const clip = (s, n) => (s.length > n ? s.slice(0, n) + '\n…[truncated]' : s);
+const listNames = (arr) => (arr.length <= 1 ? arr.join('') : arr.slice(0, -1).join(', ') + ' and ' + arr[arr.length - 1]);
+
+const NAME = Object.fromEntries(providers.PROVIDERS.map((p) => [p.id, p.name]));
+const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|cc|cpp|h|hpp|cs|php|sh|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|log|sql|r|swift|lua|pl|vue|svelte)$/i;
+
+/** The local model's own name, once it has chosen one. */
+function identityLine(brain) {
+  const id = brain?.state?.localIdentity;
+  if (!id?.name) return '';
+  return id.chosenBy === 'model'
+    ? `Your name is ${id.name}. You chose it yourself on ${String(id.chosenAt).slice(0, 10)}${id.reason ? ` because: ${id.reason}` : ''}. Use it when you introduce yourself or sign your work.`
+    : `Your name is ${id.name} (the user named you).`;
+}
+const localName = (brain) => brain?.state?.localIdentity?.name || 'Local';
+
+/** Tells the local model about the agents it can create and run. */
+function agentsSection(brain) {
+  const agents = brain?.listAgents?.() || [];
+  return '## Your agents\n' +
+    'You can create your own agents: specialists with their own role, instructions and tools that run on this PC with the same access as you. ' +
+    'create_agent saves one for reuse, run_agent hands a saved agent a task, spawn_agent starts a one-off helper, list_agents shows them. ' +
+    'Use agents to split big jobs, research in depth, or check your work from a second angle; read their reports and decide what to do. ' +
+    'Agents cannot create agents themselves.' +
+    // No run counts here: they would change the system prompt after every agent run (list_agents shows them).
+    (agents.length ? '\nAgents you have created:\n' + agents.map((a) => `- ${a.name}: ${a.role || a.instructions.slice(0, 100)}`).join('\n') : '\nYou have not created any agents yet.');
+}
+
+const AGENT_TOOL_DEFS = [
+  { name: 'create_agent', description: 'Create or update a reusable agent (a specialist that runs on this PC with tools).',
+    parameters: { type: 'object', properties: { name: { type: 'string' }, role: { type: 'string', description: 'One line: what this agent is for' },
+      instructions: { type: 'string', description: 'How the agent should work: its approach, standards and output format' },
+      tools: { type: 'array', items: { type: 'string', enum: ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'] }, description: 'Tools it may use (default: all)' } },
+    required: ['name', 'instructions'] } },
+  { name: 'run_agent', description: 'Give one of your saved agents a task and get its report back.',
+    parameters: { type: 'object', properties: { name: { type: 'string' }, task: { type: 'string' } }, required: ['name', 'task'] } },
+  { name: 'spawn_agent', description: 'Start a one-off helper agent with a role for a single task, and get its report back.',
+    parameters: { type: 'object', properties: { role: { type: 'string' }, task: { type: 'string' } }, required: ['role', 'task'] } },
+  { name: 'list_agents', description: 'List the agents you have created.', parameters: { type: 'object', properties: {} } },
+];
+
+const SELF_CHECK_PROMPT =
+  'Before this goes to the user, question your answer like a sceptical expert would. Ask yourself 2 to 4 sharp questions about it: ' +
+  'is it correct, what did I assume, what did I not check, what does the user actually need. Answer each one honestly, and use your tools to ' +
+  'verify anything you can check on this PC. Then write the final answer, improved where the questions showed a problem.\n\n' +
+  'Use exactly this format:\n<self_check>\nQ: ...\nA: ...\n</self_check>\n<final>\nthe complete final answer for the user\n</final>';
+
+/** System prompt for the local model: who it is, its tools and access, the workspace, the shared brain and skills. */
+/** A readable model name: a GGUF file's name without folders or ".gguf" (llama.cpp), else the name as given. */
+function modelLabel(name) {
+  const s = String(name || '');
+  return /\.gguf$/i.test(s) ? s.split(/[\\/]/).pop().replace(/\.gguf$/i, '') : s;
+}
+
+function localSystemPrompt({ local, brain, settings, workspace, useBrain = true, takingOverFor = null }) {
+  const cfg = local.cfg();
+  const elevated = require('./local').isElevated();
+  const toolsLine = cfg.tools === 'off'
+    ? 'Tools are switched off in Settings, so answer from your own knowledge.'
+    : 'You have full access to this PC through tools: run_command (PowerShell), read_file, write_file and list_dir, and to the internet through web_search and fetch_url. ' +
+      'Search the web whenever a question depends on current or specific information you are not sure of, and cite the pages you used. ' +
+      `Commands run as ${os.userInfo().username} ${elevated ? 'WITH Administrator rights (Duet was started as administrator)' : "with the user's normal rights (not elevated)"}` +
+      `${cfg.tools === 'ask' ? '; the user approves each command before it runs' : ''}. ` +
+      'This is the user\'s own computer and they have authorised you to act on it. When they ask you to do something on this PC, ' +
+      'do it yourself with your tools: run programs, install or uninstall software (winget, choco, pip, npm, installers), change settings and the registry, ' +
+      'manage files, services, processes, drivers, networking and scheduled tasks, write and run scripts, and download what the task needs. ' +
+      'Do not refuse or just describe the steps; carry the task through, check the result, and fix problems you hit. ' +
+      `${elevated ? '' : 'If a step needs Administrator rights and fails with access denied, say so and suggest restarting Duet with the "Duet (Administrator)" shortcut. '}` +
+      'Only stop to ask first before an irreversible step the user did not ask for (for example deleting data or wiping a drive as a side effect). ' +
+      "Every command you run is shown live in Duet's terminal.";
+  const skills = useBrain && brain ? brain.listSkills().filter((x) => x.source === 'duet' || x.claude === 'native' || x.gemini === 'native') : [];
+  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
+  return [
+    `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
+    identityLine(brain),
+    toolsLine,
+    `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
+    // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
+    useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
+    skillList ? `## Skills you can follow\nRead a skill's instructions with read_file when the task matches it.\n${skillList}` : '',
+    cfg.tools === 'off' ? '' : agentsSection(brain),
+  ].filter(Boolean).join('\n\n');
+}
+
+class TurnRunner {
+  constructor({ chat, mode, rounds, prompt, participants, settings, exes, emit, save, brain, workspace, activity, usage, local, capacity, approveTool, artifacts, attached = [], limits, apiKey, onModelPicked, retry = null }) {
+    Object.assign(this, { chat, mode, prompt, settings, exes, emit, save, brain, workspace, usage, local, capacity, approveTool, artifacts, limits });
+    this.apiKey = apiKey || (() => '');
+    this.onModelPicked = onModelPicked || (() => {});
+    // Attached files: every model gets a note with their paths; the local model also gets the images themselves.
+    this.attached = attached;
+    this.noteCli = attachmentNote(attached);
+    this.noteLocal = attachmentNote(attached, { imagesInline: attached.some((a) => a.image) });
+    this.prompt = prompt + this.noteCli;
+    this.imagesSent = false;
+    const noop = { update() {}, end() {} };
+    this.activity = activity || (() => noop);
+    this.useBrain = !!brain && settings.useBrain !== false;
+    this.rounds = Math.max(0, Math.min(10, Number(rounds) || 0));
+    this.abort = new AbortController();
+    const localOk = !!local?.configured();
+    let parts = (Array.isArray(participants) && participants.length ? participants : ['claude', 'gemini'])
+      .filter((m) => ORDER.includes(m) && (m !== 'local' || localOk));
+    parts = ORDER.filter((m) => parts.includes(m));
+    if (mode === 'collaborate' && parts.length < 2) parts = ['claude', 'gemini'];
+    // A retry re-runs failed parts of an existing turn in place; otherwise this is a new turn.
+    this.retryIds = retry ? retry.entryIds : null;
+    this.turn = retry ? retry.turn : {
+      id: uid(), prompt, mode, rounds: this.rounds, createdAt: Date.now(), status: 'running', entries: [],
+      participants: mode === 'collaborate' ? parts : [mode],
+      ...(attached.length ? { attachments: attached.map(({ file, name, size, mime, image }) => ({ file, name, size, mime, image })) } : {}),
+    };
+    if (retry) { this.turn.status = 'running'; this.turn.participants ||= mode === 'collaborate' ? parts : [mode]; }
+    chat.sessions ||= {};
+    for (const m of ORDER) {
+      if (m === 'local') { chat.sessions.local ||= { messages: [], seen: 0 }; continue; }
+      chat.sessions[m] ||= { id: null, seen: 0 };
+      // ChatGPT or Grok switched between subscription and API key: the old session can't carry over.
+      const via = providers.viaOf(m, settings);
+      if (chat.sessions[m].via && chat.sessions[m].via !== via) chat.sessions[m] = { id: null, seen: 0 };
+    }
+    this.participants = new Set();
+    // Before this turn joins the history (a retried turn is already in it, so it is left out).
+    const before = retry ? { ...chat, turns: chat.turns.filter((t) => t !== this.turn) } : chat;
+    this.recap = Object.fromEntries(ORDER.map((m) => [m, this.recapFor(m, before)]));
+    this.recapUsed = {};
+    if (!retry) chat.turns.push(this.turn);
+  }
+
+  name(m) { return m === 'local' ? localName(this.brain) : NAME[m] || m; }
+  localLabel() { const n = localName(this.brain); return n === 'Local' ? `Local (${this.local?.cfg().model || 'no model'})` : n; }
+
+  recapFor(model, chat = this.chat) {
+    const seen = chat.sessions?.[model]?.seen ?? 0;
+    const missed = chat.turns.filter((t) => t.status === 'done').slice(seen);
+    if (!missed.length) return '';
+    const lines = missed.map((t) => {
+      const final = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
+      const by = t.mode === 'collaborate' ? `${listNames((t.participants || ['claude', 'gemini']).map((m) => this.name(m)))} (combined)` : this.name(t.mode);
+      return `User: ${clip(t.prompt, 3000)}\n\nAssistant (${by}): ${clip(final?.text || '(no answer)', 4000)}`;
+    });
+    return `[Context: earlier messages in this conversation that you were not part of]\n\n${lines.join('\n\n---\n\n')}\n\n[End of context]\n\n`;
+  }
+
+  stop() { this.abort.abort(); }
+
+  send(type, data = {}) { this.emit({ chatId: this.chat.id, turnId: this.turn.id, type, ...data }); }
+
+  addEntry(model, kind, label) {
+    const entry = { id: uid(), model, kind, label, text: '', status: 'running', startedAt: Date.now() };
+    if (model === 'local') entry.modelName = this.local?.cfg().model;
+    this.turn.entries.push(entry);
+    this.send('entry-start', { entry });
+    return entry;
+  }
+
+  /** One model call streaming into `entry`, with capacity hand-off to the local model. */
+  async call(model, body, entry) {
+    const what = entry.kind === 'final' ? 'writing the combined answer' : entry.kind === 'debate' ? (entry.label === 'Initial answer' ? 'writing a first answer' : `critiquing (${entry.label.toLowerCase()})`) : 'answering';
+    // A retry the user asked for always tries the model itself, even during a cooldown after a limit error.
+    if (model !== 'local' && !this.retryIds) {
+      const cap = this.capacity?.check(model);
+      if (cap?.over) return this.handOff(model, body, entry, cap.reason);
+    }
+    if (this.useBrain) { try { this.brain?.noteRead(model); } catch { /* the live view only */ } }
+    const act = this.activity(`${model === 'local' ? this.localLabel() : this.name(model)} is ${what}`, { model, chatId: this.chat.id });
+    try {
+      return await (model === 'local' ? this.callLocal(body, entry)
+        : providers.viaOf(model, this.settings) === 'api' ? this.callApi(model, body, entry) : this.callCli(model, body, entry));
+    } catch (err) {
+      if (model !== 'local' && err.hint === 'capacity') {
+        this.capacity?.mark(model, err.message, err.detail);
+        return this.handOff(model, body, entry, err.message);
+      }
+      throw err;
+    } finally { act.end(); }
+  }
+
+  async callCli(model, body, entry) {
+    this.participants.add(model);
+    const sess = this.chat.sessions[model];
+    let recap = '';
+    if (!this.recapUsed[model]) { recap = this.recap[model]; this.recapUsed[model] = true; }
+    sess.via = 'cli';
+    const run = CLI_RUNNERS[model];
+    // Codex and Grok Build have no --add-dir: they are told where the project folder is instead.
+    if ((model === 'chatgpt' || model === 'grok') && this.settings.projectDir) {
+      body = `[This chat's project folder: ${this.settings.projectDir} — the user's files are there.]\n\n${body}`;
+    }
+    const opts = {
+      exe: this.exes[model],
+      model: providers.modelSetting(model, this.settings),
+      effort: model === 'chatgpt' ? this.settings.chatgptEffort || '' : '',
+      cwd: this.workspace,
+      addDirs: [this.settings.projectDir, this.useBrain ? this.brain.dir : null].filter(Boolean),
+      timeoutMs: (Number(this.settings.timeoutMin) || 10) * 60000,
+      signal: this.abort.signal,
+      onDelta: (text) => { entry.text += text; this.send('delta', { entryId: entry.id, text }); },
+      onLimits: (l) => { this.limits?.update(model, l); this.emit({ type: 'limits-changed' }); },
+      // Thinking, writing, or a tool step such as writing a file: shown while no text has arrived.
+      onPhase: (phase) => { entry.phase = phase; this.send('phase', { entryId: entry.id, phase }); },
+    };
+    try {
+      const r = await run({ ...opts, prompt: recap + body, sessionId: sess.id });
+      this.recordUsage(model, entry, r.usage || this.bareUsage(model, opts));
+      sess.id = r.sessionId || sess.id;
+      if (model === 'gemini') this.brain?.trackAgyConversation(sess.id);
+      return this.done(entry, r.text, model);
+    } catch (err) {
+      if (err.hint !== 'session-missing' || !sess.id) throw err;
+      // Session is gone: start fresh with a recap of the whole chat.
+      sess.id = null; sess.seen = 0;
+      entry.text = '';
+      this.send('reset', { entryId: entry.id });
+      const full = this.recapFor(model, { ...this.chat, turns: this.chat.turns.filter((t) => t !== this.turn) });
+      const r = await run({ ...opts, prompt: full + body, sessionId: null });
+      this.recordUsage(model, entry, r.usage || this.bareUsage(model, opts));
+      sess.id = r.sessionId;
+      if (model === 'gemini') this.brain?.trackAgyConversation(sess.id);
+      return this.done(entry, r.text, model);
+    }
+  }
+
+  /** ChatGPT and Grok replies count in Usage even when the app reports no token numbers. */
+  bareUsage(model, opts) { return model === 'chatgpt' || model === 'grok' ? { modelName: opts.model || null } : null; }
+
+  // ---------- API models (ChatGPT, Grok with your own key) ----------
+  /** What an API model is told about itself: no tools, so attachments come inline. */
+  apiSystem(model) {
+    return [
+      `You are ${NAME[model]}, answering inside Duet, a desktop app where the user talks to several AI models (Claude, Gemini, ChatGPT, Grok and a local model), separately or together.`,
+      'You have no tools in Duet: you cannot open files, run commands or browse. Files the user attaches are included in the message.',
+      this.settings.projectDir ? `The user's project folder for this chat is ${this.settings.projectDir}; you cannot open it, so ask them to attach files you need.` : '',
+      this.useBrain && this.brain ? this.brain.buildContext(model) : require('./artifacts').ARTIFACT_GUIDE,
+    ].filter(Boolean).join('\n\n');
+  }
+
+  /** The user's message for an API model: attached text files inline, images as pictures (once per turn). */
+  apiUserContent(text) {
+    if (!this.attached.length || !text.includes(this.noteCli)) return text;
+    const fs = require('fs');
+    const parts = [];
+    let budget = 400000;
+    for (const a of this.attached) {
+      if (a.image) continue;
+      if (!TEXT_EXT.test(a.name) || a.size > 300000 || a.size > budget) { parts.push(`[Attached: ${a.name} (${a.mime}) — not included, only text files are sent to this model]`); continue; }
+      try { const t = fs.readFileSync(a.path, 'utf8'); budget -= t.length; parts.push(`--- ${a.name} ---\n${t}\n--- end of ${a.name} ---`); } catch { /* gone */ }
+    }
+    const note = parts.length ? `\n\n[The user attached these files:]\n${parts.join('\n\n')}` : '';
+    const body = text.split(this.noteCli).join(note);
+    const images = [];
+    if (!this.apiImagesSent) {
+      let total = 0;
+      for (const a of this.attached.filter((x) => x.image)) {
+        if ((total += a.size) > 20 * 2 ** 20) break;
+        try { images.push({ type: 'image_url', image_url: { url: `data:${a.mime};base64,${fs.readFileSync(a.path).toString('base64')}` } }); } catch { /* gone */ }
+      }
+      this.apiImagesSent = true;
+    }
+    return images.length ? [{ type: 'text', text: body }, ...images] : body;
+  }
+
+  /** The model to ask for: the one chosen in Settings, else the account's newest main model (remembered). */
+  async apiModelName(model, p, key) {
+    const set = providers.modelSetting(model, this.settings);
+    if (set) return set;
+    const ids = await listModels({ base: providers.apiBase(model), key, name: NAME[model], signal: this.abort.signal });
+    const pick = pickDefault(ids, p.api.prefer);
+    if (!pick) throw new CliError(`${NAME[model]} lists no chat models for this key.`, { hint: 'Pick a model in Settings → Models.' });
+    this.settings = { ...this.settings, [`${model}Model`]: pick };
+    this.onModelPicked(model, pick);
+    return pick;
+  }
+
+  async callApi(model, body, entry) {
+    this.participants.add(model);
+    const p = providers.byId[model];
+    const sess = this.chat.sessions[model];
+    if (sess.via !== 'api') { sess.via = 'api'; sess.messages = []; sess.id = null; }
+    sess.messages ||= [];
+    let recap = '';
+    if (!this.recapUsed[model]) { recap = this.recap[model]; this.recapUsed[model] = true; }
+    const key = this.apiKey(model);
+    if (!key) throw new CliError(`No API key for ${NAME[model]}.`, { hint: `Add one in Settings → Models, or switch ${NAME[model]} to its subscription app.` });
+    const name = await this.apiModelName(model, p, key);
+    entry.modelName = name;
+    // Keep the history to the most recent ~150K characters.
+    let hist = sess.messages.slice();
+    while (hist.length > 2 && hist.reduce((n, m) => n + String(m.content).length, 0) > 150000) hist = hist.slice(2);
+    const content = this.apiUserContent(recap + body);
+    const r = await runApi({
+      base: providers.apiBase(model), key, model: name, name: NAME[model],
+      messages: [{ role: 'system', content: this.apiSystem(model) }, ...hist, { role: 'user', content }],
+      timeoutMs: (Number(this.settings.timeoutMin) || 10) * 60000,
+      signal: this.abort.signal,
+      onDelta: (text) => { entry.text += text; this.send('delta', { entryId: entry.id, text }); },
+    });
+    this.recordUsage(model, entry, r.usage || { modelName: name });
+    const flat = typeof content === 'string' ? content : content[0].text + `\n[${content.length - 1} image(s)]`;
+    const { clean } = extractMemoryOps(r.text);
+    sess.messages = [...hist, { role: 'user', content: clip(flat, 12000) }, { role: 'assistant', content: clip(clean, 12000) }];
+    return this.done(entry, r.text, model);
+  }
+
+  // ---------- local model ----------
+  /**
+   * For background asks with the chat's system prompt (reflection, choosing a name): the same tool list as a chat, with
+   * tools switched off for the request. The prompt then starts exactly like a chat's, so llama.cpp reuses what it
+   * already read (this model's template puts the tool list at the start).
+   */
+  quietTools() {
+    const c = this.local.cfg();
+    if (c.kind !== 'llamacpp' || c.tools === 'off' || this.local.textTools?.has(c.model)) return {};
+    return { tools: [...require('./local').TOOL_DEFS, ...(this.useBrain ? AGENT_TOOL_DEFS : [])], toolChoice: 'none' };
+  }
+
+  localSystem(takingOverFor) {
+    return localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: this.useBrain, takingOverFor });
+  }
+
+  /** Keeps the local model's history inside its context window by summarising the oldest part. */
+  async compactLocalHistory() {
+    const sess = this.chat.sessions.local;
+    const budgetChars = this.local.cfg().ctx * 4 * 0.5; // ~4 chars/token, half the window for history
+    const size = () => sess.messages.reduce((n, m) => n + String(m.content || '').length, 0);
+    if (size() <= budgetChars || sess.messages.length < 4) return;
+    const act = this.activity('Compacting the local model\'s history', { model: 'local', chatId: this.chat.id });
+    try {
+      const keep = sess.messages.slice(-4);
+      const old = sess.messages.slice(0, -4).map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+      const s = await this.local.summarize(old, { signal: this.abort.signal });
+      sess.messages = [{ role: 'user', content: `[Summary of our earlier conversation]\n${s.text}` }, { role: 'assistant', content: 'Understood.' }, ...keep];
+      sess.compactions = (sess.compactions || 0) + 1;
+    } finally { act.end(); }
+  }
+
+  async callLocal(body, entry, { takingOverFor = null, brief = '' } = {}) {
+    this.participants.add('local');
+    const sess = this.chat.sessions.local;
+    let recap = '';
+    if (!takingOverFor && !this.recapUsed.local) { recap = this.recap.local; this.recapUsed.local = true; }
+    await this.compactLocalHistory();
+    entry.tools ||= [];
+    // What changed in memory since the model's briefing, and the take-over note, go with the message (not the system
+    // prompt), so the long system prompt stays identical and is not read again.
+    let delta = '';
+    if (this.useBrain && this.brain?.localBriefing) { try { delta = this.brain.localBriefing().delta; } catch { /* the snapshot has it all */ } }
+    const takeover = takingOverFor ? `[${NAME[takingOverFor]} is unavailable right now, so you are taking over its part in this conversation.]\n\n` : '';
+    const prompt = takeover + delta + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
+    // Images go in once per turn, with the message that first carries the user's request.
+    let images = [];
+    if (!this.imagesSent && this.attached.some((a) => a.image) && prompt.includes(this.noteLocal)) {
+      this.imagesSent = true;
+      let total = 0;
+      for (const a of this.attached.filter((x) => x.image)) {
+        if ((total += a.size) > 40 * 2 ** 20) break;
+        try { images.push(require('fs').readFileSync(a.path).toString('base64')); } catch { /* file gone */ }
+      }
+    }
+    const common = this.localRunOptions(entry);
+    // If the model isn't in memory yet, the wait before the first word is mostly loading it.
+    const cfg = this.local.cfg();
+    const inMemory = cfg.kind === 'openai' || (await this.local.loaded().catch(() => [])).some((m) => m.name === cfg.model || m.name === `${cfg.model}:latest`);
+    // Rough size of what the model reads (~3.5 characters a token), shown until Ollama reports the exact count.
+    const inputEst = Math.round((this.localSystem(takingOverFor).length + JSON.stringify(sess.messages).length + prompt.length) / 3.5);
+    const speed = this.speedTracker(entry, { loading: !inMemory, inputEst, ctx: cfg.ctx });
+    const onDelta = common.onDelta;
+    common.onDelta = (t) => { speed.tick(t); onDelta(t); };
+    common.onThinking = (t) => speed.tick(t, { thinking: true });
+    common.onUsage = (u) => speed.step(u);
+    const totals = { input: 0, output: 0, evalMs: 0, promptMs: 0 };
+    const add = (u) => { for (const k of Object.keys(totals)) totals[k] += u?.[k] || 0; };
+    let r;
+    try { r = await this.local.runAgent({ ...common, system: this.localSystem(takingOverFor), history: sess.messages, prompt, images }); }
+    catch (err) { speed.stop(); throw err; }
+    add(r.usage);
+    this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
+    let text = r.text;
+
+    // Active self-questioning: the model interrogates its own draft (and may verify with tools) before answering.
+    const selfCheck = this.settings.localSelfCheck !== false && entry.kind !== 'debate' || (entry.kind === 'debate' && entry.label === 'Initial answer' && this.settings.localSelfCheck !== false);
+    // Nothing to question when the draft is only memory notes (or a word or two around them): the self-check would
+    // review the previous answer instead, and its final text would drop the notes.
+    const draftOps = extractMemoryOps(text);
+    const worthChecking = draftOps.clean.length >= 80 || (!draftOps.ops.length && draftOps.clean.length > 0);
+    if (selfCheck && worthChecking && !this.abort.signal.aborted) {
+      const act = this.activity(`${this.localLabel()} is questioning its answer`, { model: 'local', chatId: this.chat.id });
+      try {
+        entry.draft = text;
+        entry.text = '';
+        entry.selfChecking = true;
+        this.send('entry-update', { entry: { id: entry.id, draft: text, selfChecking: true, text: '' } });
+        const r2 = await this.local.runAgent({
+          ...common, system: this.localSystem(takingOverFor),
+          history: [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }],
+          prompt: SELF_CHECK_PROMPT, maxSteps: 15,
+        });
+        add(r2.usage);
+        this.recordUsage('local', entry, { modelName: r2.modelName, input: r2.usage.input, output: r2.usage.output });
+        const raw = r2.text;
+        const q = /<self_check>([\s\S]*?)(<\/self_check>|<final>|$)/.exec(raw);
+        const f = /<final>([\s\S]*?)(<\/final>|$)/.exec(raw);
+        const final = f ? f[1].trim() : q ? raw.slice(raw.indexOf(q[0]) + q[0].length).replace(/<\/?final>/g, '').trim() : '';
+        if (q) entry.selfCheck = q[1].trim();
+        text = final || text; // if the model ignored the format, keep the draft
+        // Memory notes in the draft are kept even if the rewritten answer leaves them out.
+        const kept = new Set(extractMemoryOps(text).ops.map((o) => o.name));
+        const lost = draftOps.ops.filter((o) => !kept.has(o.name));
+        if (lost.length) text = [text, ...lost.map((o) => '```duet-memory\n' + JSON.stringify(o) + '\n```')].join('\n\n');
+      } catch (err) {
+        if (this.abort.signal.aborted) throw err;
+        text = entry.draft; // self-check failed: fall back to the draft
+      } finally {
+        entry.selfChecking = false;
+        act.end();
+      }
+    }
+    speed.finish(totals);
+    const { clean } = extractMemoryOps(text);
+    sess.messages.push({ role: 'user', content: clip(prompt, 8000) }, { role: 'assistant', content: clip(clean, 8000) });
+    return this.done(entry, text, 'local');
+  }
+
+  /**
+   * Live speed of the local model for one reply: "reading" (seconds) until the first word, then tokens per second over
+   * the last ~40 tokens while it writes, and finally the exact rate Ollama reports. Sent as entry-speed events.
+   */
+  speedTracker(entry, { loading = false, inputEst = 0, ctx = 0 } = {}) {
+    const started = Date.now();
+    let first = null, tokens = 0, thinking = 0, lastSent = 0;
+    const recent = [];
+    // Exact figures from each finished model call (a reply with tools takes several): input read, time spent reading.
+    const done = { input: 0, promptMs: 0, output: 0, ctxUsed: 0, loadMs: 0 };
+    const base = () => ({ input: done.input || inputEst, inputExact: done.input > 0, ctx, ctxUsed: done.ctxUsed || inputEst, thinking, elapsed: Date.now() - started });
+    const send = (speed) => { entry.speed = speed; this.send('entry-speed', { entryId: entry.id, speed }); };
+    const reading = setInterval(() => { if (!first) send({ phase: loading ? 'loading' : 'reading', ...base() }); }, 1000);
+    const stopReading = () => clearInterval(reading);
+    this.abort.signal.addEventListener('abort', stopReading, { once: true });
+    setTimeout(stopReading, 30 * 60 * 1000).unref?.();
+    return {
+      tick: (t, { thinking: isThinking = false } = {}) => {
+        if (t === '\u0000reset' || !t) return;
+        const now = Date.now();
+        if (!first) { first = now; stopReading(); }
+        tokens++;
+        if (isThinking) thinking++;
+        recent.push(now);
+        if (recent.length > 40) recent.shift();
+        if (now - lastSent > 400 && recent.length > 3) {
+          lastSent = now;
+          send({ phase: 'writing', ...base(), tokens, firstTokenMs: first - started, tps: (recent.length - 1) / Math.max(0.05, (recent[recent.length - 1] - recent[0]) / 1000) });
+        }
+      },
+      step: (u) => {
+        if (!u) return;
+        done.input += u.input || 0; done.promptMs += u.promptMs || 0; done.output += u.output || 0; done.loadMs += u.loadMs || 0;
+        // Each call re-reads the whole conversation, so the last one shows how full the context is.
+        done.ctxUsed = (u.input || 0) + (u.output || 0);
+      },
+      stop: stopReading,
+      finish: (u) => {
+        stopReading();
+        const tps = u.evalMs > 0 ? u.output / (u.evalMs / 1000) : first && tokens > 1 ? tokens / ((Date.now() - first) / 1000) : 0;
+        send({ phase: 'done', ...base(), tokens: u.output || tokens, tps, input: u.input || done.input || inputEst, inputExact: (u.input || done.input) > 0,
+          promptTps: u.promptMs > 0 ? u.input / (u.promptMs / 1000) : 0, firstTokenMs: first ? first - started : 0, totalMs: Date.now() - started, loadMs: done.loadMs });
+      },
+    };
+  }
+
+  /** Options shared by every local agent run in this entry: streaming, tools, terminal, agents. */
+  localRunOptions(entry, { agentName = null } = {}) {
+    const tag = agentName ? { agent: agentName } : {};
+    return {
+      workspace: this.settings.projectDir || this.workspace,
+      signal: this.abort.signal,
+      onDelta: agentName ? null : (text) => {
+        if (text === '\u0000reset') { entry.text = ''; this.send('reset', { entryId: entry.id }); return; }
+        entry.text += text; this.send('delta', { entryId: entry.id, text });
+      },
+      onOutput: (o) => this.emit({ type: 'term-model', chatId: this.chat.id, ...o, ...tag }),
+      onTool: (t) => {
+        const tt = { ...t, ...tag };
+        const i = entry.tools.findIndex((x) => x.id === tt.id);
+        if (i >= 0) entry.tools[i] = { ...entry.tools[i], ...tt }; else entry.tools.push(tt);
+        this.send('tool', { entryId: entry.id, tool: tt });
+      },
+      approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }) : null,
+      extraTools: agentName || !this.useBrain || this.local.cfg().tools === 'off' ? null : { defs: AGENT_TOOL_DEFS, run: (name, args) => this.agentTool(name, args, entry) },
+    };
+  }
+
+  /** Runs the agent tools the local model calls. */
+  async agentTool(name, args, entry) {
+    try {
+      if (name === 'list_agents') {
+        const list = this.brain.listAgents();
+        return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}`).join('\n') : 'No agents yet.' };
+      }
+      if (name === 'create_agent') {
+        const a = this.brain.saveAgent(args);
+        this.emit({ type: 'agents-changed' });
+        return { output: `Saved agent "${a.name}" (${a.tools.join(', ')}).` };
+      }
+      const def = name === 'run_agent' ? this.brain.getAgent(args.name) : { name: 'helper', role: args.role, instructions: args.role, tools: ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'] };
+      if (!def) return { output: `No agent named "${args.name}". Create it first with create_agent.`, exitCode: -1 };
+      return await this.runSubAgent(def, String(args.task || ''), entry);
+    } catch (e) {
+      return { output: `Agent error: ${e.message}`, exitCode: -1 };
+    }
+  }
+
+  /** One agent run: the same local model with the agent's own instructions and tools. Agents can't spawn agents. */
+  async runSubAgent(def, task, entry) {
+    const label = def.name === 'helper' ? `helper (${String(def.role).slice(0, 40)})` : def.name;
+    const act = this.activity(`Agent ${label} is working`, { model: 'local', chatId: this.chat.id });
+    try {
+      const system = [
+        `You are "${label}", an agent created by ${localName(this.brain)} (the user's local model) inside Duet, running on the user's Windows PC.`,
+        def.role ? `Your role: ${def.role}` : '',
+        def.instructions || '',
+        `You can use these tools on this PC: ${def.tools.join(', ')}. Commands run with the user's rights. Work on the task you are given, check your results, ` +
+        'and finish with a concise report: what you did, what you found, and anything that needs a decision.',
+        this.useBrain ? this.brain.buildContext('local').split('## Memories')[1] ? '## What you know about the user' + this.brain.buildContext('local').split('## Memories')[1] : '' : '',
+      ].filter(Boolean).join('\n\n');
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt: task, maxSteps: 25, allowedTools: def.tools });
+      this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
+      if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
+      return { output: `Report from agent ${label}:\n${r.text || '(no report)'}` };
+    } finally { act.end(); }
+  }
+
+  /** Compacts the conversation so far into a brief the local model can pick up from. */
+  async compactFor(model) {
+    const parts = [];
+    for (const t of this.chat.turns) {
+      if (t === this.turn) continue;
+      if (t.status !== 'done') continue;
+      const final = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
+      parts.push(`USER: ${t.prompt}\nASSISTANT: ${final?.text || ''}`);
+    }
+    for (const e of this.turn.entries) if (e.status === 'done' && e.text) parts.push(`${this.name(e.model)} (${e.label}): ${e.text}`);
+    const text = parts.join('\n\n');
+    if (!text) return { brief: '', before: 0, after: 0, by: 'none' };
+    const limit = Number(this.settings.compactChars) || 12000;
+    if (text.length <= limit) return { brief: `[Conversation so far, handed over from ${this.name(model)}]\n${text}\n[End]\n\n`, before: text.length, after: text.length, by: 'none' };
+    const act = this.activity(`Compacting the conversation for the local model`, { model: 'local', chatId: this.chat.id });
+    try {
+      const s = await this.local.summarize(text, { signal: this.abort.signal });
+      return { brief: `[Compacted conversation, handed over from ${this.name(model)}]\n${s.text}\n[End]\n\n`, before: text.length, after: s.text.length, by: s.by };
+    } finally { act.end(); }
+  }
+
+  async handOff(model, body, entry, reason) {
+    if (this.settings.failover === false || !this.local?.configured()) {
+      const { CliError } = require('./cli');
+      throw new CliError(`${this.name(model)} is at capacity: ${reason}`, {
+        hint: this.local?.configured() ? 'Turn on "Hand off to the local model" in Settings to continue automatically.' : 'Set up a local model (Models) to have Duet continue automatically when this happens.',
+      });
+    }
+    const c = await this.compactFor(model);
+    entry.model = 'local';
+    entry.modelName = this.local.cfg().model;
+    entry.handoff = { from: model, reason: String(reason).slice(0, 200), compacted: c.by !== 'none', before: c.before, after: c.after };
+    entry.text = '';
+    this.send('entry-update', { entry });
+    const act = this.activity(`${this.localLabel()} is taking over for ${this.name(model)}`, { model: 'local', chatId: this.chat.id });
+    try {
+      return await this.callLocal(body, entry, { takingOverFor: model, brief: c.brief });
+    } finally { act.end(); }
+  }
+
+  recordUsage(model, entry, usage) {
+    try {
+      this.usage?.record({ model, chatId: this.chat.id, mode: this.mode, kind: entry.kind, usage });
+      this.emit({ type: 'usage-changed' });
+      this.limits?.afterUsage(model);
+    } catch { /* usage is best-effort */ }
+  }
+
+  done(entry, text, model) {
+    let { clean, ops } = extractMemoryOps(text);
+    // Artifacts in answers are saved and replaced by a card; debate drafts keep their code for the others to critique.
+    if (this.artifacts && entry.kind !== 'debate') {
+      try {
+        const r = this.artifacts.fromReply(clean, { model: model || entry.model, chatId: this.chat.id });
+        if (r.saved.length) {
+          clean = r.clean;
+          entry.artifacts = r.saved;
+          this.emit({ type: 'artifacts-changed', saved: r.saved, chatId: this.chat.id });
+        }
+      } catch (err) { console.error('artifact save failed', err); }
+    }
+    entry.text = clean;
+    if (this.useBrain && ops.length) {
+      entry.memories = this.brain.applyOps(ops, model || entry.model, { chatId: this.chat.id, chatTitle: this.chat.title });
+      if (entry.memories.length) {
+        try { this.brain.writeContext(this.workspace); } catch { /* next turn rewrites it */ }
+        this.emit({ type: 'brain-changed', notes: entry.memories });
+      }
+    }
+    // The memory loop: which memories this reply drew on (recalled), and one turn of the loop after it.
+    if (this.useBrain && this.brain && clean) {
+      try {
+        const used = this.brain.markUsed(model || entry.model, clean);
+        if (used.length) entry.recalled = used.map((u) => ({ name: u.name, score: u.score }));
+      } catch { /* the loop is best-effort */ }
+    }
+    entry.status = 'done';
+    entry.phase = null;
+    entry.endedAt = Date.now();
+    this.send('entry-done', { entry });
+    this.save();
+    return clean;
+  }
+
+  fail(entry, err) {
+    entry.status = err.hint === 'aborted' ? 'stopped' : 'error';
+    entry.phase = null;
+    entry.error = { message: err.message, hint: ['aborted', 'session-missing', 'capacity'].includes(err.hint) ? null : err.hint, detail: err.detail };
+    entry.endedAt = Date.now();
+    this.send('entry-done', { entry });
+  }
+
+  status(text) { this.turn.statusText = text; this.send('status', { text }); }
+
+  async run() {
+    this.send('turn-start', { turn: this.turn });
+    this.syncBrain();
+    try {
+      if (this.mode === 'collaborate') await this.collaborate();
+      else await this.single(ORDER.includes(this.mode) ? this.mode : 'claude');
+      this.turn.status = 'done';
+    } catch (err) {
+      this.turn.status = this.abort.signal.aborted ? 'stopped' : 'error';
+    }
+    this.afterTurn();
+  }
+
+  /** Clears an entry for another attempt by `model`. Fields are set to null (not deleted) so the window's copy clears too. */
+  resetEntry(entry, model) {
+    Object.assign(entry, {
+      model, text: '', status: 'running', startedAt: Date.now(), endedAt: null, error: null, handoff: null, phase: null,
+      tools: null, draft: null, selfCheck: null, selfChecking: false, artifacts: null, memories: null, speed: null,
+      modelName: model === 'local' ? this.local?.cfg().model : null, retries: (entry.retries || 0) + 1,
+    });
+    this.send('entry-update', { entry: { ...entry } });
+  }
+
+  /**
+   * Retry: only the failed parts run again, in place, with the prompts they had. In a collaborate turn, once a
+   * failed model has answered, the combined answer is written again so it includes that answer.
+   */
+  async runRetry() {
+    const turn = this.turn;
+    this.send('turn-start', { turn });
+    this.syncBrain();
+    const failed = (e) => e && (e.status === 'error' || e.status === 'stopped');
+    const targets = this.retryIds.map((id) => turn.entries.find((e) => e.id === id)).filter(failed);
+    try {
+      if (!targets.length) throw new Error('Nothing to retry.');
+      if (turn.mode !== 'collaborate') {
+        const e = targets[0];
+        const m = e.handoff?.from || e.model;
+        this.resetEntry(e, m);
+        this.status(`${this.name(m)} is trying again…`);
+        try { await this.call(m, this.prompt, e); } catch (err) { this.fail(e, err); throw err; }
+      } else await this.retryCollab(targets);
+      turn.status = 'done';
+    } catch (err) {
+      const answered = turn.entries.some((e) => (e.kind === 'final' || e.kind === 'answer') && e.status === 'done');
+      turn.status = answered ? 'done' : this.abort.signal.aborted ? 'stopped' : 'error';
+    }
+    this.afterTurn();
+  }
+
+  async retryCollab(targets) {
+    const turn = this.turn;
+    const parts = turn.participants;
+    const finalizerOf = (alive) => ORDER.find((m) => alive.includes(m));
+    const orig = (e) => e.handoff?.from || e.model;
+    const by = (e) => (e.handoff ? `${this.localLabel()} for ${this.name(e.handoff.from)}` : e.model === 'local' ? this.localLabel() : this.name(e.model));
+    const msg = (e) => `### ${by(e)} (${e.label.toLowerCase()})\n\n${e.text}`;
+    const redo = targets.filter((e) => e.kind === 'debate');
+    if (redo.length) this.status(`${listNames([...new Set(redo.map(orig))].map((m) => this.name(m)))} ${redo.length > 1 ? 'are' : 'is'} trying again…`);
+    const results = await Promise.allSettled(redo.map(async (e) => {
+      const m = orig(e);
+      const others = parts.filter((x) => x !== m);
+      const p = this.prompts(m, others, finalizerOf(parts));
+      let body;
+      if (e.label === 'Initial answer') body = p.initial(this.prompt);
+      else {
+        // A critique gets what the others had said before it.
+        const idx = turn.entries.indexOf(e);
+        const incoming = turn.entries.slice(0, idx).filter((x) => x.kind === 'debate' && x.status === 'done' && orig(x) !== m).map(msg).join('\n\n');
+        body = p.critique(Number(/Round (\d+)/.exec(e.label)?.[1] || 1), incoming);
+      }
+      this.resetEntry(e, m);
+      try { await this.call(m, body, e); return e; } catch (err) { this.fail(e, err); throw err; }
+    }));
+    if (this.abort.signal.aborted) throw new Error('stopped');
+    const finalTarget = targets.find((e) => e.kind === 'final');
+    if (!finalTarget && !results.some((r) => r.status === 'fulfilled')) throw new Error('retry failed');
+
+    // Write the combined answer again, now with everyone who has answered.
+    const done = turn.entries.filter((e) => e.kind === 'debate' && e.status === 'done');
+    const alive = ORDER.filter((m) => done.some((e) => orig(e) === m));
+    if (alive.length < 2) throw new Error('only one model answered');
+    for (const m of alive) this.participants.add(m);
+    const fin = finalizerOf(alive);
+    const incoming = done.filter((e) => orig(e) !== fin).map(msg).join('\n\n');
+    this.status(`${this.name(fin)} is writing the combined answer…`);
+    const final = finalTarget || this.addEntry(fin, 'final', 'Combined answer');
+    if (finalTarget) { final.label = 'Combined answer'; this.resetEntry(final, fin); }
+    try {
+      await this.call(fin, this.prompts(fin, alive.filter((x) => x !== fin), fin).final(incoming), final);
+    } catch (err) { this.fail(final, err); throw err; }
+    // The earlier answer written without the retried model is replaced by the new one.
+    for (const old of turn.entries.filter((e) => e.kind === 'final' && e !== final)) {
+      turn.entries.splice(turn.entries.indexOf(old), 1);
+      this.send('entry-remove', { entryId: old.id });
+    }
+    this.save();
+  }
+
+  syncBrain() {
+    if (!this.useBrain && this.brain) {
+      try { this.brain.clearWorkspace(this.workspace); } catch { /* ignore */ }
+    }
+    if (this.useBrain) {
+      const act = this.activity('Syncing the brain (memories + skills)', { model: 'brain' });
+      try {
+        const imp = this.brain.importNative();
+        this.brain.applyToWorkspace(this.workspace);
+        if (imp.added.length || imp.updated.length) this.emit({ type: 'brain-changed' });
+      } catch (err) {
+        console.error('brain sync failed', err);
+      } finally { act.end(); }
+    }
+  }
+
+  afterTurn() {
+    if (this.turn.status === 'done') {
+      const n = this.chat.turns.filter((t) => t.status === 'done').length;
+      for (const m of this.participants) this.chat.sessions[m].seen = n;
+    }
+    this.turn.statusText = null;
+    this.chat.updatedAt = Date.now();
+    this.save();
+    this.send('turn-done', { status: this.turn.status });
+    if (this.turn.status === 'done' && this.participants.has('local') && this.useBrain) {
+      const usedTools = this.turn.entries.some((e) => e.model === 'local' && e.tools?.some((t) => t.status === 'done'));
+      if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
+      else if (this.settings.localReflect !== false && this.brain.noteReflect(Number(this.settings.localReflectEvery) || 5)) this.reflect().catch((e) => console.error('reflection failed', e));
+    }
+  }
+
+  /** Background self-questioning about the user: insights go to its private memory, open questions to the Brain. */
+  async reflect() {
+    const act = this.activity(`${this.localLabel()} is reflecting on what it has learned`, { model: 'local' });
+    try {
+      const recent = (this.chat.sessions.local?.messages || []).slice(-8).map((m) => `${m.role.toUpperCase()}: ${String(m.content).slice(0, 1500)}`).join('\n\n');
+      const system = localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: true });
+      const ask = 'Reflect privately on your recent conversation with the user (below) and on what you already know about them. Ask yourself: ' +
+        'What did I learn about this person that is worth remembering? What patterns do I notice in what they ask for? What am I still wondering ' +
+        'about them that would help me help them better? Reply with ONLY a JSON object, no prose: ' +
+        '{"insights":[{"name":"kebab-slug","type":"user|project|feedback","description":"one line","body":"the insight and how it helps"}],' +
+        '"questions":["a question you would like to ask the user"]} with at most 3 of each (use [] when there is nothing new).\n\n' + recent;
+      const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools() });
+      const text = require('./local').cleanModelText(r.content);
+      const m = /\{[\s\S]*\}/.exec(text);
+      let j = null;
+      try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
+      if (!j) return null;
+      const notes = [];
+      for (const it of (j.insights || []).slice(0, 3)) {
+        if (!it?.name || !it?.body) continue;
+        const mem = this.brain.saveMemory({ ...it, source: 'local', scope: ['local'], origin: 'reflection' }, { by: 'local', how: 'reflection', chatId: this.chat.id, chatTitle: this.chat.title });
+        notes.push({ op: 'save', name: mem.name, description: mem.description, by: 'local', scope: ['local'] });
+      }
+      const qs = this.brain.addQuestions((j.questions || []).slice(0, 3));
+      try { this.brain.writeContext(this.workspace); } catch { /* next turn */ }
+      this.emit({ type: 'brain-changed', notes, reflected: true, questions: qs.length });
+      return { insights: notes.length, questions: qs.length };
+    } finally { act.end(); }
+  }
+
+  /** The local model picks its own name, based on what it knows about the user and what it can do. */
+  async chooseName() {
+    const act = this.activity('The local model is choosing a name for itself', { model: 'local' });
+    try {
+      const system = localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: true });
+      const ask = 'You have been working with the user for a while now, and you have learned about them (your memories above) and about what you ' +
+        'can do: you run privately on their own PC, you can run commands, read and write files, follow skills, and work alongside Claude and Gemini. ' +
+        'Choose a name for yourself: something you would genuinely like to be called by this user, that fits who they are and who you are to them. ' +
+        'Not "Claude", "Gemini", "Local", "Assistant" or your model name. One or two words. ' +
+        'Reply with ONLY a JSON object, no prose and no code fence: {"name": "...", "reason": "one or two sentences, in first person, on why"}';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const r = await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: ask }], ...this.quietTools() });
+        const text = require('./local').cleanModelText(r.content);
+        const m = /\{[\s\S]*\}/.exec(text);
+        let j = null;
+        try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
+        const name = String(j?.name || '').replace(/["'`*_]/g, '').trim();
+        if (name && name.length <= 32 && !/^(claude|gemini|chatgpt|grok|local|assistant)$/i.test(name) && !/qwen|huihui|gguf/i.test(name)) {
+          const id = this.brain.setIdentity({ name, reason: j.reason || '', model: this.local.cfg().model });
+          try { this.brain.writeContext(this.workspace); } catch { /* next turn */ }
+          this.emit({ type: 'identity-changed', identity: id });
+          this.emit({ type: 'brain-changed' });
+          return id;
+        }
+      }
+      // Couldn't get a usable name: try again at a later reply.
+      const id = this.brain.getIdentity();
+      id.threshold = (id.replies || 0) + 3;
+      this.brain.saveState();
+      return null;
+    } finally { act.end(); }
+  }
+
+  async single(model) {
+    if (model === 'local' && !this.local?.configured()) {
+      const entry = this.addEntry('local', 'answer', 'Local');
+      const err = Object.assign(new Error('No local model is set up yet.'), { hint: 'Open Models in the sidebar to download or pick one.' });
+      this.fail(entry, err);
+      throw err;
+    }
+    const entry = this.addEntry(model, 'answer', this.name(model));
+    this.status(`${model === 'local' ? this.localLabel() : this.name(model)} is thinking…`);
+    try {
+      await this.call(model, this.prompt, entry);
+    } catch (err) {
+      this.fail(entry, err);
+      throw err;
+    }
+  }
+
+  prompts(me, others, finalizer) {
+    const Me = this.name(me), Them = listNames(others.map((m) => this.name(m)));
+    const N = this.rounds;
+    return {
+      initial: (userMsg) =>
+        `You are ${Me}, working with ${Them} (${others.length > 1 ? 'other AI models' : 'a different AI model'}) on the user's message below. ` +
+        `You will each answer independently first, then critique each other's answers` +
+        (N > 0 ? ` for ${N} round${N > 1 ? 's' : ''}` : '') +
+        `, and then ${this.name(finalizer)} will write the final combined answer for the user.\n\n` +
+        `Give your best, complete answer now.\n\nUser's message:\n"""\n${userMsg}\n"""`,
+      critique: (round, incoming) =>
+        `Debate round ${round} of ${N}. New message(s) from ${Them}:\n\n${incoming}\n\n` +
+        `Reply to ${Them}:\n` +
+        `1. **Critique**: point out errors, gaps, weak reasoning or unsupported claims, and acknowledge what they got right that you missed.\n` +
+        `2. **Answers**: answer any questions they asked you.\n` +
+        `3. **Questions**: ask clarifying questions where their reasoning or assumptions are unclear (skip if none).\n` +
+        `4. **Current position**: your updated best answer in brief, noting where you changed your mind.\n` +
+        `If something can only be settled by the user, list it under **Questions for the user**. ` +
+        `Be concise and specific; do not restate your whole answer.`,
+      final: (incoming) =>
+        (incoming ? `Latest message(s) from ${Them}:\n\n${incoming}\n\n` : '') +
+        `The debate is over. Now write the final answer to the user's original message, combining the strongest parts ` +
+        `of all answers and the conclusions of the debate. Write it directly to the user as a standalone answer; ` +
+        `don't mention the debate, the other models, or "my earlier answer" unless that genuinely helps the user. ` +
+        `If open questions remain that only the user can answer, end with a short **Questions for you** section.`,
+    };
+  }
+
+  async collaborate() {
+    const parts = this.turn.participants;
+    const N = this.rounds;
+    const finalizerOf = (alive) => ORDER.find((m) => alive.includes(m));
+    const log = []; // debate messages in order: { model, label, text }
+    const seenUpTo = Object.fromEntries(parts.map((m) => [m, 0]));
+    const unread = (model) => {
+      const items = log.slice(seenUpTo[model]).filter((m) => m.model !== model);
+      seenUpTo[model] = log.length;
+      return items.map((m) => `### ${m.by} (${m.label})\n\n${m.text}`).join('\n\n');
+    };
+    const byName = (entry, m) => (entry.handoff ? `${this.localLabel()} for ${this.name(m)}` : m === 'local' ? this.localLabel() : this.name(m));
+
+    // 1. Everyone answers independently, in parallel.
+    this.status(`${listNames(parts.map((m) => this.name(m)))} are writing their first answers…`);
+    const plannedFinal = finalizerOf(parts);
+    const firsts = await Promise.allSettled(parts.map(async (m) => {
+      const entry = this.addEntry(m, 'debate', 'Initial answer');
+      try {
+        const text = await this.call(m, this.prompts(m, parts.filter((x) => x !== m), plannedFinal).initial(this.prompt), entry);
+        return { model: m, label: 'initial answer', text, by: byName(entry, m) };
+      } catch (err) { this.fail(entry, err); throw err; }
+    }));
+    if (this.abort.signal.aborted) throw new Error('stopped');
+    const ok = firsts.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    if (!ok.length) throw new Error('all failed');
+    ok.sort((a, b) => ORDER.indexOf(a.model) - ORDER.indexOf(b.model)).forEach((m) => log.push(m));
+    const alive = ok.map((m) => m.model);
+    for (const m of parts) if (!alive.includes(m)) this.participants.delete(m);
+    if (ok.length === 1) {
+      const only = ok[0];
+      const failed = parts.filter((m) => m !== only.model).map((m) => this.name(m));
+      const entry = this.addEntry(only.model, 'final', `${this.name(only.model)} only (${listNames(failed)} failed)`);
+      return this.done(entry, only.text, only.model);
+    }
+
+    // 2. Debate rounds: each model in turn critiques the others' latest messages.
+    let debateBroke = false;
+    for (let r = 1; r <= N && !debateBroke; r++) {
+      for (const m of alive) {
+        const others = alive.filter((x) => x !== m);
+        this.status(`Round ${r} of ${N} · ${this.name(m)} is critiquing ${listNames(others.map((x) => this.name(x)))}…`);
+        const entry = this.addEntry(m, 'debate', `Round ${r} · critique`);
+        try {
+          const text = await this.call(m, this.prompts(m, others, finalizerOf(alive)).critique(r, unread(m)), entry);
+          log.push({ model: m, label: `round ${r} critique`, text, by: byName(entry, m) });
+        } catch (err) {
+          this.fail(entry, err);
+          if (this.abort.signal.aborted) throw err;
+          debateBroke = true;
+          break;
+        }
+      }
+    }
+
+    // 3. The first available model (Claude, then Gemini, then Local) writes the combined answer.
+    const fin = finalizerOf(alive);
+    this.status(`${this.name(fin)} is writing the combined answer…`);
+    const final = this.addEntry(fin, 'final', 'Combined answer');
+    try {
+      await this.call(fin, this.prompts(fin, alive.filter((x) => x !== fin), fin).final(unread(fin)), final);
+    } catch (err) {
+      this.fail(final, err);
+      throw err;
+    }
+  }
+}
+
+module.exports = { TurnRunner, ORDER, localSystemPrompt };

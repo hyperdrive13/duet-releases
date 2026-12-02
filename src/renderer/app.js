@@ -1,0 +1,771 @@
+/* global marked, DOMPurify, hljs */
+'use strict';
+
+const api = window.duet;
+const $ = (sel, el = document) => el.querySelector(sel);
+const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'Local' };
+const MODE_LABEL = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'Local', collaborate: 'Collaborate' };
+const PART_ORDER = ['claude', 'gemini', 'chatgpt', 'grok', 'local'];
+const CHEV = '<svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+const state = {
+  chats: [],
+  currentId: null,
+  mode: 'collaborate',
+  rounds: 2,
+  busy: new Map(), // chatId -> turnId
+  participants: ['claude', 'gemini'],
+  localReady: false,
+  settings: {},
+  attachments: [], // files attached to the message being written
+};
+
+marked.setOptions({ gfm: true, breaks: false });
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const inlineCode = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const currentChat = () => state.chats.find((c) => c.id === state.currentId) || null;
+const findTurn = (chatId, turnId) => state.chats.find((c) => c.id === chatId)?.turns.find((t) => t.id === turnId);
+const fmtDur = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+};
+const dotsFor = (model) => {
+  const list = Array.isArray(model) ? model : model === 'both' ? ['claude', 'gemini'] : null;
+  return list ? `<span class="who-dots">${list.map((m) => `<i class="dot ${m}"></i>`).join('')}</span>` : `<i class="dot ${model}"></i>`;
+};
+const turnParts = (turn) => turn.participants || ['claude', 'gemini'];
+
+const artTitleOf = (info) => esc((String(info).match(/title\s*=\s*"([^"]*)"/) || String(info).match(/title\s*=\s*'([^']*)'/) || [])[1] || 'untitled');
+// Memory blocks are removed by the main process when a reply finishes; hide them while it streams too.
+const stripMemoryBlocks = (t) => String(t || '')
+  .replace(/```duet-memory[^\n]*\n[\s\S]*?(?:```|$)/g, '')
+  // Artifacts: a finished answer shows a card instead; while one streams (or in a debate draft) show its name.
+  .replace(/```duet-artifact([^\n]*)\n[\s\S]*?\n[ \t]*```[ \t]*(?=\n|$)/g, (_m, info) => `\n\n*Artifact draft: ${artTitleOf(info)}*\n\n`)
+  .replace(/```duet-artifact([^\n]*)[\s\S]*$/, (_m, info) => `\n\n*Building artifact: ${artTitleOf(info)}…*\n\n`)
+  .replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '')        // local model reasoning
+  .replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '')                          // text-protocol tool calls
+  .replace(/<self_check>[\s\S]*?(<\/self_check>|$)/g, '').replace(/<\/?final>/g, '') // self-questioning (shown in its own panel)
+  .trimEnd();
+const BRAIN_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3.5a3 3 0 0 0-3 3v.2A3 3 0 0 0 4.5 12a3 3 0 0 0 2 5.3 3 3 0 0 0 3 3.2 2.5 2.5 0 0 0 2.5-2.5v-12a2.5 2.5 0 0 0-2.5-2.5z"/><path d="M14.5 3.5a3 3 0 0 1 3 3v.2a3 3 0 0 1 2 5.3 3 3 0 0 1-2 5.3 3 3 0 0 1-3 3.2 2.5 2.5 0 0 1-2.5-2.5"/></svg>';
+
+function renderMarkdown(el, text) {
+  el.innerHTML = DOMPurify.sanitize(marked.parse(stripMemoryBlocks(text)), { ADD_ATTR: ['target'] });
+  el.querySelectorAll('a[href]').forEach((a) => a.setAttribute('target', '_blank'));
+  el.querySelectorAll('pre > code').forEach((code) => {
+    const pre = code.parentElement;
+    const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice(9);
+    // While streaming, the fence's language name may be cut off ("javascri"): skip until it is complete.
+    if (!lang || hljs.getLanguage(lang)) { try { hljs.highlightElement(code); } catch { /* ignore */ } }
+    if (lang) pre.insertAdjacentHTML('afterbegin', `<span class="code-lang">${esc(lang)}</span>`);
+    const btn = document.createElement('button');
+    btn.className = 'copy-code';
+    btn.textContent = 'Copy';
+    btn.onclick = () => { navigator.clipboard.writeText(code.innerText); btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = 'Copy'), 1200); };
+    pre.appendChild(btn);
+  });
+}
+
+// Throttled markdown re-render while text streams in.
+const pending = new Map();
+function scheduleBody(entry) {
+  if (pending.has(entry.id)) { pending.set(entry.id, entry); return; }
+  pending.set(entry.id, entry);
+  requestAnimationFrame(() => {
+    const e = pending.get(entry.id);
+    pending.delete(entry.id);
+    if (!e) return; // the reply finished (entry-done) before this frame
+    updateEntryBody(e);
+    autoScroll();
+  });
+}
+
+// ---------- scrolling ----------
+const scroller = $('#scroller');
+let stick = true;
+scroller.addEventListener('scroll', () => {
+  stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+});
+function autoScroll(force) { if (force || stick) scroller.scrollTop = scroller.scrollHeight; }
+
+// ---------- sidebar ----------
+// Search: the first place a chat mentions the query (its title, your messages, or any reply), with a snippet.
+function chatMatch(c, q) {
+  if (!q) return {};
+  const find = (text) => { const i = String(text || '').toLowerCase().indexOf(q); return i < 0 ? null : i; };
+  const snip = (text, i) => {
+    const t = stripMemoryBlocks(text).replace(/\s+/g, ' ');
+    const j = t.toLowerCase().indexOf(q);
+    if (j < 0) return '';
+    const start = Math.max(0, j - 30);
+    return (start ? '…' : '') + esc(t.slice(start, j)) + `<mark>${esc(t.slice(j, j + q.length))}</mark>` + esc(t.slice(j + q.length, j + q.length + 60));
+  };
+  if (find(c.title) != null) return { hit: true };
+  for (const t of c.turns || []) {
+    if (find(t.prompt) != null) return { hit: true, turnId: t.id, snippet: snip(t.prompt) };
+    for (const e of t.entries || []) if (find(e.text) != null) return { hit: true, turnId: t.id, snippet: snip(e.text) };
+    for (const a of t.attachments || []) if (find(a.name) != null) return { hit: true, turnId: t.id, snippet: snip(a.name) };
+  }
+  return null;
+}
+function scrollToTurn(turnId) {
+  const el = document.querySelector(`[data-turn-id="${turnId}"]`);
+  if (!el) return;
+  stick = false;
+  el.scrollIntoView({ block: 'start' });
+  el.classList.remove('search-hit');
+  void el.offsetWidth;
+  el.classList.add('search-hit');
+}
+
+function renderSidebar() {
+  const list = $('#chatList');
+  list.innerHTML = '';
+  const q = (state.search || '').trim().toLowerCase();
+  const sorted = [...state.chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  let shown = 0;
+  for (const c of sorted) {
+    const m = chatMatch(c, q);
+    if (!m) continue;
+    shown++;
+    const item = document.createElement('div');
+    item.className = 'chat-item' + (c.id === state.currentId ? ' active' : '') + (c.pinned ? ' pinned' : '') + (m.snippet ? ' with-snip' : '');
+    item.innerHTML = `<span class="name">${esc(c.title)}</span>${state.busy.has(c.id) ? '<i class="busy"></i>' : ''}` +
+      `<button class="pin" title="${c.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${c.pinned ? 'Unpin chat' : 'Pin chat'}">${PIN_ICON}</button><button class="del" title="Delete chat">×</button>` +
+      (m.snippet ? `<small class="snip">${m.snippet}</small>` : '');
+    item.onclick = () => { selectChat(c.id); if (m.turnId) scrollToTurn(m.turnId); };
+    $('.pin', item).onclick = async (ev) => {
+      ev.stopPropagation();
+      c.pinned = !c.pinned;
+      await api.pinChat(c.id, c.pinned);
+      renderSidebar();
+    };
+    item.title = 'Double-click to rename';
+    item.ondblclick = () => {
+      const name = $('.name', item);
+      const field = document.createElement('input');
+      field.value = c.title;
+      field.style.cssText = 'flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--claude);border-radius:6px;padding:2px 6px;font:inherit;outline:none';
+      name.replaceWith(field);
+      field.focus();
+      field.select();
+      let done = false;
+      const commit = async (save) => {
+        if (done) return;
+        done = true;
+        if (save && field.value.trim()) { c.title = field.value.trim(); await api.renameChat(c.id, c.title); }
+        renderSidebar();
+        renderTitle();
+      };
+      field.onkeydown = (e) => { if (e.key === 'Enter') commit(true); if (e.key === 'Escape') commit(false); };
+      field.onblur = () => commit(true);
+      field.onclick = (e) => e.stopPropagation();
+    };
+    $('.del', item).onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!confirm(`Delete "${c.title}"?`)) return;
+      await api.deleteChat(c.id);
+      state.chats = state.chats.filter((x) => x.id !== c.id);
+      state.busy.delete(c.id);
+      if (state.currentId === c.id) state.currentId = null;
+      renderAll();
+    };
+    list.appendChild(item);
+  }
+  $('#chatListLabel').textContent = q ? (shown ? `${shown} matching chat${shown === 1 ? '' : 's'}` : 'No chats match') : 'Chats';
+}
+const PIN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5-.5 3-6-6 3-.5L8 4z"/><path d="M5.5 10.5L2.5 13.5"/></svg>';
+
+// Search box: filter as you type; Ctrl+K jumps to it, Escape clears it.
+const searchBox = $('#chatSearch');
+searchBox.addEventListener('input', () => { state.search = searchBox.value; renderSidebar(); });
+searchBox.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { searchBox.value = ''; state.search = ''; renderSidebar(); input.focus(); }
+  if (e.key === 'Enter') { const first = $('#chatList .chat-item'); if (first) first.click(); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && !e.shiftKey && (e.key === 'k' || e.key === 'K' || e.key === 'f' || e.key === 'F')) { e.preventDefault(); searchBox.focus(); searchBox.select(); }
+});
+
+function renderTitle() { $('#chatTitle').textContent = currentChat()?.title || ''; }
+
+function selectChat(id) {
+  state.currentId = id;
+  renderAll();
+  $('#input').focus();
+}
+
+// ---------- thread ----------
+function renderAll() {
+  renderSidebar();
+  renderTitle();
+  renderThread();
+  updateComposer();
+}
+
+function renderThread() {
+  const thread = $('#thread');
+  thread.innerHTML = '';
+  const chat = currentChat();
+  $('#empty').classList.toggle('hidden', !!chat?.turns.length);
+  if (!chat) return;
+  for (const turn of chat.turns) thread.appendChild(buildTurn(turn));
+  autoScroll(true);
+}
+
+function buildTurn(turn) {
+  const el = document.createElement('div');
+  el.className = 'turn';
+  el.dataset.turnId = turn.id;
+  const names = turnParts(turn).map((m) => NAMES[m]);
+  const meta = turn.mode === 'collaborate' ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}, ${turn.rounds} round${turn.rounds === 1 ? '' : 's'}` : `${MODE_LABEL[turn.mode]} alone`;
+  el.innerHTML = `<div class="user-msg"><div class="user-bubble"></div></div><div class="turn-meta">${esc(meta)}</div>`;
+  $('.user-bubble', el).textContent = turn.prompt;
+  if (!turn.prompt) $('.user-bubble', el).remove();
+  if (typeof renderTurnAttachments === 'function') renderTurnAttachments(turn, el, state.chats.find((c) => c.turns.includes(turn))?.id || state.currentId);
+  if (turn.mode === 'collaborate') {
+    const d = document.createElement('details');
+    d.className = 'debate';
+    d.open = turn.status === 'running' && !turn.entries.some((e) => e.kind === 'final');
+    d.innerHTML = `<summary>${CHEV}<span class="d-title">${dotsFor(turnParts(turn))}Debate</span><span class="d-meta"></span><span class="d-status"></span></summary><div class="debate-body"></div>`;
+    $('summary', d).addEventListener('click', () => { d.dataset.userToggled = '1'; });
+    el.appendChild(d);
+  }
+  for (const entry of turn.entries) el.appendChild(buildEntry(turn, entry, el) || document.createComment(''));
+  if (turn.status === 'stopped' && !turn.entries.some((e) => e.status === 'stopped')) {
+    el.insertAdjacentHTML('beforeend', '<div class="stopped-note">Stopped.</div>');
+  }
+  updateDebateSummary(turn, el);
+  return el;
+}
+
+/** Builds an entry. Debate entries are appended into the turn's debate section (returns null). */
+function buildEntry(turn, entry, turnEl) {
+  const isDebate = entry.kind === 'debate';
+  const el = document.createElement('div');
+  el.dataset.entryId = entry.id;
+  el.className = isDebate ? `d-entry ${entry.model}` : `msg ${entry.kind} ${entry.model}`;
+  el.innerHTML =
+    '<div class="msg-head"></div><div class="handoff-note"></div><div class="tools"></div><div class="selfcheck-box"></div>' +
+    '<div class="md"></div>' +
+    (isDebate ? '' : '<div class="msg-actions"><button data-act="copy">Copy</button><button data-act="reuse">Edit prompt</button><button data-act="retry" aria-haspopup="menu">Retry…</button></div>');
+
+  renderEntryHead(turn, entry, el);
+  if (isDebate) {
+    $('.msg-head', el).onclick = (e) => { if (!e.target.closest('button')) el.classList.toggle('collapsed'); };
+    const body = $('.debate-body', turnEl);
+    const round = /Round (\d+)/.exec(entry.label)?.[1];
+    if (round && !body.querySelector(`[data-round="${round}"]`)) {
+      body.insertAdjacentHTML('beforeend', `<div class="round-sep" data-round="${round}">Round ${round}</div>`);
+    } else if (!round && !body.querySelector('[data-round="0"]')) {
+      body.insertAdjacentHTML('beforeend', '<div class="round-sep" data-round="0">First answers</div>');
+    }
+    body.appendChild(el);
+  } else {
+    el.querySelector('[data-act="copy"]').onclick = (ev) => {
+      navigator.clipboard.writeText(entry.text || '');
+      ev.target.textContent = 'Copied';
+      setTimeout(() => (ev.target.textContent = 'Copy'), 1200);
+    };
+    el.querySelector('[data-act="reuse"]').onclick = () => {
+      const input = $('#input');
+      input.value = turn.prompt;
+      autosize();
+      input.focus();
+    };
+    el.querySelector('[data-act="retry"]').onclick = (ev) => { if (typeof openRetryMenu === 'function') openRetryMenu(turn, ev.currentTarget); };
+  }
+  updateEntryBody(entry, el);
+  return isDebate ? null : el;
+}
+
+function entryEl(entryId) { return document.querySelector(`[data-entry-id="${entryId}"]`); }
+
+/** Header: who answered (incl. the local model taking over for Claude/Gemini), label and timer. */
+function renderEntryHead(turn, entry, el) {
+  const isDebate = entry.kind === 'debate';
+  const combined = entry.kind === 'final' && turn.mode === 'collaborate' && entry.label === 'Combined answer';
+  const who = combined && !entry.handoff ? turnParts(turn) : entry.model;
+  const label = isDebate || entry.kind === 'final' ? entry.label : '';
+  const collapsed = el.classList.contains('collapsed');
+  el.className = (isDebate ? `d-entry ${entry.model}` : `msg ${entry.kind} ${entry.model}`) + (collapsed ? ' collapsed' : '');
+  const modelTag = entry.model === 'local' && entry.modelName ? `<span class="model-tag" title="${esc(entry.modelName)}">${esc(typeof shortModel === 'function' ? shortModel(entry.modelName) : entry.modelName)}</span>` : '';
+  $('.msg-head', el).innerHTML = `${isDebate ? CHEV : ''}${dotsFor(who)}<span class="who">${NAMES[entry.model]}</span>${modelTag}` +
+    `${entry.handoff ? `<span class="label">for ${NAMES[entry.handoff.from]}</span>` : ''}${label ? `<span class="label">${esc(label)}</span>` : ''}<span class="time"></span>`;
+  const h = $('.handoff-note', el);
+  if (entry.handoff) {
+    const c = entry.handoff;
+    h.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 8h9M9 5l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      `<span><b>${NAMES[c.from]} was unavailable</b> (${esc(c.reason)}), so the local model took over` +
+      `${c.compacted ? `, with the conversation compacted from ${(c.before / 1000).toFixed(1)}K to ${(c.after / 1000).toFixed(1)}K characters` : c.before ? ' with the full conversation' : ''}.</span>`;
+    h.style.display = '';
+  } else h.style.display = 'none';
+}
+
+/** Commands and file operations the local model ran, shown above its reply. */
+function renderTools(entry, el) {
+  const box = $('.tools', el);
+  if (!box) return;
+  const tools = entry.tools || [];
+  box.style.display = tools.length ? '' : 'none';
+  for (const t of tools) {
+    let row = box.querySelector(`[data-tool="${t.id}"]`);
+    if (!row) {
+      row = document.createElement('details');
+      row.className = 'tool-call';
+      row.dataset.tool = t.id;
+      box.appendChild(row);
+    }
+    const a = t.args || {};
+    const what = t.name === 'run_command' ? a.command : t.name === 'web_search' ? a.query : t.name === 'fetch_url' ? a.url
+      : t.name === 'create_agent' ? `${a.name}: ${a.role || ''}` : t.name === 'run_agent' ? `${a.name}: ${a.task || ''}` : t.name === 'spawn_agent' ? `${a.role || ''}: ${a.task || ''}` : t.name === 'list_agents' ? '' : a.path;
+    const verb = { run_command: 'Ran', read_file: 'Read', write_file: 'Wrote', list_dir: 'Listed', web_search: 'Searched', fetch_url: 'Opened',
+      create_agent: 'Created agent', run_agent: 'Asked agent', spawn_agent: 'Started a helper', list_agents: 'Listed its agents' }[t.name] || t.name;
+    row.classList.toggle('by-agent', !!t.agent);
+    row.classList.toggle('agent-call', /_agent$/.test(t.name));
+    const icon = t.status === 'running' ? '<span class="spinner"></span>' : `<span class="tc-dot ${t.status}"></span>`;
+    const open = row.open;
+    row.innerHTML = `<summary>${icon}${t.agent ? `<span class="tc-agent">${esc(t.agent)}</span>` : ''}<span class="tc-verb">${t.status === 'awaiting' ? 'Wants to run' : t.status === 'denied' ? 'Declined' : verb}</span><code>${esc(String(what || '').slice(0, 200))}</code>` +
+      `${t.exitCode != null && t.exitCode !== 0 ? `<span class="tc-exit">exit ${t.exitCode}</span>` : ''}</summary>` +
+      (t.status === 'awaiting' ? '<div class="tc-approve"><button class="small primary" data-ok="1">Run it</button><button class="small" data-ok="0">Decline</button></div>' : '') +
+      (t.output ? `<pre>${esc(t.output)}</pre>` : '') +
+      (t.name === 'write_file' && a.content ? `<pre class="tc-content">${esc(String(a.content).slice(0, 4000))}</pre>` : '');
+    row.open = open || t.status === 'awaiting';
+    row.querySelectorAll('[data-ok]').forEach((b) => (b.onclick = (e) => {
+      e.preventDefault();
+      api.approveTool(t.id, b.dataset.ok === '1');
+      t.status = b.dataset.ok === '1' ? 'running' : 'denied';
+      renderTools(entry, el);
+    }));
+  }
+}
+
+function updateEntryBody(entry, el = entryEl(entry.id)) {
+  if (!el) return;
+  const md = $('.md', el);
+  const old = $('.error-box', el);
+  if (old) old.remove();
+  if (entry.status === 'error' && entry.error) {
+    if (entry.text) renderMarkdown(md, entry.text); else md.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'error-box';
+    box.innerHTML = `<div>${esc(entry.error.message)}</div>` +
+      (entry.error.hint ? `<div class="hint">${inlineCode(entry.error.hint)}</div>` : '') +
+      (entry.error.detail ? `<details><summary>Details</summary><pre>${esc(entry.error.detail)}</pre></details>` : '');
+    md.after(box);
+  } else if (entry.status === 'stopped' && !entry.text) {
+    md.innerHTML = '<div class="stopped-note">Stopped.</div>';
+  } else if (!entry.text && entry.status === 'running') {
+    md.innerHTML = '<div class="typing"><i></i><i></i><i></i></div>';
+  } else {
+    renderMarkdown(md, entry.text);
+  }
+  const actions = $('.msg-actions', el);
+  if (actions) actions.style.display = entry.status === 'running' ? 'none' : '';
+  renderMemoryNotes(entry, el);
+  if (typeof renderArtifactCards === 'function') renderArtifactCards(entry, el);
+  renderTools(entry, el);
+  renderSelfCheck(entry, el);
+  updateTime(entry, el);
+  if (typeof renderPhase === 'function') renderPhase(entry, el);
+  if (typeof renderRetry === 'function') renderRetry(entry, el);
+}
+
+/** "Questioned its answer": the local model's self-questioning, live while it runs and collapsible afterwards. */
+function renderSelfCheck(entry, el) {
+  const box = el.querySelector('.selfcheck-box');
+  if (!box) return;
+  const live = entry.selfChecking ? (/<self_check>([\s\S]*?)(<\/self_check>|<final>|$)/.exec(entry.text || '') || [])[1] : null;
+  const qa = entry.selfCheck || live;
+  if (!entry.selfChecking && !entry.selfCheck) { box.innerHTML = ''; return; }
+  const items = String(qa || '').split(/\n(?=Q:)/).map((b) => {
+    const q = (/Q:\s*([\s\S]*?)(?=\nA:|$)/.exec(b) || [])[1];
+    const a = (/A:\s*([\s\S]*)/.exec(b) || [])[1];
+    return q ? `<li><b>${esc(q.trim())}</b>${a ? `<span>${esc(a.trim())}</span>` : ''}</li>` : '';
+  }).join('');
+  const n = (String(qa || '').match(/^Q:/gm) || []).length;
+  const wasOpen = box.querySelector('details')?.open;
+  box.innerHTML = `<details class="selfcheck"${entry.selfChecking || wasOpen ? ' open' : ''}><summary>${entry.selfChecking ? '<span class="spinner"></span>Questioning its answer' : `Questioned its answer${n ? ` (${n} question${n === 1 ? '' : 's'})` : ''}`}</summary>` +
+    `<ol>${items || '<li class="dim">Thinking about what could be wrong…</li>'}</ol>` +
+    (entry.draft && !entry.selfChecking ? `<details class="draft"><summary>First draft</summary><div class="md small"></div></details>` : '') + '</details>';
+  const d = box.querySelector('.draft .md');
+  if (d) renderMarkdown(d, entry.draft);
+}
+
+function updateTime(entry, el = entryEl(entry.id)) {
+  const t = el && $('.time', el);
+  if (!t || !entry.startedAt) return;
+  t.textContent = fmtDur((entry.endedAt || Date.now()) - entry.startedAt);
+}
+
+function updateDebateSummary(turn, turnEl = document.querySelector(`[data-turn-id="${turn.id}"]`)) {
+  const d = turnEl && $('.debate', turnEl);
+  if (!d) return;
+  const n = turn.entries.filter((e) => e.kind === 'debate').length;
+  $('.d-meta', d).textContent = `${n} message${n === 1 ? '' : 's'} over ${turn.rounds} round${turn.rounds === 1 ? '' : 's'}`;
+  const status = $('.d-status', d);
+  if (turn.status === 'running') {
+    status.innerHTML = `<span class="spinner"></span><span>${esc(turn.statusText || 'Working…')}</span>`;
+  } else {
+    const ents = turn.entries.filter((e) => e.startedAt);
+    const span = ents.length ? Math.max(...ents.map((e) => e.endedAt || e.startedAt)) - turn.createdAt : 0;
+    const label = turn.status === 'done' ? `Finished in ${fmtDur(span)}` : turn.status === 'stopped' ? 'Stopped' : 'Ended with an error';
+    status.textContent = label;
+  }
+}
+
+// Live elapsed time on running entries.
+setInterval(() => {
+  const chat = currentChat();
+  if (!chat) return;
+  for (const t of chat.turns) if (t.status === 'running') for (const e of t.entries) if (e.status === 'running') updateTime(e);
+}, 1000);
+
+// ---------- events from main ----------
+api.onTurnEvent((ev) => {
+  if (ev.type === 'activity') { renderActivity(ev.list); return; }
+  if (ev.type === 'pull-progress') { onPullProgress(ev); return; }
+  if (ev.type === 'capacity-changed' || ev.type === 'local-state') { refreshModels(); return; }
+  if (ev.type === 'term-model') { termModelEvent(ev); return; }
+  if (ev.type === 'identity-changed') { applyIdentity(ev.identity, true); return; }
+  if (ev.type === 'agents-changed') { if ($('#brain').open) loadBrainTab(); return; }
+  if (ev.type === 'term-data' || ev.type === 'term-exit') { termShellEvent(ev); return; }
+  if (ev.type === 'usage-changed') { usageChanged(); return; }
+  if (ev.type === 'brain-changed') {
+    refreshBrainCount();
+    if ($('#brain').open) loadBrainTab();
+    if (ev.reflected) {
+      toast(`${NAMES.local} reflected on your conversation${ev.questions ? ` and has ${ev.questions} question${ev.questions === 1 ? '' : 's'} for you` : ''}`, () => openBrain('local'));
+    } else {
+      for (const n of ev.notes || []) {
+        const priv = n.scope && n.scope.length === 1;
+        toast(n.op === 'forget' ? `Forgot "${n.name}"` : `${NAMES[n.by] || 'Duet'} ${priv ? 'noted privately' : 'saved to memory'}: ${n.description || n.name}`,
+          () => openBrain(n.scope ? tabForScope(scopeKeyOf(n.scope)) : 'shared', n.name));
+      }
+    }
+    return;
+  }
+  if (ev.type === 'brain-progress') { $('#sourceResult').textContent = `Learning from Gemini history… batch ${ev.batch} of ${ev.of}`; return; }
+  const chat = state.chats.find((c) => c.id === ev.chatId);
+  if (!chat) return;
+  const isCurrent = chat.id === state.currentId;
+  let turn = chat.turns.find((t) => t.id === ev.turnId);
+
+  if (ev.type === 'turn-start') {
+    if (!turn) {
+      turn = ev.turn;
+      chat.turns.push(turn);
+      if (isCurrent) { $('#empty').classList.add('hidden'); $('#thread').appendChild(buildTurn(turn)); autoScroll(true); }
+    } else {
+      // A retry runs again inside an existing message.
+      turn.status = 'running';
+      const tEl = isCurrent && document.querySelector(`[data-turn-id="${turn.id}"]`);
+      if (tEl) { tEl.querySelector(':scope > .stopped-note')?.remove(); updateDebateSummary(turn, tEl); }
+    }
+    state.busy.set(chat.id, turn.id);
+    chat.updatedAt = Date.now();
+    renderSidebar();
+    updateComposer();
+    if (typeof refreshRetry === 'function') refreshRetry(chat.id);
+    return;
+  }
+  if (!turn) return;
+  const turnEl = isCurrent ? document.querySelector(`[data-turn-id="${turn.id}"]`) : null;
+
+  switch (ev.type) {
+    case 'entry-start': {
+      if (!turn.entries.some((e) => e.id === ev.entry.id)) turn.entries.push(ev.entry);
+      if (turnEl) {
+        const el = buildEntry(turn, ev.entry, turnEl);
+        if (el) turnEl.appendChild(el);
+        // Collapse the debate once the final answer starts, unless the user opened/closed it themselves.
+        const d = $('.debate', turnEl);
+        if (d && ev.entry.kind === 'final' && !d.dataset.userToggled) d.open = false;
+        updateDebateSummary(turn, turnEl);
+        autoScroll();
+      }
+      break;
+    }
+    case 'delta': {
+      const e = turn.entries.find((x) => x.id === ev.entryId);
+      if (!e) break;
+      e.text += ev.text;
+      if (turnEl) scheduleBody(e);
+      break;
+    }
+    case 'phase': {
+      const e = turn.entries.find((x) => x.id === ev.entryId);
+      if (!e) break;
+      e.phase = ev.phase;
+      if (turnEl && typeof renderPhase === 'function') renderPhase(e, entryEl(e.id));
+      break;
+    }
+    case 'entry-remove': {
+      const i = turn.entries.findIndex((x) => x.id === ev.entryId);
+      if (i >= 0) turn.entries.splice(i, 1);
+      if (turnEl) entryEl(ev.entryId)?.remove();
+      break;
+    }
+    case 'reset': {
+      const e = turn.entries.find((x) => x.id === ev.entryId);
+      if (e) { e.text = ''; if (turnEl) updateEntryBody(e); }
+      break;
+    }
+    case 'entry-done': {
+      const i = turn.entries.findIndex((x) => x.id === ev.entry.id);
+      if (i >= 0) turn.entries[i] = ev.entry; else turn.entries.push(ev.entry);
+      if (turnEl) { pending.delete(ev.entry.id); updateEntryBody(ev.entry); updateDebateSummary(turn, turnEl); autoScroll(); }
+      break;
+    }
+    case 'entry-update': {
+      const i = turn.entries.findIndex((x) => x.id === ev.entry.id);
+      if (i < 0) break;
+      turn.entries[i] = { ...turn.entries[i], ...ev.entry };
+      const el = turnEl && entryEl(ev.entry.id);
+      if (el) { renderEntryHead(turn, turn.entries[i], el); updateEntryBody(turn.entries[i], el); }
+      break;
+    }
+    case 'tool': {
+      const e = turn.entries.find((x) => x.id === ev.entryId);
+      if (!e) break;
+      e.tools ||= [];
+      const j = e.tools.findIndex((x) => x.id === ev.tool.id);
+      if (j >= 0) e.tools[j] = { ...e.tools[j], ...ev.tool }; else e.tools.push(ev.tool);
+      const el = turnEl && entryEl(e.id);
+      if (el) { renderTools(e, el); autoScroll(); }
+      break;
+    }
+    case 'approve-tool': {
+      const e = turn.entries.find((x) => x.id === ev.entryId);
+      if (!e) break;
+      e.tools ||= [];
+      const j = e.tools.findIndex((x) => x.id === ev.id);
+      const t = { id: ev.id, name: ev.name, args: ev.args, status: 'awaiting' };
+      if (j >= 0) e.tools[j] = { ...e.tools[j], ...t }; else e.tools.push(t);
+      const el = turnEl && entryEl(e.id);
+      if (el) { renderTools(e, el); autoScroll(); }
+      toast('The local model wants to run a command. Approve it in the chat.');
+      break;
+    }
+    case 'status': {
+      turn.statusText = ev.text;
+      if (turnEl) updateDebateSummary(turn, turnEl);
+      break;
+    }
+    case 'turn-done': {
+      turn.status = ev.status;
+      turn.statusText = null;
+      state.busy.delete(chat.id);
+      chat.updatedAt = Date.now();
+      if (turnEl) {
+        updateDebateSummary(turn, turnEl);
+        if (ev.status === 'stopped' && !turn.entries.some((e) => e.status === 'stopped')) {
+          turnEl.insertAdjacentHTML('beforeend', '<div class="stopped-note">Stopped.</div>');
+        }
+      }
+      renderSidebar();
+      updateComposer();
+      if (typeof refreshRetry === 'function') refreshRetry(chat.id);
+      break;
+    }
+  }
+});
+
+// ---------- composer ----------
+const input = $('#input');
+function autosize() {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 280) + 'px';
+  updateComposer();
+}
+input.addEventListener('input', autosize);
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); onSendClick(); }
+});
+
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('#modes button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+    b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+  });
+  $('#rounds').classList.toggle('hidden', mode !== 'collaborate');
+  $('#parts').classList.toggle('hidden', mode !== 'collaborate');
+  const who = state.participants.map((m) => NAMES[m]);
+  const list = who.length <= 2 ? who.join(' and ') : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
+  input.placeholder = mode === 'collaborate' ? `Ask ${list}…` : `Message ${MODE_LABEL[mode]}…`;
+  if (typeof lmNotice === 'function') lmNotice();
+}
+
+// Which models take part in Collaborate (at least two).
+function renderParts() {
+  document.querySelectorAll('#parts button').forEach((b) => {
+    const m = b.dataset.p;
+    const unavailable = m === 'local' && !state.localReady;
+    b.classList.toggle('on', state.participants.includes(m) && !unavailable);
+    b.disabled = unavailable;
+    b.title = unavailable ? 'Set up a local model in Models first' : state.participants.includes(m) ? `Leave ${NAMES[m]} out` : `Include ${NAMES[m]}`;
+  });
+}
+document.querySelectorAll('#parts button').forEach((b) => (b.onclick = async () => {
+  const m = b.dataset.p;
+  const next = state.participants.includes(m) ? state.participants.filter((x) => x !== m) : [...state.participants, m];
+  if (next.length < 2) { toast('Collaborate needs at least two models.'); return; }
+  state.participants = PART_ORDER.filter((x) => next.includes(x));
+  renderParts();
+  setMode(state.mode);
+  state.settings = await api.setSettings({ collabParticipants: state.participants });
+}));
+document.querySelectorAll('#modes button').forEach((b) => (b.onclick = () => { setMode(b.dataset.mode); input.focus(); }));
+
+function setRounds(n) {
+  state.rounds = Math.max(0, Math.min(10, n));
+  $('#roundsVal').textContent = state.rounds;
+}
+$('#roundsDown').onclick = () => setRounds(state.rounds - 1);
+$('#roundsUp').onclick = () => setRounds(state.rounds + 1);
+
+function updateComposer() {
+  const busy = state.currentId && state.busy.has(state.currentId);
+  const send = $('#send');
+  send.classList.toggle('stop', !!busy);
+  send.title = busy ? 'Stop' : 'Send (Enter)';
+  send.disabled = !busy && !input.value.trim() && !state.attachments.length;
+}
+
+async function onSendClick() {
+  const busyTurn = state.currentId && state.busy.get(state.currentId);
+  if (busyTurn) { await api.stop(busyTurn); return; }
+  const text = input.value.trim();
+  const attached = state.attachments.slice();
+  if (!text && !attached.length) return;
+  let chat = currentChat();
+  if (!chat) {
+    chat = await api.createChat();
+    state.chats.unshift(chat);
+    state.currentId = chat.id;
+    renderAll();
+  }
+  input.value = '';
+  state.attachments = [];
+  if (typeof renderAttachTray === 'function') renderAttachTray();
+  autosize();
+  stick = true;
+  try {
+    const parts = state.participants.filter((m) => m !== 'local' || state.localReady);
+    const res = await api.send({ chatId: chat.id, mode: state.mode, rounds: state.rounds, prompt: text, files: attached.map((a) => a.file), participants: parts.length >= 2 ? parts : ['claude', 'gemini'] });
+    chat.title = res.title;
+    if (!chat.turns.some((t) => t.id === res.turn.id)) {
+      // turn-start normally arrives first; this covers the other ordering.
+      chat.turns.push(res.turn);
+      renderThread();
+    }
+    state.busy.set(chat.id, res.turnId);
+    renderSidebar();
+    renderTitle();
+    updateComposer();
+  } catch (err) {
+    input.value = text;
+    state.attachments = attached;
+    if (typeof renderAttachTray === 'function') renderAttachTray();
+    autosize();
+    alert(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+  }
+}
+$('#send').onclick = onSendClick;
+
+$('#newChat').onclick = () => { state.currentId = null; renderAll(); input.focus(); };
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); $('#newChat').click(); }
+});
+
+// ---------- settings & CLI status ----------
+const dlg = $('#settings');
+const form = $('#settingsForm');
+
+function showCliStatus(r) {
+  for (const [key, info] of Object.entries(r)) {
+    const pill = document.querySelector(`.cli-pill[data-cli="${key === 'codex' ? 'chatgpt' : key}"]`);
+    if (!pill) continue;
+    pill.classList.toggle('ok', !!info.ok);
+    pill.classList.toggle('bad', !info.ok);
+    pill.title = info.ok ? `${info.path}\n${info.version || ''}` : info.problem || 'Problem';
+  }
+}
+
+function showCheckResult(r) {
+  const box = $('#checkResult');
+  const row = (name, i) =>
+    `<div><b>${name}</b>: ${i.ok ? '<span class="ok">ready</span>' : `<span class="bad">${inlineCode(i.problem || 'not working')}</span>`}` +
+    `${i.version ? ` · ${esc(i.version)}` : ''}<br><code>${esc(i.path || 'not found')}</code></div>`;
+  box.innerHTML = row('Claude Code', r.claude) + row('Antigravity (agy)', r.agy) + (r.codex ? row('Codex CLI (ChatGPT)', r.codex) : '') + (r.grok ? row('Grok Build', r.grok) : '');
+  box.classList.add('show');
+}
+
+async function runCheck(showInDialog) {
+  const r = await api.checkClis();
+  showCliStatus(r);
+  if (showInDialog) showCheckResult(r);
+  return r;
+}
+
+async function openSettings(withCheck) {
+  state.settings = await api.getSettings();
+  for (const el of form.elements) if (el.name && el.name in state.settings) el.value = state.settings[el.name] ?? '';
+  $('#checkResult').classList.remove('show');
+  dlg.showModal();
+  if (withCheck) runCheck(true);
+}
+$('#openSettings').onclick = () => openSettings(false);
+$('#cliStatus').onclick = () => openSettings(true);
+$('#runCheck').onclick = async (e) => {
+  e.target.disabled = true;
+  e.target.textContent = 'Checking…';
+  // Save path changes first so the check uses them.
+  await saveSettingsFromForm();
+  await runCheck(true);
+  e.target.disabled = false;
+  e.target.textContent = 'Check CLIs';
+};
+form.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = async () => {
+  const p = await api.pickFile('Choose executable');
+  if (p) form.elements[b.dataset.pick].value = p;
+}));
+form.querySelectorAll('[data-pick-folder]').forEach((b) => (b.onclick = async () => {
+  const p = await api.pickFolder('Choose working folder');
+  if (p) form.elements[b.dataset.pickFolder].value = p;
+}));
+
+async function saveSettingsFromForm() {
+  const patch = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    patch[el.name] = el.type === 'number' ? Number(el.value) : el.value.trim();
+  }
+  state.settings = await api.setSettings(patch);
+}
+dlg.addEventListener('close', async () => {
+  if (dlg.returnValue === 'save') {
+    await saveSettingsFromForm();
+    setRounds(state.settings.defaultRounds);
+    runCheck(false);
+  }
+});
+
+// ---------- boot ----------
+(async function boot() {
+  state.settings = await api.getSettings();
+  state.chats = await api.listChats();
+  state.participants = (state.settings.collabParticipants || ['claude', 'gemini']).filter((m) => PART_ORDER.includes(m));
+  if (state.participants.length < 2) state.participants = ['claude', 'gemini'];
+  renderParts();
+  setMode(state.settings.defaultMode || 'collaborate');
+  setRounds(Number.isFinite(state.settings.defaultRounds) ? state.settings.defaultRounds : 2);
+  const recent = [...state.chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  state.currentId = recent?.id || null;
+  renderAll();
+  input.focus();
+  runCheck(false);
+  refreshBrainCount();
+})();

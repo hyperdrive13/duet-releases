@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: duet-attach:; font-src 'self' data:; frame-src duet-artifact:;" />
+  <title>Duet</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+  <div class="app">
+    <nav class="rail" aria-label="Main">
+      <div class="rail-mark titlebar-drag" title="Duet" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30"><circle cx="11" cy="12" r="6.5" fill="none" stroke="var(--claude-hi)" stroke-width="1.6"/><circle cx="21" cy="12" r="6.5" fill="none" stroke="var(--gemini-hi)" stroke-width="1.6"/><circle cx="16" cy="20.5" r="6.5" fill="none" stroke="var(--local-hi)" stroke-width="1.6"/></svg>
+      </div>
+      <button class="rail-btn" id="newChat" title="New chat (Ctrl+N)">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="rail-label">New</span>
+      </button>
+      <button class="rail-btn" id="openBrain" title="Memory, agents and skills">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="10" r="5"/><circle cx="15" cy="10" r="5"/><circle cx="12" cy="15" r="5"/></svg><span class="rail-label">Memory</span><span class="rail-badge" id="brainCount"></span>
+      </button>
+      <button class="rail-btn" id="openArtifacts" title="Artifacts: checklists, trackers and tools the models made (Ctrl+Shift+A)">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 8.5h17"/><path d="M7.5 12.5l1.6 1.6 3-3M14 13h3.5M7.5 16.8h10"/></svg><span class="rail-label">Artifacts</span><span class="rail-badge" id="artCount"></span>
+      </button>
+      <button class="rail-btn" id="openModels" title="Your local model, hand-off and access">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><path d="M9.5 9.5h5v5h-5zM9 2.5V5M15 2.5V5M9 19v2.5M15 19v2.5M2.5 9H5M2.5 15H5M19 9h2.5M19 15h2.5"/></svg><span class="rail-label">Models</span>
+      </button>
+      <button class="rail-btn" id="openUsage" title="Token usage">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 17l5-6 4 3 5-7 4 4"/></svg><span class="rail-label">Usage</span>
+      </button>
+      <button class="rail-btn" id="termToggle" title="Terminal (Ctrl+`)">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H17"/></svg><span class="rail-label">Terminal</span>
+      </button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn power-btn" id="modelPower" title="Load the local model">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3.5v7.5"/><path d="M6.4 7.2a7.6 7.6 0 1 0 11.2 0"/></svg><span class="rail-label">Power</span>
+      </button>
+      <button class="rail-btn" id="openSettings" title="Settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg><span class="rail-label">Settings</span>
+      </button>
+    </nav>
+
+    <aside class="sidebar">
+      <div class="titlebar-drag sidebar-top">
+        <div class="brand">Duet</div>
+        <span class="model-chip" id="localModelName"></span>
+      </div>
+      <div class="chat-search">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>
+        <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats (Ctrl+K)" title="Search chats (Ctrl+K)" spellcheck="false" />
+      </div>
+      <div class="section-label" id="chatListLabel">Chats</div>
+      <nav class="chat-list" id="chatList"></nav>
+      <div class="sidebar-bottom">
+        <button class="limit-strip hidden" id="limitStrip" title="Usage limits (Models → Limits and hand-off)"></button>
+        <div class="cli-status" id="cliStatus" title="Check the CLIs">
+          <span class="cli-pill" data-cli="claude" data-model="claude"><i class="dot claude"></i>Claude<i class="state"></i></span>
+          <span class="cli-pill" data-cli="agy" data-model="gemini"><i class="dot gemini"></i>Gemini<i class="state"></i></span>
+          <span class="cli-pill" data-cli="chatgpt" data-model="chatgpt"><i class="dot chatgpt"></i>ChatGPT<i class="state"></i></span>
+          <span class="cli-pill" data-cli="grok" data-model="grok"><i class="dot grok"></i>Grok<i class="state"></i></span>
+          <span class="cli-pill" data-cli="local" data-model="local"><i class="dot local"></i><span class="local-name">Local</span><i class="state"></i></span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="titlebar-drag main-top">
+        <div class="chat-title" id="chatTitle"></div>
+        <button class="export-btn folder-btn" id="folderBtn" title="This chat's project folder" aria-haspopup="menu">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 5.5a1 1 0 0 1 1-1h4l1.5 2h7.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1z"/></svg><span id="folderName">No folder</span>
+        </button>
+        <button class="export-btn hidden" id="exportBtn" title="Export this chat (Markdown or PDF)" aria-haspopup="menu">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6 7l4-4 4 4M4 12.5V16h12v-3.5"/></svg><span>Export</span>
+        </button>
+        <div class="scope" id="scope" aria-label="What each model is doing">
+          <div class="ch" data-ch="claude" data-model="claude"><span class="ch-name">Claude</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">idle</span></div>
+          <div class="ch" data-ch="gemini" data-model="gemini"><span class="ch-name">Gemini</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">idle</span></div>
+          <div class="ch" data-ch="chatgpt" data-model="chatgpt"><span class="ch-name">ChatGPT</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">idle</span></div>
+          <div class="ch" data-ch="grok" data-model="grok"><span class="ch-name">Grok</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">idle</span></div>
+          <div class="ch" data-ch="local" data-model="local"><span class="ch-name local-name">Local</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">off</span></div>
+        </div>
+        <div class="activity" id="activity" aria-live="polite"></div>
+      </header>
+
+      <section class="scroller" id="scroller">
+        <div class="thread" id="thread"></div>
+        <div class="empty" id="empty">
+          <svg class="empty-rings" viewBox="0 0 220 170" aria-hidden="true"><circle cx="80" cy="66" r="52"/><circle cx="140" cy="66" r="52"/><circle cx="110" cy="114" r="52"/></svg>
+          <h1>What are we working on?</h1>
+          <p>Light one key to ask that model. Light two or more and they work it out together, then hand you one answer.</p>
+        </div>
+      </section>
+
+      <section class="term-drawer hidden" id="termDrawer">
+        <div class="term-bar">
+          <div class="seg" id="termTabs"><button data-t="model" class="active"><i class="dot local"></i>Model activity</button><button data-t="shell">PowerShell</button></div>
+          <span class="term-hint" id="termHint">Commands the local model runs appear here live.</span>
+          <button class="icon-btn" id="termClear" title="Clear">⌫</button>
+          <button class="icon-btn" id="termClose" title="Close terminal">×</button>
+        </div>
+        <div class="term-body"><div class="term-pane" id="termModel"></div><div class="term-pane hidden" id="termShell"></div></div>
+      </section>
+
+      <div class="toast-stack" id="toasts"></div>
+      <div class="drop-zone hidden" id="dropZone"><div><svg viewBox="0 0 20 20" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5l-5.3 5.3a3.2 3.2 0 0 1-4.5-4.5l6-6a2.1 2.1 0 0 1 3 3l-6 6a1.05 1.05 0 0 1-1.5-1.5l5.3-5.3"/></svg><p>Drop files to attach them, or a folder to work in it</p></div></div>
+
+      <footer class="composer-wrap">
+        <div class="composer" id="composer">
+          <div class="slash-menu hidden" id="slashMenu" role="listbox" aria-label="Saved prompts"></div>
+          <div class="attach-tray hidden" id="attachTray" aria-label="Attached files"></div>
+          <div class="limit-notice hidden" id="limitNotice" role="status"></div>
+          <textarea id="input" rows="1" placeholder="Message Duet…" spellcheck="true"></textarea>
+          <div class="composer-row">
+            <button class="attach-btn" id="attachBtn" title="Attach files (or drop them here, or paste a screenshot)" aria-label="Attach files">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 9.5l-5.3 5.3a3.2 3.2 0 0 1-4.5-4.5l6-6a2.1 2.1 0 0 1 3 3l-6 6a1.05 1.05 0 0 1-1.5-1.5l5.3-5.3"/></svg>
+            </button>
+            <div class="keys" id="keys" role="group" aria-label="Who answers">
+              <button class="key" data-k="claude" data-model="claude" aria-pressed="false"><i class="led"></i>Claude</button>
+              <button class="key" data-k="gemini" data-model="gemini" aria-pressed="false"><i class="led"></i>Gemini</button>
+              <button class="key" data-k="chatgpt" data-model="chatgpt" aria-pressed="false"><i class="led"></i>ChatGPT</button>
+              <button class="key" data-k="grok" data-model="grok" aria-pressed="false"><i class="led"></i>Grok</button>
+              <button class="key" data-k="local" data-model="local" aria-pressed="false"><i class="led"></i><span class="local-name">Local</span></button>
+            </div>
+            <div class="rounds" id="rounds" title="Critique rounds before the final answer">
+              <span>Rounds</span>
+              <button id="roundsDown" aria-label="Fewer rounds">−</button>
+              <output id="roundsVal">2</output>
+              <button id="roundsUp" aria-label="More rounds">+</button>
+            </div>
+            <div class="spacer"></div>
+            <button class="send" id="send" title="Send (Enter)">
+              <svg class="i-send" viewBox="0 0 20 20" width="18" height="18"><path d="M10 15V5M5.5 9.5 10 5l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <svg class="i-stop" viewBox="0 0 20 20" width="14" height="14"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor"/></svg>
+            </button>
+          </div>
+          <!-- Mode logic kept for compatibility; the channel keys above drive it. -->
+          <div class="legacy-modes" hidden>
+            <div class="modes" id="modes" role="radiogroup" aria-label="Mode">
+              <button data-mode="claude" role="radio">Claude</button>
+              <button data-mode="gemini" role="radio">Gemini</button>
+              <button data-mode="chatgpt" data-model="chatgpt" role="radio">ChatGPT</button>
+              <button data-mode="grok" data-model="grok" role="radio">Grok</button>
+              <button data-mode="local" role="radio"><span class="local-name">Local</span></button>
+              <button data-mode="collaborate" role="radio">Collaborate</button>
+            </div>
+            <div class="parts hidden" id="parts">
+              <button data-p="claude">Claude</button>
+              <button data-p="gemini">Gemini</button>
+              <button data-p="chatgpt" data-model="chatgpt">ChatGPT</button>
+              <button data-p="grok" data-model="grok">Grok</button>
+              <button data-p="local"><span class="local-name">Local</span></button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <aside class="art-panel hidden" id="artPanel" aria-label="Artifacts">
+      <div class="art-resize" id="artResize" title="Drag to resize"></div>
+      <header class="art-head titlebar-drag">
+        <button class="art-ico" id="artBack" title="All artifacts"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 5h13M3.5 10h13M3.5 15h13"/></svg></button>
+        <div class="art-title" id="artTitle">Artifacts</div>
+        <select class="art-version hidden" id="artVersion" title="Version"></select>
+        <div class="art-tools hidden" id="artTools">
+          <button class="art-ico" id="artReload" title="Reload"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.5h-3.5"/></svg></button>
+          <button class="art-ico" id="artSave" title="Save as an HTML file"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6 8.5l4 4 4-4M4 15.5h12"/></svg></button>
+          <button class="art-ico" id="artReset" title="Clear what you ticked or typed"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7.5 7.5l5 5M12.5 7.5l-5 5"/></svg></button>
+          <button class="art-ico danger" id="artDelete" title="Delete this artifact"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10"/></svg></button>
+        </div>
+        <button class="art-ico" id="artClose" title="Close the panel"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </header>
+      <div class="art-gallery" id="artGallery"></div>
+      <div class="art-stage hidden" id="artStage">
+        <iframe id="artFrame" title="Artifact" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe>
+      </div>
+    </aside>
+  </div>
+
+  <dialog class="modal prompts-modal" id="promptsDlg">
+    <div class="modal-body">
+      <div class="prompts-head"><h2>Saved prompts</h2><button type="button" id="promptsClose" class="icon-btn" aria-label="Close">×</button></div>
+      <p class="prompts-intro">Type <kbd>/</kbd> in the message box to use one. <code>{{input}}</code> in a prompt is replaced by whatever you type after the command; otherwise that text goes at the end.</p>
+      <div class="prompts-cols">
+        <div class="prompts-list" id="promptsList"></div>
+        <form class="prompt-form" id="promptForm">
+          <label>Command<div class="cmd-field"><span>/</span><input name="name" placeholder="review-gcode" maxlength="40" spellcheck="false" required /></div></label>
+          <label>Description<input name="description" placeholder="What it's for (shown in the list)" maxlength="120" /></label>
+          <label>Prompt<textarea name="text" rows="8" placeholder="Review this G-code for problems:&#10;&#10;{{input}}" required></textarea></label>
+          <label>Who answers<select name="who"><option value="">Whoever is selected</option><option value="claude">Claude</option><option value="gemini">Gemini</option><option value="chatgpt">ChatGPT</option><option value="grok">Grok</option><option value="local">Local model</option><option value="all">All together</option></select></label>
+          <div class="prompt-msg" id="promptMsg"></div>
+          <div class="modal-actions">
+            <button type="button" id="promptDelete" class="ghost danger-text">Delete</button>
+            <div class="spacer"></div>
+            <button type="button" id="promptNew" class="ghost">New prompt</button>
+            <button type="submit" class="primary">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="modal restore-modal" id="restoreDlg">
+    <form method="dialog" class="modal-body">
+      <h2>Restore this backup?</h2>
+      <p class="restore-from" id="restoreFrom"></p>
+      <table class="restore-table" id="restoreTable"></table>
+      <p class="restore-warn">Your current chats, memories, artifacts and attachments will be <b>replaced</b> by the backup's.
+        Duet saves a safety copy of your current data first, in <span id="restoreSafety"></span>. This PC's own settings
+        (CLI paths, local model and hardware, project folder, text size) stay as they are. Duet restarts afterwards.</p>
+      <div class="modal-actions">
+        <div class="spacer"></div>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="restore" id="confirmRestore" class="primary">Restore and restart</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal picker-modal" id="modelPicker" aria-labelledby="mpTitle">
+    <div class="modal-body">
+      <h2 id="mpTitle">Choose your models</h2>
+      <p class="mp-intro" id="mpIntro"></p>
+      <div class="mp-list" id="mpList"></div>
+      <p class="mp-msg" id="mpMsg" role="alert"></p>
+      <div class="modal-actions">
+        <div class="spacer"></div>
+        <button type="button" class="ghost" id="mpCancel">Cancel</button>
+        <button type="button" class="primary" id="mpSave">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="settings">
+    <form method="dialog" class="modal-body" id="settingsForm">
+      <h2>Settings</h2>
+      <div class="models-entry"><div><b>Models</b><small id="modelsSummary">Claude, Gemini and Local</small></div><button type="button" id="openModelPicker" class="small-btn">Choose models…</button></div>
+      <label>Claude CLI path <small>leave blank to auto-detect</small>
+        <div class="field-row"><input name="claudePath" placeholder="auto" /><button type="button" data-pick="claudePath">Browse</button></div>
+      </label>
+      <label>Antigravity CLI (agy) path <small>leave blank to auto-detect</small>
+        <div class="field-row"><input name="agyPath" placeholder="auto" /><button type="button" data-pick="agyPath">Browse</button></div>
+      </label>
+      <label class="model-path" data-model="chatgpt">Codex CLI path (ChatGPT) <small>leave blank to auto-detect</small>
+        <div class="field-row"><input name="codexPath" placeholder="auto" /><button type="button" data-pick="codexPath">Browse</button></div>
+      </label>
+      <label class="model-path" data-model="grok">Grok Build path <small>leave blank to auto-detect</small>
+        <div class="field-row"><input name="grokPath" placeholder="auto" /><button type="button" data-pick="grokPath">Browse</button></div>
+      </label>
+      <div class="two">
+        <label>Claude model <small>optional, e.g. opus, sonnet</small><input name="claudeModel" placeholder="CLI default" /></label>
+        <label>Gemini model <small>optional, see <code>agy models</code></small><input name="agyModel" placeholder="CLI default" /></label>
+      </div>
+      <div class="two">
+        <label>Default critique rounds<input name="defaultRounds" type="number" min="0" max="10" /></label>
+        <label title="A model that keeps working (thinking, writing a file) is never cut off by this; one that has gone silent is stopped so you can retry it.">Stop a model after this many minutes with no progress<input name="timeoutMin" type="number" min="1" max="120" /></label>
+      </div>
+      <label>Project folder <small>optional; the models can read and work on files here</small>
+        <div class="field-row"><input name="projectDir" placeholder="none" /><button type="button" data-pick-folder="projectDir">Browse</button></div>
+      </label>
+      <div class="pref-grid">
+        <label class="check-inline pref-row"><input type="checkbox" id="notifyWhenDone" /> Notify me when a reply finishes while I'm in another window</label>
+        <label class="check-inline pref-row"><input type="checkbox" id="autoTitles" /> Name new chats from the first reply</label>
+        <div class="pref-row quick-row">
+          <label class="check-inline pref-row"><input type="checkbox" id="quickAsk" /> Quick ask from anywhere with</label>
+          <input id="quickKey" class="key-capture" readonly aria-label="Quick ask shortcut (click, then press the keys)" title="Click, then press the new shortcut" />
+          <small class="muted-note" id="quickKeyNote"></small>
+        </div>
+        <label class="check-inline pref-row"><input type="checkbox" id="keepInTray" /> Keep Duet running in the tray when I close the window</label>
+        <div class="pref-row"><button type="button" id="openPrompts" class="small-btn">Saved prompts…</button><small class="muted-note">Reusable messages you start with / in the message box</small></div>
+        <div class="pref-row zoom-row"><span>Text size</span>
+          <button type="button" id="zoomDown" aria-label="Smaller text">A−</button><output id="zoomVal">100%</output><button type="button" id="zoomUp" aria-label="Larger text">A+</button>
+          <button type="button" id="zoomReset" class="ghost-link">Reset</button><small>Ctrl + and Ctrl − work anywhere</small></div>
+      </div>
+      <div class="data-box" id="dataBox">
+        <div class="update-line"><b>Your data</b><span id="dataCounts">…</span></div>
+        <div class="update-actions">
+          <button type="button" id="backupNow">Back up now…</button>
+          <button type="button" id="restoreBackup">Restore a backup…</button>
+          <div class="spacer"></div>
+          <button type="button" id="openBackupDir" class="ghost-link">Open backups folder</button>
+        </div>
+        <div class="auto-row">
+          <label class="check-inline pref-row"><input type="checkbox" id="autoBackup" /> Back up automatically every day</label>
+          <span class="auto-dir" id="backupDirText"></span>
+          <button type="button" id="changeBackupDir" class="ghost-link">Change folder</button>
+        </div>
+        <div class="auto-status" id="backupStatus"></div>
+      </div>
+      <div class="update-box" id="updateBox">
+        <div class="update-line"><b>Duet <span id="appVersion"></span></b><span id="updateText">Checking…</span></div>
+        <div class="update-actions">
+          <label class="check-inline"><input type="checkbox" id="autoUpdate" /> Update automatically</label>
+          <div class="spacer"></div>
+          <button type="button" id="checkUpdate" class="ghost">Check for updates</button>
+          <button type="button" id="installUpdate" class="primary hidden">Restart and update</button>
+        </div>
+      </div>
+      <div class="check-box" id="checkResult"></div>
+      <div class="modal-actions">
+        <button type="button" id="runCheck" class="ghost">Check CLIs</button>
+        <div class="spacer"></div>
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="save" id="saveSettings" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal brain-modal" id="brain">
+    <div class="brain-wrap">
+      <header class="brain-head">
+        <h2>Memory</h2>
+        <div class="mem-views" id="memViews" role="tablist" aria-label="Memory view">
+          <button data-view="live" role="tab">The loop</button>
+          <button data-view="library" role="tab">Library</button>
+          <button data-view="classic" role="tab">All memories</button>
+        </div>
+        <p class="brain-sub">Where each memory came from, and which models can read it. Click a source to see its memories, or a model to see what it reads.</p>
+        <div class="flow" id="flow"></div>
+        <button class="icon-btn brain-close" id="closeBrain" title="Close">×</button>
+        <nav class="tabs" id="brainTabs">
+          <button data-tab="all" class="active">All <span class="tab-count" id="cntAll"></span></button>
+          <button data-tab="from:claude"><i class="dot claude"></i>Claude <span class="tab-count"></span></button>
+          <button data-tab="from:gemini"><i class="dot gemini"></i>Gemini <span class="tab-count"></span></button>
+          <button data-tab="from:chatgpt" hidden><i class="dot chatgpt"></i>ChatGPT <span class="tab-count"></span></button>
+          <button data-tab="from:grok" hidden><i class="dot grok"></i>Grok <span class="tab-count"></span></button>
+          <button data-tab="from:local"><i class="dot local"></i><span class="local-name">Local</span> <span class="tab-count"></span></button>
+          <button data-tab="from:user">You <span class="tab-count"></span></button>
+          <button data-tab="from:duet" hidden>Duet <span class="tab-count"></span></button>
+          <button data-tab="skills">Skills <span class="tab-count" id="tabSkillCount"></span></button>
+          <button data-tab="sources">Sources</button>
+          <span id="tabMemCount" hidden></span>
+        </nav>
+      </header>
+
+      <section class="tab-pane hidden loop-pane" data-pane="live">
+        <div class="loop-stage">
+          <canvas id="loopCanvas" aria-label="The memory loop: every memory on one Möbius strip, lighting up as the models use it"></canvas>
+          <div class="loop-legend" id="loopLegend"></div>
+          <div class="loop-tip hidden" id="loopTip" role="tooltip"></div>
+          <div class="loop-card hidden" id="loopCard"></div>
+        </div>
+        <aside class="loop-side">
+          <div class="loop-stats" id="loopStats"></div>
+          <div class="loop-merges" id="loopMerges"></div>
+          <h4 class="loop-h">What's happening</h4>
+          <ol class="loop-feed" id="loopFeed" aria-live="polite"></ol>
+        </aside>
+      </section>
+
+      <section class="tab-pane hidden lib-pane" data-pane="library">
+        <div class="lib-tools">
+          <input id="libSearch" placeholder="Search memories and skills…" />
+          <div class="lib-show" role="group" aria-label="Show">
+            <button data-show="both" class="on">Both</button><button data-show="memories">Memories</button><button data-show="skills">Skills</button>
+          </div>
+        </div>
+        <div class="lib-tags" id="libTags" aria-label="Filter by tag"></div>
+        <div class="lib-merges" id="libMerges"></div>
+        <div class="lib-groups" id="libGroups"></div>
+      </section>
+
+      <section class="tab-pane" data-pane="memories">
+        <div class="pane-tools">
+          <input id="memSearch" placeholder="Search memories…" />
+          <select id="readerFilter" aria-label="Who can read them">
+            <option value="">Anyone can read</option>
+            <option value="claude">Claude can read</option>
+            <option value="gemini">Gemini can read</option>
+            <option value="local">Local can read</option>
+            <option value="private">Only one model</option>
+          </select>
+          <button class="primary small" id="newMemory">New memory</button>
+        </div>
+        <div class="local-extras" id="localExtras"></div>
+        <h4 class="m-h scope-title" id="scopeTitle"></h4>
+        <div class="mem-list" id="memList"></div>
+      </section>
+
+      <section class="tab-pane hidden" data-pane="skills">
+        <div class="pane-tools">
+          <input id="skillSearch" placeholder="Search skills…" />
+          <select id="skillFilter">
+            <option value="">All skills</option><option value="claude">Claude's skills</option><option value="gemini">Gemini's skills</option><option value="duet">Duet skills</option>
+          </select>
+          <button class="primary small" id="addSkillBtn">Add skill</button>
+        </div>
+        <section class="add-skill hidden" id="addSkill">
+          <div class="add-skill-head">
+            <h3 id="addSkillTitle">Add a skill</h3>
+            <div class="seg" id="addSkillMode"><button data-mode="write" class="active">Write a new skill</button><button data-mode="import">Import from folder</button></div>
+          </div>
+          <div class="add-pane" data-add="write">
+            <p class="pane-note">Duet skills are shared with both Claude and Gemini. The description decides when a model uses the skill, so say what it does and when to use it.</p>
+            <div class="row2"><input id="skName" placeholder="Name, e.g. etsy-listing-writer" /><input id="skDesc" placeholder="Use this skill when the user asks to… (what it does and when)" /></div>
+            <textarea id="skBody" placeholder="# Instructions&#10;&#10;Step-by-step instructions the model should follow. Markdown works."></textarea>
+          </div>
+          <div class="add-pane hidden" data-add="import">
+            <p class="pane-note">Pick a skill folder that contains a <code>SKILL.md</code>, or a folder of several skill folders. Duet copies them into the brain (scripts and reference files included) and shares them with both models.</p>
+            <div class="field-row"><input id="skFolder" placeholder="No folder chosen" readonly /><button class="small" id="skBrowse">Browse…</button></div>
+          </div>
+          <div class="add-actions"><span class="add-msg" id="skMsg"></span><button class="small" id="skCancel">Cancel</button><button class="small primary" id="skSave">Add skill</button></div>
+        </section>
+        <p class="pane-note">Each model always has its own skills. Toggle which of the other model's skills it can use too. Skills tied to one app's own features start switched off.</p>
+        <div class="skill-list" id="skillList"></div>
+      </section>
+
+      <section class="tab-pane hidden" data-pane="sources">
+        <label class="switch-row"><input type="checkbox" id="useBrain" /> <span><b>Use the brain in chats</b><small>Off: both models answer without shared memory or shared skills.</small></span></label>
+        <div class="source-card">
+          <div><b><i class="dot claude"></i> Claude Code memories</b><small id="srcClaude"></small></div>
+          <button class="ghost small" id="importClaude">Import now</button>
+        </div>
+        <div class="source-card">
+          <div><b><i class="dot claude"></i> Claude Code history</b><small id="srcClaudeHist"></small></div>
+          <button class="ghost small" id="learnClaude">Learn from history</button>
+        </div>
+        <div class="source-card">
+          <div><b><i class="dot gemini"></i> Gemini (Antigravity) history</b><small id="srcGemini"></small></div>
+          <button class="ghost small" id="learnGemini">Learn from history</button>
+        </div>
+        <div class="source-card">
+          <div><b>Brain folder</b><small id="srcFolder"></small></div>
+          <button class="ghost small" id="openBrainFolder">Open folder</button>
+        </div>
+        <div class="source-result" id="sourceResult"></div>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog class="modal brain-modal usage-modal" id="usage">
+    <div class="brain-wrap">
+      <header class="brain-head usage-head">
+        <h2>Usage</h2>
+        <p class="brain-sub">Tokens used by Claude and Gemini, read from Duet and from each app's own history.</p>
+        <button class="icon-btn brain-close" id="closeUsage" title="Close">×</button>
+        <div class="usage-filters">
+          <div class="seg" id="usageRange"><button data-v="today">Today</button><button data-v="7d">7 days</button><button data-v="30d" class="active">30 days</button><button data-v="all">All time</button></div>
+          <div class="seg" id="usageScope"><button data-v="all" class="active">All apps</button><button data-v="duet">Duet only</button></div>
+          <select id="usageMetric" aria-label="Chart metric"><option value="total">Total tokens</option><option value="output">Output tokens</option><option value="calls">Responses</option></select>
+        </div>
+      </header>
+      <section class="tab-pane usage-body" id="usageBody"></section>
+    </div>
+  </dialog>
+
+  <dialog class="modal brain-modal models-modal" id="models">
+    <div class="brain-wrap">
+      <header class="brain-head">
+        <h2>Models</h2>
+        <p class="brain-sub">Run a model on your own PC, let it take over when another model hits its limits, and give it access to this computer.</p>
+        <button class="icon-btn brain-close" id="closeModels" title="Close">×</button>
+        <nav class="tabs" id="modelTabs">
+          <button data-tab="local" class="active">Local models</button>
+          <button data-tab="config">Configuration</button>
+          <button data-tab="handoff">Limits and hand-off</button>
+          <button data-tab="access">Access</button>
+        </nav>
+      </header>
+
+      <section class="tab-pane" data-mpane="local">
+        <div class="server-row" id="serverRow"></div>
+        <div class="mem-row" id="memRow"></div>
+        <h4 class="m-h">Installed models</h4>
+        <div id="modelList" class="model-list"></div>
+        <div id="ollamaPull">
+        <h4 class="m-h">Download a model</h4>
+        <p class="pane-note">Type any model name from the Ollama library (ollama.com/library), e.g. <code>gpt-oss:20b</code>, <code>qwen3:14b</code>, <code>llama3.1:8b</code>. Models that support tools can run commands on this PC.</p>
+        <div class="field-row"><input id="pullName" placeholder="Model name, e.g. gpt-oss:20b" /><button class="small primary" id="pullBtn">Download</button></div>
+        <div class="suggest" id="pullSuggest"></div>
+        </div>
+        <div id="llamaPull" class="hidden">
+          <h4 class="m-h">Download from Hugging Face</h4>
+          <p class="pane-note">Type a GGUF repo (or paste its link), then pick a file. Q8_0 is nearly identical to full precision; Q6_K and Q5_K_M are smaller and faster with a little less accuracy. The model's vision file comes with it when the repo has one.</p>
+          <div class="field-row"><input id="hfRepo" placeholder="e.g. unsloth/Qwen3-30B-A3B-GGUF" /><button class="small primary" id="hfFind">Find files</button></div>
+          <div class="suggest" id="hfSuggest"></div>
+          <div class="hf-files" id="hfFiles"></div>
+        </div>
+        <div class="pull-progress hidden" id="pullProgress"><div class="pp-head"><span id="ppLabel"></span><button class="small" id="pullCancel">Cancel</button></div><div class="pp-bar"><i id="ppBar"></i></div></div>
+        <h4 class="m-h">Connection</h4>
+        <div class="two-col">
+          <label>Server type<select id="localKind"><option value="llamacpp">llama.cpp, run by Duet (no Ollama needed)</option><option value="ollama">Ollama</option><option value="openai">Another OpenAI-compatible server (LM Studio, Jan…)</option></select></label>
+          <label id="localUrlRow">Server URL<input id="localUrl" placeholder="default" /></label>
+          <label>Model to use<input id="localModelInput" placeholder="pick above or type a name" /></label>
+        </div>
+        <div class="two-col only-llama" id="llamaConn" style="margin-top:12px">
+          <label>llama.cpp program<input id="llamaPath" placeholder="Duet's own copy (installed above)" /><small>Path to a llama-server.exe of your own, or leave empty.</small></label>
+          <label>Models folder<input id="llamaModelsDir" placeholder="Duet's models folder" /><small>Where Hugging Face downloads go, and where Duet looks for .gguf files.</small></label>
+          <label class="check-inline"><span><input type="checkbox" id="llamaUseOllamaModels" /> Also use models downloaded with Ollama</span><small>Read straight from Ollama's folder; Ollama doesn't need to be installed or running.</small></label>
+          <label>Port<input id="llamaPort" type="number" min="0" max="65535" placeholder="auto (8079)" /><small>0 or empty = the first free port from 8079.</small></label>
+        </div>
+        <div class="two-col" style="margin-top:12px">
+          <label class="check-inline"><span><input type="checkbox" id="releaseOnQuit" /> Release the model when Duet closes</span><small>Frees the GPU and RAM as soon as you quit Duet.</small></label>
+          <label class="check-inline"><span><input type="checkbox" id="localAutoLoad" /> Load the model when Duet starts</span><small>Your first message to it won't wait for loading. Uses the GPU and RAM from the start.</small></label>
+        </div>
+        <div class="m-actions"><span class="add-msg" id="connMsg"></span><button class="small primary" id="saveConn">Save connection</button></div>
+      </section>
+
+
+      <section class="tab-pane hidden" data-mpane="config">
+        <div class="cfg-model" id="cfgModel"></div>
+        <nav class="cfg-jump" aria-label="Configuration sections">
+          <a href="#cfgSampling">Sampling</a><a href="#cfgResponse">Response</a><a href="#cfgSpeed">Memory and speed</a><a href="#cfgServer" class="only-ollama">Ollama server</a><a href="#cfgCloud">Cloud models</a><a href="#cfgDisplay">Display</a>
+        </nav>
+
+        <h4 class="m-h" id="cfgSampling">Sampling</h4>
+        <p class="pane-note">How the local model picks each word. Leave a box empty to use the model's own value, shown in grey.</p>
+        <div class="cfg-presets" role="group" aria-label="Sampling presets">
+          <button class="small" data-preset="default">Model defaults</button>
+          <button class="small" data-preset="precise">Precise</button>
+          <button class="small" data-preset="balanced">Balanced</button>
+          <button class="small" data-preset="creative">Creative</button>
+        </div>
+        <div class="three-col">
+          <label>Temperature<input id="cp_temperature" type="number" min="0" max="2" step="0.05" data-p="temperature" /><small>Higher is more varied, lower more focused. 0 always picks the likeliest word.</small></label>
+          <label>Top P<input id="cp_top_p" type="number" min="0" max="1" step="0.01" data-p="top_p" /><small>Only consider words that make up this share of the probability.</small></label>
+          <label>Top K<input id="cp_top_k" type="number" min="0" max="1000" step="1" data-p="top_k" /><small>Only consider this many likeliest words. 0 = no limit.</small></label>
+          <label>Min P<input id="cp_min_p" type="number" min="0" max="1" step="0.01" data-p="min_p" /><small>Drop words less likely than this fraction of the top word.</small></label>
+          <label>Typical P<input id="cp_typical_p" type="number" min="0" max="1" step="0.01" data-p="typical_p" /><small>Prefer words about as surprising as usual. 1 = off.</small></label>
+          <label>Repeat penalty<input id="cp_repeat_penalty" type="number" min="0" max="3" step="0.01" data-p="repeat_penalty" /><small>Above 1 discourages repeating recent words.</small></label>
+          <label>Repeat window (tokens)<input id="cp_repeat_last_n" type="number" min="-1" max="65536" step="1" data-p="repeat_last_n" /><small>How far back the repeat penalty looks. -1 = the whole context.</small></label>
+          <label>Presence penalty<input id="cp_presence_penalty" type="number" min="-2" max="2" step="0.05" data-p="presence_penalty" /><small>Above 0 nudges it toward new topics.</small></label>
+          <label>Frequency penalty<input id="cp_frequency_penalty" type="number" min="-2" max="2" step="0.05" data-p="frequency_penalty" /><small>Above 0 discourages words it has used often.</small></label>
+          <label>Seed<input id="cp_seed" type="number" min="-1" step="1" data-p="seed" /><small>The same seed and settings give the same answer. Empty = random.</small></label>
+        </div>
+
+        <h4 class="m-h" id="cfgResponse">Response</h4>
+        <div class="two-col">
+          <label>Longest reply (tokens)<input id="cp_num_predict" type="number" min="-1" step="64" data-p="num_predict" /><small>Stops a reply at this length. Empty or -1 = no limit. Too low cuts files short.</small></label>
+          <label>Thinking<select id="cp_think" data-p="think"><option value="">Model default</option><option value="on">On</option><option value="off">Off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><small id="cpThinkNote">For models that think before answering. Off answers faster; Low/Medium/High are for models like gpt-oss.</small></label>
+          <label>Stop sequences<textarea id="cp_stop" data-p="stop" rows="3" placeholder="one per line"></textarea><small>The reply ends when it writes any of these. Empty = the model's own.</small></label>
+          <label>Tokens kept when the context fills<input id="cp_num_keep" type="number" min="-1" step="1" data-p="num_keep" /><small>From the start of the conversation (your memories and tools). -1 = all.</small></label>
+        </div>
+
+        <h4 class="m-h" id="cfgSpeed">Memory and speed</h4>
+        <p class="pane-note">Ollama keeps as much as fits on the GPU and puts the rest in system RAM. For mixture-of-experts models like Qwen3.6-35B-A3B it keeps the attention layers on the GPU and moves expert weights to RAM, which is the fastest split. Changes apply the next time the model loads.</p>
+        <div class="two-col">
+          <label>Context window (tokens)<input id="localCtx" type="number" min="2048" step="1024" /><small id="cpCtxNote">How much of the conversation it can read at once. Bigger uses more GPU memory.</small></label>
+          <label>Keep the model loaded after the last message<select id="localKeepAlive"><option value="5m">5 minutes</option><option value="30m">30 minutes</option><option value="2h">2 hours</option><option value="8h">8 hours</option><option value="-1">Until I release it</option></select><small>Reloading a big model takes a while.</small></label>
+          <label>GPU layers<input id="localGpuLayers" placeholder="auto" /><small id="cpGpuNote">"auto" (recommended) fills the GPU and overflows to RAM. A number forces that many layers onto the GPU.</small></label>
+          <label>CPU threads<input id="localThreads" type="number" min="0" max="64" /><small>For the part running from RAM. Your physical core count is usually fastest; 0 = Ollama decides.</small></label>
+          <label>Prompt batch size<input id="localBatch" type="number" min="0" step="512" /><small>Bigger reads long prompts (your memories + tools) much faster (8192 measured 4x faster than 512) but uses more GPU memory.</small></label>
+          <label>Main GPU<input id="cp_main_gpu" type="number" min="0" max="15" step="1" data-p="main_gpu" /><small>Which graphics card to use first, if you have several. Empty = 0.</small></label>
+          <label class="only-ollama">Memory-mapped loading<select id="cp_use_mmap" data-p="use_mmap"><option value="">Ollama decides</option><option value="on">On</option><option value="off">Off</option></select><small>On loads faster and shares memory with Windows' file cache; Off reads the whole file into RAM.</small></label>
+          <label class="check-inline"><span><input type="checkbox" id="localMlock" /> Lock the model in RAM</span><small>Stops Windows paging the RAM part out to disk. Needs free RAM equal to that part.</small></label>
+          <label class="only-llama">Expert layers in system RAM<input id="localCpuMoe" placeholder="auto" /><small id="cpMoeNote">For mixture-of-experts models: how many layers keep their expert weights in system RAM. Fewer is faster until the GPU is full. "auto" lets llama.cpp decide; Auto-tune finds the best number.</small></label>
+          <label class="only-llama">Physical batch<input id="localUbatch" type="number" min="0" step="256" /><small>How much of a prompt the GPU works on at once. 2048 balances reading speed and GPU memory.</small></label>
+          <label class="only-llama">Threads for reading prompts<input id="localThreadsBatch" type="number" min="0" max="64" /><small>0 = same as CPU threads.</small></label>
+          <label class="only-llama">Flash attention<select id="localFlashAttn"><option value="on">On</option><option value="auto">llama.cpp decides</option><option value="off">Off</option></select><small>On is faster and uses less memory.</small></label>
+          <label class="only-llama">KV cache type<select id="localKvType"><option value="f16">Full precision (f16)</option><option value="q8_0">8-bit (q8_0): half the memory</option><option value="q4_0">4-bit (q4_0): a quarter</option></select><small>The memory the context uses. Full precision keeps every bit of quality.</small></label>
+          <label class="check-inline only-llama"><span><input type="checkbox" id="localVision" /> Load the model's vision file</span><small>Lets it read images you attach. Uses about 1 GB of GPU memory.</small></label>
+          <label class="only-llama">Extra llama-server options<input id="llamaExtraArgs" placeholder="e.g. --spec-type draft-mtp" /><small>Added as they are, for anything not listed here.</small></label>
+        </div>
+        <div class="tune-box only-llama">
+          <div class="tune-head"><div class="grow"><b>Auto-tune</b><small>Loads the model several times with different splits between the GPU and system RAM, measures reading and writing at your context size, and keeps the fastest. Takes a few minutes; the model is busy meanwhile.</small></div><button class="small primary" id="tuneBtn">Auto-tune</button></div>
+          <div class="tune-out" id="tuneOut"></div>
+        </div>
+        <div class="speed-row" id="speedRow"></div>
+        <div class="m-actions"><button class="small" id="speedTest">Speed test</button></div>
+
+        <div class="only-ollama">
+        <h4 class="m-h" id="cfgServer">Ollama server</h4>
+        <p class="pane-note">These belong to Ollama itself, not to one model. Duet saves them as Windows user settings, so Ollama uses them every time it starts; restarting Ollama applies them now (it unloads the model).</p>
+        <div class="two-col" id="cfgServerFields">
+          <label>Flash attention<select data-env="OLLAMA_FLASH_ATTENTION"><option value="">Ollama decides</option><option value="1">On</option><option value="0">Off</option></select><small>Faster and lighter on memory for most models. Needed for a smaller KV cache.</small></label>
+          <label>KV cache type<select data-env="OLLAMA_KV_CACHE_TYPE"><option value="">Full precision (f16)</option><option value="q8_0">8-bit (q8_0): half the memory</option><option value="q4_0">4-bit (q4_0): a quarter</option></select><small>The memory the context uses. Smaller leaves room for more of the model on the GPU, with a small quality cost.</small></label>
+          <label>GPU memory to keep free (MB)<input data-env="OLLAMA_GPU_OVERHEAD" data-mb type="number" min="0" step="256" placeholder="0" /><small>Leaves room for other apps on the graphics card. 1024–2048 helps if the model crashes while starting ("CUDA error").</small></label>
+          <label>Requests at once<input data-env="OLLAMA_NUM_PARALLEL" type="number" min="1" max="16" placeholder="1" /><small>Each extra one multiplies the context memory. 1 is right for Duet.</small></label>
+          <label>Models kept loaded<input data-env="OLLAMA_MAX_LOADED_MODELS" type="number" min="1" max="16" placeholder="auto" /><small>How many different models can stay in memory together.</small></label>
+          <label>Loading time limit<input data-env="OLLAMA_LOAD_TIMEOUT" placeholder="5m" /><small>How long Ollama waits for a big model to load before giving up, e.g. 10m.</small></label>
+        </div>
+        <div class="m-actions"><span class="add-msg" id="cfgServerMsg"></span><button class="small" id="cfgServerSave">Save</button><button class="small primary" id="cfgServerRestart">Save and restart Ollama</button></div>
+        </div>
+
+        <h4 class="m-h" id="cfgCloud">Cloud models</h4>
+        <p class="pane-note">Which model each app uses. Empty = the app's own default. Paths and sign-in are in Settings.</p>
+        <div class="two-col">
+          <label>Claude model<input id="cfg_claudeModel" data-s="claudeModel" placeholder="Claude Code default" /><small>e.g. opus, sonnet, haiku.</small></label>
+          <label>Gemini model<input id="cfg_agyModel" data-s="agyModel" placeholder="Antigravity default" /><small>See <code>agy models</code> in a terminal.</small></label>
+          <label>ChatGPT model<input id="cfg_chatgptModel" data-s="chatgptModel" placeholder="Codex default" /><small>e.g. gpt-5.5, gpt-5.5-codex.</small></label>
+          <label>ChatGPT reasoning effort<select id="cfg_chatgptEffort" data-s="chatgptEffort"><option value="">Codex default</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><small>Higher thinks longer and uses more of your plan's limit. Codex app only.</small></label>
+          <label>Grok model<input id="cfg_grokModel" data-s="grokModel" placeholder="Grok default" /></label>
+          <label>Stop a model after this many minutes with no progress<input id="cfg_timeoutMin" data-s="timeoutMin" type="number" min="1" max="120" /><small>A model that keeps working is never cut off by this.</small></label>
+        </div>
+
+        <h4 class="m-h" id="cfgDisplay">Display</h4>
+        <label class="check-inline"><span><input type="checkbox" id="cfg_showTokenStats" data-s="showTokenStats" /> Show tokens and speed under local replies</span><small>Tokens read and written, how fast it reads and writes (live while it answers), time to the first word, and how full the context is.</small></label>
+
+        <div class="m-actions cfg-foot"><span class="add-msg" id="cfgMsg"></span><button class="small" id="cfgReset">Reset model options</button><button class="small primary" id="cfgSave">Save</button></div>
+      </section>
+
+      <section class="tab-pane hidden" data-mpane="handoff">
+        <label class="switch-row"><input type="checkbox" id="failover" /> <span><b>Hand off to the local model when a model hits capacity</b><small>When Claude, Gemini, ChatGPT or Grok reports a usage or rate limit, or passes a daily budget you set below, Duet compacts the conversation and sends that step to the local model instead. This works in single-model and Collaborate chats.</small></span></label>
+        <h4 class="m-h">Usage limits</h4>
+        <div class="limit-meters" id="limitMeters"></div>
+        <div class="two-col">
+          <label class="check-inline"><span><input type="checkbox" id="limitWarnings" /> Warn me before a limit runs out</span><small>A warning in Duet that stays until you close it, a notice above the message box while that model is selected, and a Windows notification when Duet is in the background. Once at the level below, and again at 95%.</small></label>
+          <label>First warning at (percent)<input id="limitWarnPct" type="number" min="1" max="99" /></label>
+          <label>Send a model's steps to the local model above (percent)<input id="claudeHandoffPct" type="number" min="0" max="100" /><small>For the limits Claude and ChatGPT report: keeps the rest of the 5-hour or weekly limit for later. 0 = only when the real limit is hit. Needs the hand-off switch above.</small></label>
+        </div>
+        <h4 class="m-h">Hand-off status</h4>
+        <div class="cap-status" id="capStatus"></div>
+        <div class="two-col">
+          <label>Claude daily budget (tokens)<input id="claudeDailyBudget" type="number" min="0" step="10000" /><small>0 = only on real limit errors. Counts today's tokens across all apps, excluding cache reads.</small></label>
+          <label>Gemini daily budget (tokens)<input id="geminiDailyBudget" type="number" min="0" step="10000" /><small>0 = warn using Duet's estimate from the last time it ran out.</small></label>
+          <label>ChatGPT daily budget (tokens)<input id="chatgptDailyBudget" type="number" min="0" step="10000" /><small>Useful with an API key. 0 = its reported limits, or Duet's estimate.</small></label>
+          <label>Grok daily budget (tokens)<input id="grokDailyBudget" type="number" min="0" step="10000" /><small>0 = warn using Duet's estimate from the last time it ran out.</small></label>
+          <label>After a limit error, skip that model for (minutes)<input id="capacityCooldownMin" type="number" min="1" /></label>
+          <label>Compact conversations longer than (characters)<input id="compactChars" type="number" min="1000" step="1000" /><small>Longer conversations are summarised by the local model before the hand-off.</small></label>
+        </div>
+        <div class="m-actions"><span class="add-msg" id="capMsg"></span><button class="small primary" id="saveCap">Save</button></div>
+      </section>
+
+      <section class="tab-pane hidden" data-mpane="access">
+        <div class="identity-card" id="identityCard"></div>
+        <div class="access-status" id="accessStatus"></div>
+        <h4 class="m-h">What the local model may do</h4>
+        <div class="radio-list" id="toolMode">
+          <label><input type="radio" name="localTools" value="full" /> <span><b>Full access</b><small>Runs PowerShell commands and reads/writes any file without asking. Every command is shown in the chat.</small></span></label>
+          <label><input type="radio" name="localTools" value="ask" /> <span><b>Ask before each command</b><small>Same tools, but you approve every command in the chat before it runs.</small></span></label>
+          <label><input type="radio" name="localTools" value="off" /> <span><b>No tools</b><small>The local model only chats.</small></span></label>
+        </div>
+        <p class="pane-note">Administrator rights: open Duet with the <b>Duet (Administrator)</b> shortcut on your desktop. Windows asks you to approve it, and in that window the local model's commands run elevated.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <script src="../../node_modules/marked/lib/marked.umd.js"></script>
+  <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="../../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
+  <script src="app.js"></script>
+  <script src="brain-ui.js"></script>
+  <script src="usage-ui.js"></script>
+  <script src="models-ui.js"></script>
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="terminal-ui.js"></script>
+  <script src="artifacts-ui.js"></script>
+  <script src="updates-ui.js"></script>
+  <script src="attach-ui.js"></script>
+  <script src="qol-ui.js"></script>
+  <script src="retry-ui.js"></script>
+  <script src="data-ui.js"></script>
+  <script src="prompts-ui.js"></script>
+  <script src="power-ui.js"></script>
+  <script src="limits-ui.js"></script>
+  <script src="config-ui.js"></script>
+  <script src="memory-loop-ui.js"></script>
+  <script src="llama-ui.js"></script>
+  <script src="edit-ui.js"></script>
+  <script src="shell-ui.js"></script>
+  <script src="models-pick-ui.js"></script>
+</body>
+</html>
