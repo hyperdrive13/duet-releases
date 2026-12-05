@@ -603,7 +603,7 @@ class TurnRunner {
     try {
       if (name === 'duet_self_update') return await require('./selfupdate').run(args);
       if (name === 'duet_evolve') { const r = await this.brain.evolve.run(args); if (args.action && args.action !== 'status') this.emit({ type: 'evolve-changed' }); return r; }
-      if (this.brain?.strand && ['search_memory', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
+      if (this.brain?.strand && ['search_memory', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
         return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}`).join('\n') : 'No agents yet.' };

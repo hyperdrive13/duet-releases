@@ -63,10 +63,22 @@ const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 1
 const nowIso = () => new Date().toISOString();
 
 // ---------- frontmatter ----------
+// Top-level frontmatter keys Duet writes itself; any other key (added by hand or another tool) is kept as written.
+const FM_KNOWN = new Set(['name', 'description', 'metadata', 'aliases', 'tags']);
+const unquote = (v) => {
+  v = String(v).trim();
+  if (/^".*"$/.test(v)) { try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+  if (/^'.*'$/.test(v)) return v.slice(1, -1).replace(/''/g, "'");
+  return v;
+};
+/** A YAML list in either form: "[a, b]" or a comma string; block lists are read by parseFrontmatter. */
+const listOf = (v) => (Array.isArray(v) ? v : /^\[.*\]$/.test(String(v || '').trim()) ? String(v).trim().slice(1, -1).split(',') : String(v || '').split(',')).map(unquote).map((x) => String(x).trim()).filter(Boolean);
+
 function parseFrontmatter(text) {
   const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-  if (!m) return { data: {}, body: text.trim() };
+  if (!m) return { data: {}, body: text.trim(), extra: [] };
   const data = {};
+  const extra = []; // raw lines of unknown top-level keys, in order
   const lines = m[1].split(/\r?\n/);
   let parent = null;
   for (let i = 0; i < lines.length; i++) {
@@ -74,6 +86,20 @@ function parseFrontmatter(text) {
     const kv = /^(\s*)([\w.-]+):\s*(.*)$/.exec(line);
     if (!kv) continue;
     const [, indent, key, rawVal] = kv;
+    if (!indent && !FM_KNOWN.has(key)) {
+      // Keep it byte for byte, with its indented or list lines.
+      extra.push(line);
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || /^-\s/.test(lines[i + 1]))) extra.push(lines[++i]);
+      parent = null;
+      continue;
+    }
+    // A block list: "key:" followed by "- item" lines.
+    if (rawVal.trim() === '' && i + 1 < lines.length && /^\s*-\s/.test(lines[i + 1])) {
+      const items = [];
+      while (i + 1 < lines.length && /^\s*-\s/.test(lines[i + 1])) items.push(unquote(lines[++i].replace(/^\s*-\s/, '')));
+      if (indent && parent && typeof data[parent] === 'object') data[parent][key] = items; else { parent = null; data[key] = items; }
+      continue;
+    }
     let val = rawVal.trim();
     if (/^[>|][-+]?$/.test(val)) {
       // Folded / literal block scalar: gather the more-indented lines that follow.
@@ -92,15 +118,26 @@ function parseFrontmatter(text) {
     if (indent && parent && typeof data[parent] === 'object') data[parent][key] = val;
     else { parent = null; data[key] = val; }
   }
-  return { data, body: m[2].trim() };
+  return { data, body: m[2].trim(), extra };
 }
+
+/** Other names a memory goes by (nicknames, acronyms): plain words, as written, no duplicates. */
+const cleanAliases = (v, name = '') => [...new Set(listOf(v).map((a) => a.replace(/[[\]|#^\r\n]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter((a) => a && slugify(a) !== name))].slice(0, 12);
+
+// ---------- links between memories ----------
+// [[name]], [[name|shown text]], [[name#section]], ![[name]] (an embed); the target may be a memory's name or an alias.
+const LINK_RE = /(!?)\[\[([^\]|#^\r\n]+)((?:#[^\]|\r\n]*)?)((?:\|[^\]\r\n]*)?)\]\]/g;
+function linkTargets(text) { return [...String(text || '').matchAll(LINK_RE)].map((x) => x[2].trim()); }
 
 function memoryToFile(mem) {
   const q = (s) => JSON.stringify(String(s ?? ''));
+  const ql = (s) => (/^[\w .+-]+$/.test(s) && !/^\d+$/.test(s) ? s : q(s));
   return [
     '---',
     `name: ${mem.name}`,
     `description: ${q(mem.description)}`,
+    ...(mem.aliases?.length ? ['aliases:', ...mem.aliases.map((a) => `  - ${ql(a)}`)] : []),
+    ...(mem.extra || []),
     'metadata:',
     `  type: ${mem.type}`,
     `  source: ${mem.source}`,
@@ -227,24 +264,40 @@ class Brain {
     for (const f of fs.readdirSync(this.memDir)) {
       if (!f.endsWith('.md')) continue;
       const file = path.join(this.memDir, f);
-      const { data, body } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
+      const { data, body, extra } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
       const md = data.metadata || {};
+      const name = data.name || f.slice(0, -3);
       out.push({
-        name: data.name || f.slice(0, -3),
+        name,
         description: data.description || '',
+        aliases: cleanAliases(data.aliases || [], name),
+        extra,
         type: TYPES.includes(md.type) ? md.type : 'reference',
         source: md.source || 'duet',
         origin: md.origin || null,
         scope: normalizeScope(md.scope),
         created: md.created || null,
         updated: md.updated || md.modified || null,
-        tags: loopLib.cleanTags(md.tags || ''),
+        tags: loopLib.cleanTags([...listOf(md.tags || ''), ...listOf(data.tags || '')]),
         body,
         file,
-        history: this.state.memHistory[data.name || f.slice(0, -3)] || [],
+        history: this.state.memHistory[name] || [],
       });
     }
     for (const m of out) m.provenance = this.provenanceOf(m);
+    // Links: where each memory's [[links]] point (by name or alias), which memories link to it, and broken links.
+    const resolve = this.linkResolver(out);
+    for (const m of out) { m.outlinks = []; m.backlinks = []; m.unresolved = []; }
+    const byName = new Map(out.map((m) => [m.name, m]));
+    for (const m of out) {
+      for (const t of linkTargets(`${m.description}\n${m.body}`)) {
+        const to = resolve(t);
+        if (!to) { if (!m.unresolved.includes(t)) m.unresolved.push(t); continue; }
+        if (to === m.name || m.outlinks.includes(to)) continue;
+        m.outlinks.push(to);
+        byName.get(to).backlinks.push(m.name);
+      }
+    }
     out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
     this.memCache = { key, list: out };
     this.loopCache = null;
@@ -252,6 +305,16 @@ class Brain {
   }
 
   getMemory(name) { return this.listMemories().find((m) => m.name === slugify(name)) || null; }
+
+  /** Link target → memory name: a memory's own name first, then its aliases. null when nothing matches. */
+  linkResolver(list = this.listMemories()) {
+    const names = new Set(list.map((m) => m.name));
+    const alias = new Map();
+    for (const m of list) for (const a of m.aliases || []) if (!names.has(slugify(a)) && !alias.has(slugify(a))) alias.set(slugify(a), m.name);
+    return (target) => { const s = slugify(target); return names.has(s) ? s : alias.get(s) || null; };
+  }
+  /** A memory by its name or one of its aliases. */
+  findMemory(nameOrAlias) { const n = this.linkResolver()(nameOrAlias); return n ? this.getMemory(n) : null; }
 
   /** Create or update a memory. Returns the saved memory. */
   /**
@@ -273,9 +336,12 @@ class Brain {
       body: String(input.body ?? existing?.body ?? input.description ?? '').trim(),
       scope: normalizeScope(input.scope ?? existing?.scope),
       tags: input.tags !== undefined ? loopLib.cleanTags(input.tags) : existing?.tags || [],
+      aliases: input.aliases !== undefined ? cleanAliases(input.aliases, name) : existing?.aliases || [],
+      // Frontmatter Duet doesn't manage (added by hand or another app) survives every save (and a rename).
+      extra: existing?.extra || (Array.isArray(input.extra) && input.extra.every((l) => typeof l === 'string' && !/^---/.test(l)) ? input.extra : []),
     };
-    const changed = !existing || existing.body !== mem.body || existing.description !== mem.description || existing.type !== mem.type || scopeKey(existing.scope) !== scopeKey(mem.scope);
-    fs.writeFileSync(path.join(this.memDir, name + '.md'), memoryToFile(mem), 'utf8');
+    const changed = !existing || existing.body !== mem.body || existing.description !== mem.description || existing.type !== mem.type || scopeKey(existing.scope) !== scopeKey(mem.scope) || (existing.aliases || []).join('|') !== mem.aliases.join('|');
+    { const f = path.join(this.memDir, name + '.md'); fs.writeFileSync(f + '.tmp', memoryToFile(mem), 'utf8'); fs.renameSync(f + '.tmp', f); }
     this.invalidate();
     if (changed || (input.tags !== undefined && (existing?.tags || []).join() !== mem.tags.join())) {
       this.log({ type: !existing ? 'captured' : changed ? 'refined' : 'tagged', name, by: meta.by || input.source || 'duet', how: meta.how || (existing ? 'edited' : 'written'), description: mem.description, source: mem.source, scope: mem.scope });
@@ -344,10 +410,64 @@ class Brain {
     return { from: m.source || 'duet', kind: 'other' };
   }
 
-  deleteMemory(name) {
+  /**
+   * Keeps the link graph whole: every [[link]] that points at oldName (by its name or one of its aliases) is pointed
+   * at newName, keeping any section and shown text. With newName null (a forgotten memory) the link becomes plain
+   * text, so nothing is left pointing at a memory that no longer exists. Returns the names of the memories changed.
+   */
+  rewriteLinks(oldName, newName, { by = 'duet', how = 'relinked' } = {}) {
+    oldName = slugify(oldName);
+    const list = this.listMemories();
+    const resolve = this.linkResolver(list);
+    const changed = [];
+    for (const m of list) {
+      if (m.name === oldName) continue;
+      const fix = (s) => String(s ?? '').replace(LINK_RE, (all, bang, target, sect, shown) => {
+        if (resolve(target) !== oldName) return all;
+        if (!newName) return shown ? shown.slice(1) : target.trim();
+        const keepText = !shown && slugify(target) !== oldName ? `|${target.trim()}` : shown; // [[an alias]] keeps its words
+        return `${bang}[[${newName}${sect}${keepText}]]`;
+      });
+      const body = fix(m.body), description = fix(m.description);
+      if (body === m.body && description === m.description) continue;
+      this.saveMemory({ name: m.name, body, description }, { by, how, detail: newName ? `${oldName} → ${newName}` : `${oldName} was forgotten` });
+      changed.push(m.name);
+    }
+    if (changed.length) this.log({ type: 'relinked', name: oldName, to: newName || null, items: changed });
+    return changed;
+  }
+
+  /** Renames a memory: its file, history, use and links move with it, and the old name stays as an alias. */
+  renameMemory(oldName, newName, meta = { by: 'user' }) {
+    const m = this.getMemory(oldName);
+    if (!m) throw new Error(`No memory named ${oldName}`);
+    const to = slugify(newName);
+    if (to === m.name) return m;
+    if (m.name === 'local-model-name') throw new Error('The local model\'s name memory keeps its name.');
+    if (this.getMemory(to)) throw new Error(`There is already a memory named ${to}.`);
+    this.saveMemory({ ...m, name: to, aliases: [...(m.aliases || []), m.name.replace(/-/g, ' ')], history: undefined }, { by: meta.by || 'user', how: 'renamed', detail: `was ${m.name}` });
+    const st = this.state;
+    if (st.memHistory[m.name]) st.memHistory[to] = [...st.memHistory[m.name], ...(st.memHistory[to] || [])];
+    if (st.memUse[m.name]) st.memUse[to] = st.memUse[m.name];
+    if (st.crossed?.[m.name]) st.crossed[to] = st.crossed[m.name];
+    for (const k of ['mergeSuggestions', 'mergeDismissed', 'linkSuggestions', 'linkDismissed']) {
+      for (const p of st[k] || []) for (const f of ['a', 'b', 'from', 'to']) if (p[f] === m.name) p[f] = to;
+    }
+    this.saveState();
+    this.rewriteLinks(m.name, to, { by: meta.by || 'user', how: 'relinked' });
+    this.deleteMemory(m.name, { relink: false, keepState: true });
+    delete st.memHistory[m.name]; delete st.memUse[m.name]; if (st.crossed) delete st.crossed[m.name];
+    this.saveState();
+    this.log({ type: 'renamed', name: to, from: m.name });
+    return this.getMemory(to);
+  }
+
+  deleteMemory(name, { relink = true, keepState = false } = {}) {
     const file = path.join(this.memDir, slugify(name) + '.md');
     if (!fs.existsSync(file)) return false;
+    if (relink) { try { this.rewriteLinks(name, null); } catch { /* links stay; counted as broken */ } }
     fs.rmSync(file);
+    if (keepState) { this.invalidate(); return true; }
     if (this.state.memHistory[slugify(name)]) { delete this.state.memHistory[slugify(name)]; this.saveState(); }
     if (this.state.memUse[slugify(name)]) { delete this.state.memUse[slugify(name)]; this.saveState(); }
     this.invalidate();
@@ -971,8 +1091,37 @@ class Brain {
     const before = new Set((this.state.mergeSuggestions || []).map((p) => `${p.a}|${p.b}`));
     this.state.mergeSuggestions = merges;
     for (const p of merges) if (!before.has(`${p.a}|${p.b}`)) this.log({ type: 'merge-suggested', a: p.a, b: p.b, score: p.score });
+    const linksBefore = new Set((this.state.linkSuggestions || []).map((p) => `${p.from}>${p.to}`));
+    this.state.linkSuggestions = loopLib.suggestLinks(this.listMemories(), this.state.linkDismissed || []);
+    for (const p of this.state.linkSuggestions) if (!linksBefore.has(`${p.from}>${p.to}`)) this.log({ type: 'link-suggested', from: p.from, to: p.to });
     this.saveState();
-    return { crossings: crossing ? crossings : [], merges };
+    return { crossings: crossing ? crossings : [], merges, linkSuggestions: this.state.linkSuggestions };
+  }
+
+  /** Turns a suggested mention into a link: the first plain mention of the phrase in from's body becomes [[to|phrase]]. */
+  acceptLink(from, to, phrase, by = 'user') {
+    const a = this.getMemory(from), b = this.getMemory(to);
+    if (!a || !b) throw new Error('Both memories must exist.');
+    const esc = String(phrase || b.name.replace(/-/g, ' ')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s-]+');
+    // Only text outside existing links is eligible.
+    const parts = String(a.body).split(/(!?\[\[[^\]]*\]\])/);
+    let done = false;
+    for (let i = 0; i < parts.length && !done; i += 2) {
+      parts[i] = parts[i].replace(new RegExp(`(^|[^\\w-])(${esc})(?=$|[^\\w-])`, 'i'), (all, pre, words) => { done = true; return `${pre}[[${b.name}${words === b.name ? '' : `|${words}`}]]`; }); // the sentence keeps its own words
+    }
+    const body = done ? parts.join('') : `${String(a.body).trim()}\n\nSee also [[${b.name}]].`; // mentioned only in the summary
+    const saved = this.saveMemory({ name: a.name, body }, { by, how: 'linked', detail: `→ ${b.name}` });
+    this.state.linkSuggestions = (this.state.linkSuggestions || []).filter((p) => !(p.from === a.name && p.to === b.name));
+    this.saveState();
+    this.log({ type: 'linked', name: a.name, to: b.name });
+    return saved;
+  }
+  dismissLink(from, to) {
+    this.state.linkDismissed ||= [];
+    this.state.linkDismissed.push({ from, to, at: nowIso() });
+    this.state.linkSuggestions = (this.state.linkSuggestions || []).filter((p) => !(p.from === from && p.to === to));
+    this.saveState();
+    return true;
   }
 
   /** Undoes a crossing: the memory goes back to the models that could read it before, and stays there. */
@@ -995,12 +1144,15 @@ class Brain {
     if (!a || !b) throw new Error('Both memories must exist.');
     const body = a.body.includes(b.body.trim()) ? a.body : `${a.body}\n\n${b.body}`.trim();
     const scope = MODELS.filter((x) => a.scope.includes(x) || b.scope.includes(x));
-    const merged = this.saveMemory({ name: a.name, body, scope, tags: [...new Set([...(a.tags || []), ...(b.tags || [])])] }, { by: 'user', how: 'merged', detail: `merged in ${b.name}` });
+    // b's name and aliases become a's aliases, so [[b]] written anywhere (other apps, old replies) still finds it.
+    const aliases = [...(a.aliases || []), b.name.replace(/-/g, ' '), ...(b.aliases || [])];
+    const merged = this.saveMemory({ name: a.name, body, scope, aliases, tags: [...new Set([...(a.tags || []), ...(b.tags || [])])] }, { by: 'user', how: 'merged', detail: `merged in ${b.name}` });
+    this.rewriteLinks(b.name, a.name, { by: 'duet', how: 'relinked' });
     // The merged memory keeps both use records.
     const ua = this.state.memUse[a.name], ub = this.state.memUse[b.name];
     if (ub) this.state.memUse[a.name] = { count: (ua?.count || 0) + ub.count, last: [ua?.last, ub.last].filter(Boolean).sort().pop(), by: { ...(ub.by || {}), ...(ua?.by || {}) }, days: [...new Set([...(ua?.days || []), ...(ub.days || [])])].sort().slice(-14), laps: Math.max(ua?.laps || 0, ub.laps || 0), lapMark: ua?.lapMark || null };
     this.noteHistory(a.name, { by: 'user', how: 'merged', what: 'merged', detail: b.name });
-    this.deleteMemory(b.name);
+    this.deleteMemory(b.name, { relink: false });
     this.state.mergeSuggestions = (this.state.mergeSuggestions || []).filter((p) => p.a !== b.name && p.b !== b.name);
     this.saveState();
     this.log({ type: 'merged', name: a.name, from: b.name });
@@ -1031,6 +1183,7 @@ class Brain {
       this.state.mergeSuggestions = loopLib.advance({ memories: this.listMemories(), use: this.state.memUse, links, crossed: this.state.crossed || {}, dismissed: this.state.mergeDismissed || [] }).merges;
       this.saveState();
     }
+    if (!this.state.linkSuggestions) { this.state.linkSuggestions = loopLib.suggestLinks(this.listMemories(), this.state.linkDismissed || []); this.saveState(); }
     const now = Date.now();
     const memories = this.listMemories().map((m) => {
       const use = this.state.memUse[m.name] || null;
@@ -1043,6 +1196,9 @@ class Brain {
     return {
       memories, skills: this.listSkills(), agents: this.listAgents(), identity: this.getIdentity(), activity: this.activity.slice(-150),
       crossed: this.state.crossed || {}, merges: this.state.mergeSuggestions || [],
+      // Drop suggestions that went stale (a memory was renamed, forgotten or linked by hand since).
+      linkSuggestions: (this.state.linkSuggestions || []).filter((p) => { const a = memories.find((m) => m.name === p.from); return a && !a.outlinks.includes(p.to) && memories.some((m) => m.name === p.to); }),
+      brokenLinks: memories.flatMap((m) => (m.unresolved || []).map((t) => ({ from: m.name, target: t }))),
       crossing: typeof this.allowCrossing === 'function' ? this.allowCrossing() !== false : true,
     };
   }
@@ -1084,7 +1240,7 @@ class Brain {
     const by = { claude: 'Claude', gemini: 'Gemini', local: 'the local model', duet: 'Duet', user: 'the user' }[m.source] || m.source;
     const vis = m.scope.length === 3 ? '' : ` · only ${scopeLabel(m.scope).replace(/^only /, '')}`;
     const body = String(m.body || '').trim();
-    return `\n### ${m.name}: ${m.description}\n(${m.type}, from ${by}${m.updated ? ', ' + String(m.updated).slice(0, 10) : ''}${vis}${m.tags?.length ? ', #' + m.tags.join(' #') : ''})${body && body !== m.description ? '\n' + body : ''}\n`;
+    return `\n### ${m.name}: ${m.description}\n(${m.type}, from ${by}${m.updated ? ', ' + String(m.updated).slice(0, 10) : ''}${vis}${m.tags?.length ? ', #' + m.tags.join(' #') : ''}${m.aliases?.length ? `, also called ${m.aliases.join(', ')}` : ''})${body && body !== m.description ? '\n' + body : ''}\n`;
   }
 
   /**
@@ -1148,6 +1304,7 @@ class Brain {
       `${model === 'local' ? 'Your default is "private": your own memory. Use "shared" for facts about the user that Claude and Gemini should know too.' : 'Your default is "shared".'}\n` +
       `- One fact per memory; put several JSON objects on separate lines for several facts.\n` +
       `- Reuse an existing name to update that memory. To delete a wrong one: {"op":"forget","name":"slug"}.\n` +
+      `- Optional "aliases": other names it goes by (nicknames, acronyms), e.g. ["GPU box"]. In the body, link a related memory with [[its-name]] (or [[its-name|shown text]]).\n` +
       `- Save when the user tells you something about themselves, corrects you, or states a preference. Don't save ` +
       `one-off task details, general knowledge, or secrets (passwords, keys, account numbers).\n` +
       `- Duet removes the block from what the user sees and shows a short note instead; don't mention it in prose.\n` +
@@ -1265,4 +1422,12 @@ class Brain {
   }
 }
 
-module.exports = { Brain, extractMemoryOps, parseFrontmatter, slugify, HOST_BOUND, normalizeScope, scopeKey, MODELS };
+/** A memory file's text (any version) as the fields saveMemory takes. */
+function memoryFromText(text, name) {
+  const { data, body, extra } = parseFrontmatter(String(text || ''));
+  const md = data.metadata || {};
+  return { name: data.name || name, description: data.description || '', type: md.type, scope: normalizeScope(md.scope), tags: loopLib.cleanTags([...listOf(md.tags || ''), ...listOf(data.tags || '')]),
+    aliases: cleanAliases(data.aliases || [], data.name || name), body, extra };
+}
+
+module.exports = { Brain, extractMemoryOps, parseFrontmatter, memoryFromText, memoryToFile, linkTargets, LINK_RE, slugify, HOST_BOUND, normalizeScope, scopeKey, MODELS };

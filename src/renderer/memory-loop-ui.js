@@ -270,7 +270,10 @@ function mlShowCard(name) {
   card.innerHTML = `<button class="lc-x" aria-label="Close">×</button><b>${esc(m.name)}</b><p>${esc(m.description)}</p>` +
     `<div class="lc-meta"><span class="ml-stage ${m.stage}">${ML_STAGE[m.stage][0]}</span> ${readerDots(m.scope)} <span>from ${esc(mlName(fromOf(m)))}</span>${m.use?.count ? `<span>used ${m.use.count}× · ${mlAgo(m.use.last)}</span>` : ''}${m.use?.laps ? `<span>${m.use.laps} lap${m.use.laps === 1 ? '' : 's'}</span>` : ''}</div>` +
     (m.tags?.length ? `<div class="lc-tags">${m.tags.map((t) => `<span class="ml-tag">#${esc(t)}</span>`).join('')}</div>` : '') +
-    (m.links?.length ? `<div class="lc-links">Linked to ${m.links.map((l) => `<button class="lc-link" data-n="${esc(l.name)}">${esc(l.name)}</button>`).join(' ')}</div>` : '') +
+    (m.aliases?.length ? `<div class="lc-links">Also called ${m.aliases.map((a) => esc(a)).join(', ')}</div>` : '') +
+    (m.outlinks?.length ? `<div class="lc-links">Links to ${m.outlinks.map((n) => `<button class="lc-link" data-n="${esc(n)}">${esc(n)}</button>`).join(' ')}</div>` : '') +
+    (m.backlinks?.length ? `<div class="lc-links">Linked from ${m.backlinks.map((n) => `<button class="lc-link" data-n="${esc(n)}">${esc(n)}</button>`).join(' ')}</div>` : '') +
+    (m.links?.length ? `<div class="lc-links">Related ${m.links.map((l) => `<button class="lc-link" data-n="${esc(l.name)}">${esc(l.name)}</button>`).join(' ')}</div>` : '') +
     (crossed && !crossed.kept ? `<div class="lc-cross">Crossed over to every model ${mlAgo(crossed.at)}, after it kept proving useful.</div>` : '') +
     `<div class="lc-actions"><button class="small" data-open>Open</button>${crossed && !crossed.kept ? '<button class="small" data-keep>Keep it private</button>' : ''}</div>`;
   card.querySelector('.lc-x').onclick = () => mlShowCard(null);
@@ -300,7 +303,7 @@ function mlRenderSide() {
     `<p class="ls-line">${d.memories.length} memories on the strip · ${recalledToday} recalled today · ${crossed} crossed over</p>` +
     `<label class="ls-cross"><span><input type="checkbox" id="mlCrossing" ${d.crossing ? 'checked' : ''}/> Let memories cross over</span><small>A memory only some models read becomes readable by every model once it has been recalled 3 times on 2 different days.</small></label>`;
   $('#mlCrossing').onchange = async (e) => { state.settings = await api.setSettings({ memoryCrossing: e.target.checked }); ml.data.crossing = e.target.checked; };
-  const mergesHtml = mlMergesHtml(d.merges);
+  const mergesHtml = mlMergesHtml(d.merges) + mlLinksHtml(d);
   $('#loopMerges').innerHTML = mergesHtml;
   mlWireMerges($('#loopMerges'));
   $('#loopLegend').innerHTML = ['claude', 'gemini', 'chatgpt', 'grok', 'local', 'user'].filter((o) => d.memories.some((m) => fromOf(m) === o)).map((o) => `<span><i style="background:${ml.colors[o]}"></i>${esc(mlName(o))}</span>`).join('') + '<span class="ll-note">Size: how often it\'s used</span>';
@@ -311,7 +314,25 @@ function mlMergesHtml(list) {
   return `<div class="mg-box"><b>${list.length === 1 ? 'Two memories look the same' : `${list.length} pairs look the same`}</b>${list.slice(0, 4).map((p) =>
     `<div class="mg-row"><span title="${esc(p.b)} would fold into ${esc(p.a)}">${esc(p.a)} ⟵ ${esc(p.b)}</span><button class="small" data-merge="${esc(p.a)}|${esc(p.b)}">Merge</button><button class="small" data-keep2="${esc(p.a)}|${esc(p.b)}">Not the same</button></div>`).join('')}</div>`;
 }
+/** Unlinked mentions the loop found (memory A names memory B without linking it), and links that point at nothing. */
+function mlLinksHtml(d) {
+  const list = d.linkSuggestions || [];
+  const broken = d.brokenLinks || [];
+  if (!list.length && !broken.length) return '';
+  return `<div class="mg-box lk"><b>${list.length ? `${list.length} suggested link${list.length === 1 ? '' : 's'}` : 'Links'}</b>` +
+    list.slice(0, 5).map((p) => `<div class="mg-row"><span title="&quot;${esc(p.from)}&quot; mentions &quot;${esc(p.phrase)}&quot;">${esc(p.from)} → ${esc(p.to)}</span><button class="small" data-lkaccept="${esc(p.from)}|${esc(p.to)}|${esc(p.phrase)}">Link</button><button class="small" data-lkno="${esc(p.from)}|${esc(p.to)}">No</button></div>`).join('') +
+    (broken.length ? `<div class="mg-note">${broken.length} broken link${broken.length === 1 ? '' : 's'}: ${broken.slice(0, 3).map((b) => `${esc(b.from)} → [[${esc(b.target)}]]`).join(', ')}${broken.length > 3 ? '…' : ''}</div>` : '') + '</div>';
+}
+
 function mlWireMerges(box) {
+  box.querySelectorAll('[data-lkaccept]').forEach((b) => (b.onclick = async () => {
+    const [from, to, phrase] = b.dataset.lkaccept.split('|');
+    await api.brain.acceptLink({ from, to, phrase }); await mlLoad(); if (ml.view === 'library') mlRenderLibrary();
+  }));
+  box.querySelectorAll('[data-lkno]').forEach((b) => (b.onclick = async () => {
+    const [from, to] = b.dataset.lkno.split('|');
+    await api.brain.dismissLink({ from, to }); await mlLoad(); if (ml.view === 'library') mlRenderLibrary();
+  }));
   box.querySelectorAll('[data-merge]').forEach((b) => (b.onclick = async () => {
     const [a, c] = b.dataset.merge.split('|');
     if (!confirm(`Fold "${c}" into "${a}"? Both texts are kept in "${a}", and "${c}" is removed.`)) return;
@@ -337,6 +358,10 @@ function mlEventText(e) {
     case 'merged': return `${e.from} merged into ${e.name}`;
     case 'merge-suggested': return `${e.b} looks like ${e.a}: merge?`;
     case 'forgot': return `${e.name} was forgotten`;
+    case 'renamed': return `${e.from} was renamed ${e.name}`;
+    case 'relinked': return e.to ? `Links to ${e.name} now point at ${e.to} (${(e.items || []).length} memor${(e.items || []).length === 1 ? 'y' : 'ies'})` : `Links to ${e.name} were unlinked in ${(e.items || []).length} memor${(e.items || []).length === 1 ? 'y' : 'ies'}`;
+    case 'linked': return `${e.name} now links to ${e.to}`;
+    case 'link-suggested': return `${e.from} mentions ${e.to}: link them?`;
     default: return e.type;
   }
 }
@@ -391,7 +416,7 @@ function mlRenderLibrary() {
     ? `<span class="lt-label">Tags</span>${[...tagCount].sort((a, b) => b[1] - a[1]).map(([t, n]) => `<button class="ml-tag ${ml.tag === t ? 'on' : ''}" data-t="${esc(t)}">#${esc(t)} <small>${n}</small></button>`).join('')}${ml.tag ? '<button class="lt-clear" data-t="">Clear</button>' : ''}`
     : '<span class="lt-label">No tags yet. Add some below with “+ tag”.</span>';
   $('#libTags').querySelectorAll('[data-t]').forEach((b) => (b.onclick = () => { ml.tag = b.dataset.t && ml.tag !== b.dataset.t ? b.dataset.t : null; mlRenderLibrary(); }));
-  $('#libMerges').innerHTML = mlMergesHtml(d.merges);
+  $('#libMerges').innerHTML = mlMergesHtml(d.merges) + mlLinksHtml(d);
   mlWireMerges($('#libMerges'));
 
   const groups = [

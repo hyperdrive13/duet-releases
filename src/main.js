@@ -492,7 +492,14 @@ function registerRest() {
   ipcMain.handle('brain:loop', () => brain.loop());
   ipcMain.handle('brain:setTags', (_e, { kind, id, tags }) => { const r = kind === 'skill' ? brain.setSkillTags(id, tags) : brain.setMemoryTags(id, tags); refreshContext(); return r; });
   ipcMain.handle('brain:keepPrivate', (_e, name) => { const r = brain.keepPrivate(name); refreshContext(); return r; });
-  ipcMain.handle('brain:merge', (_e, { a, b }) => { const r = brain.mergeMemories(a, b); refreshContext(); return r; });
+  // Changes that rewrite or remove memories are committed before and after, so History can always put them back.
+  const snap = async (msg, fn) => { try { await strand?.commit(`before ${msg}`); } catch { /* no git */ } const r = fn(); refreshContext(); strand?.commit(msg).catch(() => {}); return r; };
+  ipcMain.handle('brain:merge', (_e, { a, b }) => snap(`merging ${b} into ${a}`, () => brain.mergeMemories(a, b)));
+  ipcMain.handle('brain:renameMemory', (_e, { from, to }) => snap(`renaming ${from} to ${to}`, () => brain.renameMemory(String(from), String(to), { by: 'user' })));
+  ipcMain.handle('brain:acceptLink', (_e, { from, to, phrase }) => { const r = brain.acceptLink(String(from), String(to), String(phrase || '')); refreshContext(); return r; });
+  ipcMain.handle('brain:dismissLink', (_e, { from, to }) => brain.dismissLink(String(from), String(to)));
+  ipcMain.handle('brain:memoryHistory', (_e, name) => strand.memoryHistory(String(name), 20));
+  ipcMain.handle('brain:restoreMemory', async (_e, { name, hash }) => { const r = await strand.restoreMemory(String(name), String(hash), 'user'); refreshContext(); return r; });
   ipcMain.handle('brain:dismissMerge', (_e, { a, b }) => brain.dismissMerge(a, b));
   ipcMain.handle('brain:loopStep', () => brain.loopStep());
   // Your edits keep where a memory came from; the change goes into its history.
@@ -502,7 +509,7 @@ function registerRest() {
     refreshContext();
     return m;
   });
-  ipcMain.handle('brain:deleteMemory', (_e, name) => { const ok = brain.deleteMemory(name); refreshContext(); return ok; });
+  ipcMain.handle('brain:deleteMemory', (_e, name) => snap(`forgetting ${name}`, () => brain.deleteMemory(name)));
   // Shows the file a memory was imported from (only paths recorded on a memory, never one from the window).
   ipcMain.handle('brain:revealOrigin', (_e, name) => {
     const m = brain.getMemory(name);

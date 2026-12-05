@@ -110,6 +110,8 @@ class Strand {
     return [
       { name: 'search_memory', description: 'Search your long-term memory (keyword + meaning, following links between memories). Use before answering anything about the user, past work or decisions.',
         parameters: { type: 'object', properties: { query: { type: 'string' }, k: { type: 'number', description: 'How many (default 6)' } }, required: ['query'] } },
+      ...(!head ? [] : [{ name: 'memory_history', description: 'Earlier versions of one memory (also a forgotten one), newest first, from the brain\'s git history. Pass restore with a version id to put that version back (the current text is kept in history, so it can be undone).',
+        parameters: { type: 'object', properties: { name: { type: 'string', description: 'The memory\'s name or alias' }, restore: { type: 'string', description: 'Optional: version id to restore' } }, required: ['name'] } }]),
       { name: 'send_message', description: 'Send a message to another agent by name (or "all"). Agents read it on their next step.',
         parameters: { type: 'object', properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] } },
       { name: 'read_messages', description: 'Read messages other agents sent you.', parameters: { type: 'object', properties: {} } },
@@ -119,7 +121,18 @@ class Strand {
   async runTool(name, args, me) {
     if (name === 'search_memory') {
       const hits = await this.recall(String(args.query || ''), { k: Math.min(20, Number(args.k) || 6) });
-      return { output: hits.length ? hits.map((h) => this.brain.memoryBlock(h.m).trim() + `\n(score ${h.score.toFixed(2)}${h.via ? `, via ${h.via}` : ''})`).join('\n\n') : 'Nothing in memory matches.' };
+      return { output: hits.length ? hits.map((h) => this.brain.memoryBlock(h.m).trim() +
+        (h.m.backlinks?.length ? `\nLinked from: ${h.m.backlinks.slice(0, 8).join(', ')}` : '') +
+        (h.m.outlinks?.length ? `\nLinks to: ${h.m.outlinks.slice(0, 8).join(', ')}` : '') +
+        `\n(score ${h.score.toFixed(2)}${h.via ? `, via ${h.via}` : ''})`).join('\n\n') : 'Nothing in memory matches.' };
+    }
+    if (name === 'memory_history') {
+      const target = this.brain.findMemory(String(args.name || ''))?.name || String(args.name || '');
+      if (args.restore) {
+        try { const m = await this.restoreMemory(target, String(args.restore), me || 'local'); return { output: `Restored ${m.name} to version ${args.restore}.` }; } catch (e) { return { output: e.message, exitCode: 1 }; }
+      }
+      const h = await this.memoryHistory(target, 12);
+      return { output: h.length ? `Versions of ${target} (newest first):\n\n` + h.map((v) => `${v.hash} · ${String(v.at).slice(0, 16)} · ${v.message}${v.deleted ? '\n(forgotten in this commit)' : `\n${v.description}\n${String(v.body || '').slice(0, 600)}`}`).join('\n\n') : `No saved versions of ${target} (the brain is committed after each memory pass).` };
     }
     if (name === 'send_message') { this.send(me, args.to, args.text); return { output: `Sent to ${args.to}.` }; }
     if (name === 'read_messages') { const m = this.read(me); return { output: m.length ? m.map((x) => `From ${x.from} (${x.at.slice(11, 16)}): ${x.text}`).join('\n\n') : 'No new messages.' }; }
@@ -134,7 +147,7 @@ class Strand {
   /** Core memories stay in the cached briefing in recall mode: about the user, feedback, identity, and #core. */
   isCore(m) { return m.type === 'user' || m.type === 'feedback' || m.name === 'local-model-name' || (m.tags || []).includes('core'); }
 
-  docText(m) { return `${m.name.replace(/-/g, ' ')} ${m.description} ${(m.tags || []).join(' ')} ${m.body}`; }
+  docText(m) { return `${m.name.replace(/-/g, ' ')} ${(m.aliases || []).join(' ')} ${m.description} ${(m.tags || []).join(' ')} ${m.body}`; }
 
   strength(m) {
     const use = this.brain.state.memUse?.[m.name];
@@ -188,7 +201,8 @@ class Strand {
       return { m, score };
     }).filter((x) => x.score > 0.05).sort((a, b) => b.score - a.score);
     const top = scored.slice(0, k);
-    // One hop along the strand: memories a hit links to ([[name]]) or shares a rare tag with.
+    // One hop along the strand: memories a hit links to ([[name]], [[alias]], [[name|text]], [[name#part]]),
+    // memories that link to the hit (backlinks), and memories sharing a rare tag with it.
     if (s.memoryFollowLinks !== false) {
       const have = new Set(top.map((x) => x.m.name));
       const byName = new Map(mems.map((m) => [m.name, m]));
@@ -196,8 +210,8 @@ class Strand {
       for (const m of mems) for (const t of m.tags || []) tagCount.set(t, (tagCount.get(t) || 0) + 1);
       const extra = [];
       for (const h of top.slice(0, 3)) {
-        const links = [...String(h.m.body).matchAll(/\[\[([\w-]+)\]\]/g)].map((x) => x[1]);
-        for (const n of links) if (byName.has(n) && !have.has(n)) { have.add(n); extra.push({ m: byName.get(n), score: h.score * 0.5, via: h.m.name }); }
+        for (const n of h.m.outlinks || []) if (byName.has(n) && !have.has(n)) { have.add(n); extra.push({ m: byName.get(n), score: h.score * 0.5, via: h.m.name }); }
+        for (const n of h.m.backlinks || []) if (byName.has(n) && !have.has(n)) { have.add(n); extra.push({ m: byName.get(n), score: h.score * 0.4, via: `links to ${h.m.name}` }); }
         for (const t of h.m.tags || []) {
           if ((tagCount.get(t) || 0) > 4) continue;
           for (const m of mems) if ((m.tags || []).includes(t) && !have.has(m.name)) { have.add(m.name); extra.push({ m, score: h.score * 0.35, via: `#${t}` }); }
@@ -342,6 +356,41 @@ class Strand {
     const r = await git(['-c', 'user.name=Duet strand', '-c', 'user.email=strand@duet.local', 'commit', '-q', '-m', message]);
     return r.ok;
   }
+  git(args) { return new Promise((res) => execFile('git', args, { cwd: this.dir, windowsHide: true, timeout: 20000, maxBuffer: 1 << 24 }, (err, out) => res({ ok: !err, out: String(out || '') }))); }
+
+  /**
+   * Every saved version of one memory, newest first, from the brain's git history (also for a forgotten memory).
+   * [{ hash, at, message, description, body, tags, aliases }]
+   */
+  async memoryHistory(name, n = 20) {
+    const { slugify, memoryFromText } = require('./brain');
+    const rel = `memories/${slugify(name)}.md`;
+    if (!fs.existsSync(path.join(this.dir, '.git'))) return [];
+    const log = await this.git(['log', `-${n}`, '--pretty=%h|%ad|%s', '--date=iso', '--', rel]);
+    if (!log.ok) return [];
+    const out = [];
+    for (const line of log.out.trim().split(/\r?\n/).filter(Boolean)) {
+      const [hash, at, ...msg] = line.split('|');
+      const show = await this.git(['show', `${hash}:${rel}`]);
+      out.push({ hash, at, message: msg.join('|'), deleted: !show.ok, ...(show.ok ? memoryFromText(show.out, slugify(name)) : {}) });
+    }
+    return out;
+  }
+
+  /** Puts a memory back as it was at a commit. The current text is committed first, so a restore can be undone too. */
+  async restoreMemory(name, hash, by = 'user') {
+    const { slugify, memoryFromText } = require('./brain');
+    if (!/^[0-9a-f]{4,40}$/i.test(String(hash))) throw new Error('Not a version id.');
+    const rel = `memories/${slugify(name)}.md`;
+    const show = await this.git(['show', `${hash}:${rel}`]);
+    if (!show.ok) throw new Error(`No version ${hash} of ${slugify(name)}.`);
+    await this.commit(`before restoring ${slugify(name)}`);
+    const old = memoryFromText(show.out, slugify(name));
+    const m = this.brain.saveMemory({ ...old, name: slugify(name) }, { by, how: 'restored', detail: `to ${hash}` });
+    await this.commit(`restored ${slugify(name)} to ${hash}`);
+    return m;
+  }
+
   async history(n = 30) {
     return new Promise((res) => execFile('git', ['log', `-${n}`, '--pretty=%h|%ad|%s', '--date=iso'], { cwd: this.dir, windowsHide: true }, (err, out) => res(err ? [] : String(out).trim().split(/\r?\n/).filter(Boolean).map((l) => { const [h, at, ...m] = l.split('|'); return { hash: h, at, message: m.join('|') }; }))));
   }
@@ -350,6 +399,8 @@ class Strand {
     const mems = this.brain.listMemories();
     return {
       mode: this.mode(), memories: mems.length, core: mems.filter((m) => this.isCore(m)).length,
+      links: mems.reduce((n, m) => n + (m.outlinks || []).length, 0),
+      brokenLinks: mems.flatMap((m) => (m.unresolved || []).map((t) => ({ from: m.name, target: t }))).slice(0, 50),
       vectors: Object.keys(this.vectors).length, embedModel: this.s().memoryEmbedModel || '', embedRunning: !!this.embed?.ready, embedError: this.lastEmbedError || null,
       agents: Object.keys(this.registry().agents).length, messages: this.mail().length, passes: this.loopState.passes, lastPass: this.loopState.last, log: (this.loopState.log || []).slice(-8),
       creator: this.creator(), registry: Object.values(this.registry().agents),

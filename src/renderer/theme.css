@@ -744,6 +744,19 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .mg-row { display: flex; align-items: center; gap: 6px; }
 .mg-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .mg-row button.small { padding: 3px 8px; font-size: 12px; }
+.mg-box.lk { border-color: rgba(120, 190, 255, 0.4); }
+.mg-box .mg-note { color: var(--muted); font-size: 12px; }
+/* Memory links, history (Memory panel → a memory) */
+.mem-links { display: grid; gap: 4px; margin: 6px 0; font-size: 12.5px; color: var(--text-2); }
+.mem-links > div { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.mem-links > div > span { color: var(--muted); min-width: 84px; }
+.mem-links .mem-broken code { color: var(--danger, #e5534b); }
+.mem-hist { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 8px; font-size: 12.5px; max-height: 320px; overflow: auto; }
+.mem-hist .mh-row { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 6px; }
+.mem-hist .mh-row p { margin: 2px 0; color: var(--text-2); }
+.mem-hist .mh-row pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 12px; color: var(--muted); max-height: 90px; overflow: hidden; }
+.mem-hist .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.mem-edit .f-aliases { width: 100%; }
 .loop-h { margin: 4px 0 0; font: 600 12.5px var(--ui); color: var(--text-2); }
 .loop-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .loop-feed li { display: grid; grid-template-columns: 8px 1fr; gap: 4px 8px; font-size: 12.5px; line-height: 1.4; color: var(--text-2); animation: fadein .3s ease; }

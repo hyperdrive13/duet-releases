@@ -141,6 +141,33 @@ function advance({ memories, use = {}, links = new Map(), crossed = {}, dismisse
   return { crossings, merges: merges.sort((x, y) => y.score - x.score).slice(0, 20) };
 }
 
+/**
+ * Unlinked mentions: memory A's text names memory B (B's name as words, or one of its aliases) but A doesn't link to
+ * B yet. Each one is a suggested [[link]]; nothing is linked without you. Phrases shorter than 5 letters, or a
+ * single common word, are skipped so suggestions stay meaningful.
+ * @returns {{from: string, to: string, phrase: string}[]}
+ */
+function suggestLinks(memories, dismissed = [], { max = 20 } = {}) {
+  const seen = new Set(dismissed.map((p) => `${p.from}>${p.to}`));
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const targets = memories.filter((m) => m.name !== 'local-model-name').map((m) => ({
+    name: m.name,
+    phrases: [m.name.replace(/-/g, ' '), ...(m.aliases || [])].map((p) => String(p).trim()).filter((p) => p.length >= 5 && (/\s/.test(p) || !STOP.has(p.toLowerCase()))),
+  }));
+  const out = [];
+  for (const a of memories) {
+    const text = `${a.description || ''}\n${String(a.body || '').replace(/!?\[\[[^\]]*\]\]/g, ' ')}`; // text outside existing links
+    const linked = new Set(a.outlinks || []);
+    for (const b of targets) {
+      if (b.name === a.name || linked.has(b.name) || seen.has(`${a.name}>${b.name}`)) continue;
+      const hit = b.phrases.find((p) => new RegExp(`(^|[^\\w-])${esc(p).replace(/\\? /g, '[\\s-]+')}($|[^\\w-])`, 'i').test(text));
+      if (hit) out.push({ from: a.name, to: b.name, phrase: hit });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 /** Tags worth adding: the memory's kind and its most distinctive words. */
 function suggestTags(mem, index, existing = []) {
   const d = index.byName.get(mem.name);
@@ -155,4 +182,4 @@ function cleanTags(list) {
   return [...new Set(arr.map((x) => String(x).toLowerCase().trim().replace(/^#/, '').replace(/\s+/g, '-').replace(/[^a-z0-9.+-]/g, '')).filter((x) => x && x.length <= 40))].slice(0, 20);
 }
 
-module.exports = { terms, signatures, usedIn, links, stageOf, advance, suggestTags, cleanTags };
+module.exports = { terms, signatures, usedIn, links, stageOf, advance, suggestTags, suggestLinks, cleanTags };

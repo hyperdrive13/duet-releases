@@ -314,6 +314,17 @@ function provenanceBlock(m) {
     `<ol class="prov-hist">${lines}</ol></div>`;
 }
 
+/** Its [[links]] both ways, as buttons that open the other memory, plus any link that points at nothing. */
+function memLinksHtml(m) {
+  const chips = (list) => list.map((n) => `<button type="button" class="link" data-memlink="${esc(n)}">${esc(n)}</button>`).join(' ');
+  const rows = [
+    m.outlinks?.length ? `<div><span>Links to</span> ${chips(m.outlinks)}</div>` : '',
+    m.backlinks?.length ? `<div><span>Linked from</span> ${chips(m.backlinks)}</div>` : '',
+    m.unresolved?.length ? `<div class="mem-broken"><span>Broken links</span> ${m.unresolved.map((t) => `<code>[[${esc(t)}]]</code>`).join(' ')}</div>` : '',
+  ].join('');
+  return rows ? `<div class="mem-links">${rows}</div>` : '';
+}
+
 function memItem(m, open) {
   const el = document.createElement('div');
   el.className = 'mem-item' + (open && !m.isNew ? ' flash' : '');
@@ -332,12 +343,40 @@ function memItem(m, open) {
     (m.isNew ? '<input class="f-name" placeholder="Name, e.g. prefers-metric-units" />' : '') +
     `<div class="row"><input class="f-desc" placeholder="One-line summary" /><select class="f-type">${['user', 'feedback', 'project', 'reference']
       .map((t) => `<option ${t === m.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>` +
-    '<textarea class="f-body" placeholder="The fact, plus why it matters and how to apply it"></textarea>' +
+    '<input class="f-aliases" placeholder="Also called (optional, comma-separated): nicknames, acronyms" />' +
+    '<textarea class="f-body" placeholder="The fact, plus why it matters and how to apply it. Link a related memory with [[its-name]]."></textarea>' +
+    (m.isNew ? '' : memLinksHtml(m)) +
     `<div class="scope-row"><span>Who can read it</span>${scopeChips(m.scope)}</div>` +
-    `<div class="actions"><span class="spacer"></span>` +
-    `${m.isNew ? '<button class="small f-cancel">Cancel</button>' : '<button class="small danger f-del">Delete</button>'}<button class="small primary f-save">Save</button></div>`;
+    `<div class="actions">${m.isNew ? '' : '<button class="small f-hist">History</button><button class="small f-rename">Rename</button>'}<span class="spacer"></span>` +
+    `${m.isNew ? '<button class="small f-cancel">Cancel</button>' : '<button class="small danger f-del">Delete</button>'}<button class="small primary f-save">Save</button></div>` +
+    '<div class="mem-hist hidden"></div>';
   $('.f-desc', form).value = m.description;
   $('.f-body', form).value = m.body;
+  $('.f-aliases', form).value = (m.aliases || []).join(', ');
+  // The linked memory may sit under another tab: open it under All.
+  form.querySelectorAll('[data-memlink]').forEach((b) => (b.onclick = async () => { brainState.openMem = b.dataset.memlink; brainState.tab = 'all'; await loadBrainTab(); }));
+  $('.f-rename', form)?.addEventListener('click', async () => {
+    const to = prompt(`New name for "${m.name}" (links to it are updated, and the old name stays as an alias):`, m.name);
+    if (!to || to === m.name) return;
+    try { const r = await api.brain.renameMemory({ from: m.name, to }); brainState.openMem = r.name; await loadBrainTab(); } catch (err) { alert(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+  });
+  $('.f-hist', form)?.addEventListener('click', async () => {
+    const box = $('.mem-hist', form);
+    if (!box.classList.toggle('hidden')) {
+      box.innerHTML = '<small class="muted">Reading its history…</small>';
+      const list = await api.brain.memoryHistory(m.name);
+      box.innerHTML = list.length ? `<b>Saved versions</b>${list.map((v) => `<div class="mh-row"><div><span class="when">${esc(fmtDate(v.at))}</span> <small class="muted">${esc(v.message)}</small>` +
+        (v.deleted ? '<p class="muted">(removed in this version)</p>' : `<p>${esc(v.description)}</p><pre>${esc(String(v.body || '').slice(0, 400))}</pre>`) + '</div>' +
+        (v.deleted ? '' : `<button class="small" data-restore="${esc(v.hash)}">Restore</button>`) + '</div>').join('')}`
+        : '<small class="muted">No saved versions yet. The brain is saved to its history after every few replies and before every merge, rename or delete.</small>';
+      box.querySelectorAll('[data-restore]').forEach((b) => (b.onclick = async () => {
+        if (!confirm(`Put "${m.name}" back as it was in this version? Its current text is kept in the history, so you can undo this too.`)) return;
+        await api.brain.restoreMemory({ name: m.name, hash: b.dataset.restore });
+        brainState.openMem = m.name;
+        await loadBrainTab();
+      }));
+    }
+  });
   form.querySelectorAll('[data-chat]').forEach((b) => (b.onclick = () => { brainDlg.close(); selectChat(b.dataset.chat); }));
   form.querySelector('[data-reveal]')?.addEventListener('click', () => api.brain.revealOrigin(m.name));
   form.querySelectorAll('.scope-chip').forEach((c) => (c.onclick = () => {
@@ -351,7 +390,8 @@ function memItem(m, open) {
     const name = m.isNew ? ($('.f-name', form).value.trim() || desc) : m.name;
     if (!name || !body) { $('.f-body', form).focus(); return; }
     const scope = [...form.querySelectorAll('.scope-chip.on')].map((c) => c.dataset.m);
-    const saved = await api.brain.saveMemory({ name, description: desc || body.split('\n')[0], type: $('.f-type', form).value, body, scope });
+    const aliases = $('.f-aliases', form).value.split(',').map((x) => x.trim()).filter(Boolean);
+    const saved = await api.brain.saveMemory({ name, description: desc || body.split('\n')[0], type: $('.f-type', form).value, body, scope, aliases });
     brainState.openMem = saved.name;
     if (m.isNew && brainState.tab !== 'all' && brainState.tab !== 'from:user') { brainState.tab = 'from:user'; toast('Saved under memories from you'); }
     await loadBrainTab();
