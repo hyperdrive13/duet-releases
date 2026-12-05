@@ -66,6 +66,9 @@ const MX_ROWS = [
   ['Evolution', 'evolveCodePerDay', 'Code changes it starts per day', 'int', 4, NEXT, ''],
   ['Evolution', 'evolveCountSelf', 'Score its self-evolution runs', 'bool', true, NEXT, 'Its own reviews and code changes count towards its score and trials, not only answers to you.'],
   ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
+  ['Self-update', 'selfUpdatePush', 'Push healthy updates to GitHub', 'bool', true, NEXT, 'After a self-update comes up healthy, push it to the fork. Held back if it adds a token, an email or your user folder.'],
+  ['Self-update', 'selfUpdateRemote', 'Git remote to push to', 'text', 'origin', NEXT, 'The remote in the source folder\'s git repo (origin = your fork).'],
+  ['Self-update', 'selfUpdateBranch', 'Branch to push to', 'text', 'main', NEXT, ''],
 ];
 
 const mx = { rows: [], vals: {}, orig: {}, req: [], flags: null, group: 'All', q: '', changedOnly: false };

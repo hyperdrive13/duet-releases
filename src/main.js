@@ -1033,6 +1033,19 @@ app.whenReady().then(() => {
   }, 3000));
   // Self-evolution code changes run in the background when Duet has been idle a while (Evolution panel → mode).
   setInterval(() => { autonomyTick(); }, 60e3);
+  // Auto-push: once a self-update has come up healthy, it goes to the user's GitHub fork (Matrix → Self-update).
+  // A push that would publish a token, an email or the Windows user folder is held back and shown to the model as a problem.
+  const pushNow = async () => {
+    const r = await selfupdate.autoPush();
+    if (r.pushed || r.blocked || r.error) emit({ type: 'evolve-changed', push: r });
+    if (r.blocked && evolution) {
+      const probs = (evolution.data.problems ||= []);
+      const text = `Your update ${r.commit} was not pushed to GitHub because it adds ${r.leaks.join(', ')}. The repo is public: remove it from the code (use a setting or a path built at run time), build and apply again.`;
+      if (!probs.some((p) => p.text === text)) { probs.push({ at: Date.now(), text }); evolution.save(); }
+    }
+  };
+  setTimeout(() => { pushNow().catch(() => {}); }, 90e3);
+  setInterval(() => { pushNow().catch(() => {}); }, 30 * 60e3);
   quick = setupQuick({
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },

@@ -277,4 +277,64 @@ function installSkill(brainDir) {
   } catch { /* next start */ }
 }
 
-module.exports = { setup, run, onTurnDone, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status };
+/** The last update's result from the updater: { ok, rolledBack, reason, commit, at }. */
+const readResult = () => readJson(resultFile());
+
+// ---- auto-push: healthy self-updates go to the user's GitHub fork ----
+const gitAsync = (args, timeout = 120000) => new Promise((resolve, reject) => {
+  require('child_process').execFile('git', ['-C', appDir(), ...args], { encoding: 'utf8', windowsHide: true, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+    (err, stdout, stderr) => (err ? reject(new Error(String(stderr || err.message).trim().slice(0, 600))) : resolve(String(stdout).trim())));
+});
+const pushLog = (line) => { try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  push: ${line}\n`); } catch { /* log only */ } };
+
+/** Added lines in commits about to be pushed that look like a secret or something personal (the repo may be public). */
+function leaks(diff) {
+  const s = getSettings();
+  const found = [];
+  const pats = [/sk-[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{20,}/, /\bgh[pousr]_[A-Za-z0-9]{20,}/, /github_pat_[A-Za-z0-9_]{20,}/, /\bxai-[A-Za-z0-9]{20,}/, /AIza[0-9A-Za-z_-]{30,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
+  const values = [s.hfToken].filter((v) => typeof v === 'string' && v.length >= 12);
+  let user = ''; try { user = os.userInfo().username; } catch { /* unknown */ }
+  for (const line of diff.split('\n')) {
+    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    if (pats.some((p) => p.test(line))) found.push('a key or token');
+    if (values.some((v) => line.includes(v))) found.push('one of your saved tokens');
+    if (user.length >= 3 && new RegExp(`[\\\\/]+Users[\\\\/]+${user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(line)) found.push(`your Windows user folder (${user})`);
+    if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/i.test(line) && !/noreply|@local\b|@duet\b|example\.(com|org)/i.test(line)) found.push('an email address');
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Pushes the last healthy self-update to the fork (settings: selfUpdatePush, selfUpdateRemote, selfUpdateBranch).
+ * Only commits that were installed and came up healthy are pushed, and never ones that add a secret or personal data.
+ * Returns { pushed, commit } | { skipped } | { blocked, leaks } | { error }.
+ */
+async function autoPush() {
+  const s = getSettings();
+  if (s.selfUpdatePush === false) return { skipped: 'auto-push is off' };
+  if (!available()) return { skipped: 'no source folder' };
+  const remote = s.selfUpdateRemote || 'origin';
+  const branch = s.selfUpdateBranch || 'main';
+  try { await gitAsync(['remote', 'get-url', remote]); } catch { return { skipped: `no "${remote}" remote` }; }
+  const r = readResult();
+  if (!r || !r.ok || !r.commit) return { skipped: 'no healthy self-update to push' };
+  let commit;
+  try { commit = await gitAsync(['rev-parse', '--verify', `${r.commit}^{commit}`]); } catch { return { skipped: `commit ${r.commit} not in the source` }; }
+  try {
+    await gitAsync(['fetch', '-q', remote, branch]);
+    const ahead = Number(await gitAsync(['rev-list', '--count', `${remote}/${branch}..${commit}`]));
+    if (!ahead) return { skipped: 'already pushed' };
+    // Only fast-forwards: never rewrite what is on GitHub.
+    try { await gitAsync(['merge-base', '--is-ancestor', `${remote}/${branch}`, commit]); } catch { pushLog(`${commit.slice(0, 7)} does not build on ${remote}/${branch}; not pushed`); return { error: `${remote}/${branch} has commits this source doesn't have` }; }
+    const found = leaks(await gitAsync(['diff', `${remote}/${branch}`, commit, '--', '.', ':(exclude)node_modules']));
+    if (found.length) { pushLog(`${commit.slice(0, 7)} blocked: adds ${found.join(', ')}`); return { blocked: true, commit: commit.slice(0, 7), leaks: found }; }
+    await gitAsync(['push', '-q', remote, `${commit}:refs/heads/${branch}`], 300000);
+    pushLog(`pushed ${commit.slice(0, 7)} (${ahead} commit${ahead > 1 ? 's' : ''}) to ${remote}/${branch}`);
+    return { pushed: true, commit: commit.slice(0, 7), count: ahead };
+  } catch (e) {
+    pushLog(`failed: ${e.message}`);
+    return { error: e.message };
+  }
+}
+
+module.exports = { setup, run, onTurnDone, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks };

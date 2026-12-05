@@ -127,6 +127,10 @@ api.onTurnEvent(async (ev) => {
     const n = (p.rules?.length || 0) + (p.tunes?.length || 0) + (p.code ? 1 : 0);
     if (n) toast(`Your model evolved: ${[p.rules?.length && `${p.rules.length} new rule${p.rules.length > 1 ? 's' : ''}`, p.tunes?.length && `${p.tunes.join(', ')}`, p.code && `queued a code change: ${p.code}`].filter(Boolean).join('; ')}.`, openEvolve);
   }
+  if (ev.type === 'evolve-changed' && ev.push && typeof toast === 'function') {
+    const p = ev.push;
+    toast(p.pushed ? `Pushed its update ${p.commit} to GitHub.` : p.blocked ? `Update ${p.commit} was not pushed to GitHub: it adds ${p.leaks.join(', ')}.` : `Couldn't push to GitHub: ${p.error}`);
+  }
   // A background Self-evolution run started a chat: show it in the list.
   if (ev.type === 'chats-changed') {
     state.chats = await api.listChats();

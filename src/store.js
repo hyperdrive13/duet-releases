@@ -118,6 +118,9 @@ class Store {
       compactKeep: 4,             // newest messages kept word for word when compacting
       historyClip: 8000,
       recapChars: 24000,          // most characters of a chat's earlier messages a model gets when it joins (Matrix)
+      selfUpdatePush: true,       // push each healthy self-update to the GitHub fork (git remote below)
+      selfUpdateRemote: 'origin',
+      selfUpdateBranch: 'main',
       duetSourceDir: '',          // Duet's own source (build folder with app, stage, dist) for self-update; blank = Documents\Duet-build
       // Self-evolution (Evolution panel): the local model changes its own rules, settings and code; each change is a scored trial
       evolve: 'auto',             // 'auto' = it evolves by itself | 'tool' = only when it decides to mid-answer | 'off'
