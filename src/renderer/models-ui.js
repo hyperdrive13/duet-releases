@@ -207,7 +207,8 @@ document.querySelectorAll('input[name="localTools"]').forEach((r) => (r.onchange
 function renderPower(st, s) {
   const btn = $('#modelPower');
   const lm = (st.loadedModels || []).find((m) => m.name === s.localModel || m.name === s.localModel + ':latest');
-  const usable = st.kind === 'ollama' && !!s.localModel && st.running;
+  // llama.cpp: Duet starts its own server on load, so a selected model is enough (stock Duet only allowed Ollama here).
+  const usable = !!s.localModel && (st.kind === 'llamacpp' || (st.kind === 'ollama' && st.running));
   btn.classList.toggle('on', !!lm);
   btn.classList.toggle('loading', !!st.loading);
   btn.disabled = !usable && !lm;
