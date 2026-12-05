@@ -121,7 +121,7 @@ const TOOL_DEFS = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file anywhere on the PC. Long files are paged by line.',
+    description: 'Read a text file anywhere on the PC. Output includes line numbers (1-based). Long files are paged by line.',
     parameters: {
       type: 'object',
       properties: {
@@ -395,7 +395,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       const lines = text.split(/\r?\n/);
       const from = Math.max(1, Number(args.offset) || 1);
       const count = Math.max(1, Math.min(4000, Number(args.limit) || 400));
-      const slice = lines.slice(from - 1, from - 1 + count).join('\n');
+      const slice = lines.slice(from - 1, from - 1 + count).map((l, i) => `${from + i}: ${l}`).join('\n');
       const more = from - 1 + count < lines.length ? `\n[lines ${from}-${from + count - 1} of ${lines.length}; use offset to read more]` : '';
       return { output: clipOut(slice, 40000) + more };
     }
