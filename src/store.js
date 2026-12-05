@@ -101,6 +101,9 @@ class Store {
       grokDailyBudget: 0,
       // ---- Duet multimodel spec (modded build) ----
       uncensoredOnly: true,       // Models list offers only uncensored / abliterated builds (Models → Control)
+      userInstalled: [],          // models you installed from Hugging Face search: always listed, whatever the filter
+      hfToken: '',                // Hugging Face read token, only needed for gated repos (Llama, Gemma…)
+      hfSort: 'downloads',        // Hugging Face search order: downloads | trending | likes | newest
       llamaFlags: {},             // any llama-server option → value; replaces Duet's own value for it
       llamaRequest: { head: {}, background: {} }, // per-request sampling profiles by role
       controlPresets: {},         // named snapshots of the whole Control panel

@@ -15,6 +15,16 @@ const { spawn, execFile, execFileSync } = require('child_process');
 
 const RELEASES = () => process.env.DUET_LLAMA_RELEASES || 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20';
 const HF = () => (process.env.DUET_HF_BASE || 'https://huggingface.co').replace(/\/+$/, '');
+// Hugging Face token (Models → Local models), only for gated repos (Llama, Gemma…). Sent to huggingface.co itself and
+// never to the CDN its downloads redirect to: those links are already signed.
+let HF_TOKEN = '';
+const hfHeaders = (url, extra = {}) => {
+  let own = false;
+  try { own = new URL(url).host === new URL(HF()).host; } catch { /* not a URL */ }
+  return { 'user-agent': 'Duet', ...(own && HF_TOKEN ? { authorization: `Bearer ${HF_TOKEN}` } : {}), ...extra };
+};
+const HF_SORTS = { downloads: 'downloads', trending: 'trendingScore', likes: 'likes', newest: 'lastModified' };
+const UNCENSORED_TERMS = ['abliterated', 'uncensored', 'heretic'];
 const HOME = os.homedir();
 const TAR = () => (process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -299,14 +309,74 @@ class LlamaCpp {
     return true;
   }
 
+  /**
+   * Searches every model on Hugging Face. GGUF repos (what llama.cpp runs) come first; when none match, the original
+   * models are returned (opening one lists its GGUF versions). uncensored: only abliterated / uncensored / Heretic
+   * builds, found by searching each of those words together with the query.
+   */
+  async hfSearch({ query = '', sort = 'downloads', uncensored = false, limit = 40 } = {}) {
+    HF_TOKEN = String(this.s().hfToken || '').trim();
+    const q0 = String(query || '').trim().replace(/\s+/g, ' ');
+    const by = HF_SORTS[sort] || 'downloads';
+    const ask = async (search, gguf, n) => {
+      const u = new URL(`${HF()}/api/models`);
+      if (search) u.searchParams.set('search', search);
+      if (gguf) u.searchParams.set('filter', 'gguf');
+      u.searchParams.set('sort', by); u.searchParams.set('direction', '-1'); u.searchParams.set('limit', String(n));
+      for (const f of ['downloads', 'likes', 'lastModified', 'gated', 'tags', 'pipeline_tag', 'trendingScore']) u.searchParams.append('expand[]', f);
+      const r = await fetch(u, { headers: hfHeaders(u.toString()) });
+      if (!r.ok) throw new LlamaError(`Hugging Face search answered ${r.status}.`);
+      return r.json();
+    };
+    const { UNCENSORED_RE } = require('./model-catalog');
+    let gguf = true;
+    let rows;
+    if (uncensored) {
+      const lists = await Promise.all(UNCENSORED_TERMS.map((t) => ask(q0 ? `${q0} ${t}` : t, true, limit).catch(() => [])));
+      rows = lists.flat();
+    } else {
+      rows = await ask(q0, true, limit);
+      if (!rows.length && q0) { rows = await ask(q0, false, limit); gguf = false; }
+    }
+    const seen = new Set();
+    const key = { downloads: 'downloads', trendingScore: 'trendingScore', likes: 'likes', lastModified: 'lastModified' }[by];
+    const out = rows.filter((m) => m?.id && !seen.has(m.id) && seen.add(m.id))
+      .filter((m) => !uncensored || UNCENSORED_RE.test(m.id))
+      .sort((a, b) => (key === 'lastModified' ? String(b.lastModified).localeCompare(String(a.lastModified)) : (b[key] || 0) - (a[key] || 0)))
+      .slice(0, limit)
+      .map((m) => {
+        const tags = m.tags || [];
+        const base = (tags.find((t) => t.startsWith('base_model:') && !/^base_model:(quantized|finetune|adapter|merge):/.test(t)) || '').replace(/^base_model:/, '') || null;
+        return {
+          id: m.id, downloads: m.downloads || 0, likes: m.likes || 0, updated: m.lastModified || null,
+          gated: !!m.gated && m.gated !== 'false', gguf: tags.includes('gguf'), uncensored: UNCENSORED_RE.test(m.id),
+          vision: /image-text-to-text/.test(m.pipeline_tag || '') || tags.includes('image-text-to-text'),
+          params: (/(?:^|[-_])(\d+(?:\.\d+)?)[bB](?=$|[-_])/.exec(m.id.split('/')[1]) || [])[1] || null, base,
+        };
+      });
+    return { query: q0, gguf, results: out };
+  }
+
   /** The GGUF files in a Hugging Face repo: [{file, size, quant, mmproj}]. Accepts "user/repo" or a huggingface.co link. */
   async hfFiles(repo) {
+    HF_TOKEN = String(this.s().hfToken || '').trim();
     const r0 = parseRepo(repo);
     if (!r0) throw new LlamaError('Type a Hugging Face repo like unsloth/Qwen3-30B-A3B-GGUF.');
-    const r = await fetch(`${HF()}/api/models/${r0}/tree/main?recursive=1`, { headers: { 'user-agent': 'Duet' } });
+    const treeUrl = `${HF()}/api/models/${r0}/tree/main?recursive=1`;
+    const r = await fetch(treeUrl, { headers: hfHeaders(treeUrl) });
     if (r.status === 404 || r.status === 401) throw new LlamaError(`${r0} wasn't found on Hugging Face (or needs a sign-in).`);
     if (!r.ok) throw new LlamaError(`Hugging Face answered ${r.status}.`);
+    const infoUrl = `${HF()}/api/models/${r0}`;
+    const info = await fetch(infoUrl, { headers: hfHeaders(infoUrl) }).then((x) => (x.ok ? x.json() : {})).catch(() => ({}));
+    const gated = !!info.gated && info.gated !== 'false';
     const files = (await r.json()).filter((f) => f.type === 'file' && /\.gguf$/i.test(f.path));
+    // An original model (safetensors) can't run in llama.cpp as it is: list the GGUF versions people made of it.
+    if (!files.length) {
+      const qUrl = `${HF()}/api/models?filter=${encodeURIComponent(`base_model:quantized:${r0}`)}&sort=downloads&direction=-1&limit=20&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=tags`;
+      const quantized = await fetch(qUrl, { headers: hfHeaders(qUrl) }).then((x) => (x.ok ? x.json() : [])).catch(() => []);
+      const { UNCENSORED_RE } = require('./model-catalog');
+      return { repo: r0, files: [], gated, quantized: quantized.filter((m) => (m.tags || []).includes('gguf')).map((m) => ({ id: m.id, downloads: m.downloads || 0, likes: m.likes || 0, updated: m.lastModified || null, uncensored: UNCENSORED_RE.test(m.id) })) };
+    }
     const grouped = new Map();
     for (const f of files) {
       const split = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i.exec(f.path);
@@ -316,12 +386,12 @@ class LlamaCpp {
       g.size += f.lfs?.size || f.size || 0;
       grouped.set(key, g);
     }
-    return { repo: r0, files: [...grouped.values()].map((g) => ({ ...g, parts: g.parts.sort(), quant: quantOf(g.file) })).sort((a, b) => a.mmproj - b.mmproj || a.size - b.size) };
+    return { repo: r0, gated, files: [...grouped.values()].map((g) => ({ ...g, parts: g.parts.sort(), quant: quantOf(g.file) })).sort((a, b) => a.mmproj - b.mmproj || a.size - b.size) };
   }
 
   /** Downloads one model (all its parts) from Hugging Face into Duet's models folder, plus the repo's vision file. */
   async hfDownload(repo, file, onProgress, signal) {
-    const { files } = await this.hfFiles(repo);
+    const { files } = await this.hfFiles(repo); // also reads the token
     const entry = files.find((f) => f.file === file || f.parts.includes(file));
     if (!entry) throw new LlamaError(`${file} isn't in ${repo}.`);
     const dir = path.join(this.modelsDir(), ...parseRepo(repo).split('/'));
@@ -596,7 +666,13 @@ async function benchOnce(url, signal) {
  */
 async function download(url, dest, { signal, onProgress, connections = Number(process.env.DUET_DL_CONNECTIONS) || 16 } = {}) {
   try { if (fs.statSync(dest).size > 0) { onProgress?.({ completed: fs.statSync(dest).size, total: fs.statSync(dest).size }); return dest; } } catch { /* not there yet */ }
-  const probe = await fetch(url, { headers: { 'user-agent': 'Duet', range: 'bytes=0-0' }, signal, redirect: 'follow' });
+  const probe = await fetch(url, { headers: hfHeaders(url, { range: 'bytes=0-0' }), signal, redirect: 'follow' });
+  if (probe.status === 401 || probe.status === 403) {
+    try { await probe.body?.cancel(); } catch { /* nothing to read */ }
+    throw new LlamaError(`${path.basename(dest)} is in a gated repo.`, { hint: HF_TOKEN
+      ? 'Your Hugging Face token was refused: open the model page on huggingface.co, accept its license with the same account, then try again.'
+      : 'Open the model page on huggingface.co and accept its license, then paste a Hugging Face read token in Models → Local models and try again.' });
+  }
   const total = Number((/\/(\d+)$/.exec(probe.headers.get('content-range') || '') || [])[1]) || 0;
   try { await probe.body?.cancel(); } catch { /* nothing to read */ }
   const minParallel = Number(process.env.DUET_DL_MIN_PARALLEL) || 64 * 2 ** 20;
@@ -613,7 +689,7 @@ function rangeGet(url, range, signal, hops = 0) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new LlamaError('Stopped.', { hint: 'aborted' }));
     const mod = url.startsWith('https:') ? require('https') : require('http');
-    const req = mod.get(url, { agent: false, headers: { 'user-agent': 'Duet', range } }, (res) => {
+    const req = mod.get(url, { agent: false, headers: hfHeaders(url, { range }) }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && hops < 8) {
         res.resume();
         return resolve(rangeGet(new URL(res.headers.location, url).toString(), range, signal, hops + 1));
@@ -694,7 +770,7 @@ async function downloadOne(url, dest, { signal, onProgress } = {}) {
   try { have = fs.statSync(part).size; } catch { /* fresh */ }
   // A partial file from a parallel download can't be continued from its end.
   if (fs.existsSync(`${dest}.partial.json`)) { have = 0; fs.rmSync(`${dest}.partial.json`, { force: true }); }
-  const r = await fetch(url, { headers: { 'user-agent': 'Duet', ...(have ? { range: `bytes=${have}-` } : {}) }, signal, redirect: 'follow' });
+  const r = await fetch(url, { headers: hfHeaders(url, have ? { range: `bytes=${have}-` } : {}), signal, redirect: 'follow' });
   if (!r.ok && r.status !== 206) throw new LlamaError(`Download failed (${r.status}): ${path.basename(dest)}`);
   if (have && r.status !== 206) have = 0; // the server ignored the resume: start over
   const total = have + Number(r.headers.get('content-length') || 0);

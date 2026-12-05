@@ -131,6 +131,8 @@ contextBridge.exposeInMainWorld('duet', {
     latest: () => ipcRenderer.invoke('llama:latest'),
     install: () => ipcRenderer.invoke('llama:install'),
     hfFiles: (repo) => ipcRenderer.invoke('llama:hfFiles', repo),
+    hfSearch: (o) => ipcRenderer.invoke('llama:hfSearch', o),
+    system: () => ipcRenderer.invoke('llama:system'),
     download: (o) => ipcRenderer.invoke('llama:download', o),
     stop: () => ipcRenderer.invoke('llama:stop'),
     log: () => ipcRenderer.invoke('llama:log'),

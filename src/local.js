@@ -410,7 +410,8 @@ class LocalModel {
     // for the memory system. The selected model always shows, so it can be switched away from.
     const { isUncensored, isEmbedding } = require('./model-catalog');
     const only = this.getSettings().uncensoredOnly !== false;
-    const models = L.models().filter((m) => !only || isUncensored(m.name) || isUncensored(m.path) || isEmbedding(m.name) || m.name === c.model).map((m) => ({ name: m.name, size: m.size, quant: (/[-_.:](I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|MXFP4)\b/i.exec(m.name) || [])[1]?.toUpperCase() || null, source: m.source, vision: !!m.mmproj }));
+    const mine = new Set(this.getSettings().userInstalled || []); // installed by you from Hugging Face search: always offered
+    const models = L.models().filter((m) => !only || isUncensored(m.name) || isUncensored(m.path) || isEmbedding(m.name) || m.name === c.model || mine.has(m.name)).map((m) => ({ name: m.name, size: m.size, quant: (/[-_.:](I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|MXFP4)\b/i.exec(m.name) || [])[1]?.toUpperCase() || null, source: m.source, vision: !!m.mmproj }));
     const v = L.version();
     return {
       running: installed, // ready to use: the server starts when a model is needed

@@ -471,10 +471,21 @@
         <div class="suggest" id="pullSuggest"></div>
         </div>
         <div id="llamaPull" class="hidden">
-          <h4 class="m-h">Download from Hugging Face</h4>
-          <p class="pane-note">Type a GGUF repo (or paste its link), then pick a file. Q8_0 is nearly identical to full precision; Q6_K and Q5_K_M are smaller and faster with a little less accuracy. The model's vision file comes with it when the repo has one.</p>
-          <div class="field-row"><input id="hfRepo" placeholder="e.g. unsloth/Qwen3-30B-A3B-GGUF" /><button class="small primary" id="hfFind">Find files</button></div>
+          <h4 class="m-h">Install any model from Hugging Face</h4>
+          <p class="pane-note">Search every model on Hugging Face by name (e.g. <code>qwen 27b</code>, <code>gemma abliterated</code>), or paste a repo or link. llama.cpp runs GGUF files: for an original model, Duet lists the GGUF versions people have made of it. Q8_0 is nearly identical to full precision; Q6_K to Q4_K_M are smaller and faster with a little less accuracy. The vision file comes with the model when the repo has one.</p>
+          <div class="field-row"><input id="hfRepo" placeholder="Search Hugging Face, or paste a repo like unsloth/Qwen3.8-27B-GGUF" /><button class="small primary" id="hfFind">Search</button></div>
+          <div class="hf-opts">
+            <label class="hf-check"><input type="checkbox" id="hfUncensored" /> Uncensored only</label>
+            <label class="hf-sort">Sort <select id="hfSort"><option value="downloads">Most downloaded</option><option value="trending">Trending</option><option value="likes">Most liked</option><option value="newest">Recently updated</option></select></label>
+            <span class="grow"></span>
+            <button class="small" id="hfTokenBtn" title="Only needed for gated models such as Llama or Gemma">Hugging Face token</button>
+          </div>
+          <div class="hf-token hidden" id="hfTokenRow">
+            <div class="field-row"><input id="hfToken" type="password" autocomplete="off" spellcheck="false" placeholder="Read token from huggingface.co/settings/tokens (hf_…)" /><button class="small" id="hfTokenSave">Save</button></div>
+            <small>Only for gated models (accept the license on the model's page first). Kept in Duet's settings on this PC and sent only to huggingface.co.</small>
+          </div>
           <div class="suggest" id="hfSuggest"></div>
+          <div class="hf-results" id="hfResults"></div>
           <div class="hf-files" id="hfFiles"></div>
         </div>
         <div class="pull-progress hidden" id="pullProgress"><div class="pp-head"><span id="ppLabel"></span><button class="small" id="pullCancel">Cancel</button></div><div class="pp-bar"><i id="ppBar"></i></div></div>

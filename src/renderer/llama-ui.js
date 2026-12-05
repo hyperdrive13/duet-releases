@@ -3,8 +3,9 @@
    Models → Configuration. Loaded after models-ui.js and config-ui.js. Top-level names start with "ll". */
 'use strict';
 
-const llState = { latest: null, latestAsked: false, files: null, repo: '', showLog: false };
-const LL_SUGGEST = ['huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF', 'unsloth/Qwen3-30B-A3B-GGUF', 'unsloth/gpt-oss-20b-GGUF', 'unsloth/gemma-3-27b-it-GGUF'];
+const llState = { latest: null, latestAsked: false, files: null, repo: '', showLog: false, search: null, sys: null, optsSet: false };
+// Quick searches (the "Uncensored only" box decides whether they find abliterated builds or everything).
+const LL_SUGGEST = ['qwen3.6 27b', 'qwen3.8 27b', '35b-a3b', 'gemma 4', 'hermes', 'llama', 'mistral', 'embedding'];
 
 /** Shows the parts of the Local models pane that belong to the chosen server type. */
 function llamaKindView(kind) {
@@ -76,8 +77,14 @@ function llamaRenderLocal(st, s) {
     }
   }
   $('#hfSuggest').innerHTML = LL_SUGGEST.map((n) => `<button data-n="${esc(n)}">${esc(n)}</button>`).join('');
-  $('#hfSuggest').querySelectorAll('button').forEach((b) => (b.onclick = () => { $('#hfRepo').value = b.dataset.n; llFind(); }));
-  $('#hfFind').disabled = !st.installed && !st.custom ? false : false;
+  $('#hfSuggest').querySelectorAll('button').forEach((b) => (b.onclick = () => { $('#hfRepo').value = b.dataset.n; llGo(); }));
+  if (!llState.optsSet) {
+    llState.optsSet = true;
+    $('#hfUncensored').checked = s.uncensoredOnly !== false;
+    $('#hfSort').value = s.hfSort || 'downloads';
+    $('#hfToken').value = s.hfToken || '';
+    $('#hfTokenBtn').textContent = s.hfToken ? 'Hugging Face token ✓' : 'Hugging Face token';
+  }
 }
 
 async function llInstall() {
@@ -89,33 +96,129 @@ async function llInstall() {
   refreshModels();
 }
 
-// ---------- Hugging Face ----------
-async function llFind() {
-  const repo = $('#hfRepo').value.trim();
+// ---------- Hugging Face: search, pick a file, install ----------
+const llIsRepo = (s) => /huggingface\.co\/|hf\.co\//i.test(s) || /^[\w.-]+\/[\w.-]+$/.test(s.trim());
+const llNum = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n || 0));
+const llAgo = (iso) => {
+  if (!iso) return '';
+  const d = (Date.now() - new Date(iso).getTime()) / 864e5;
+  return d < 1 ? 'today' : d < 30 ? `${Math.floor(d)}d ago` : d < 365 ? `${Math.floor(d / 30)}mo ago` : `${Math.floor(d / 365)}y ago`;
+};
+async function llSys() {
+  if (!llState.sys) llState.sys = await api.llama.system().catch(() => ({ vramMiB: 0, ramMiB: 0, ctx: 32768 }));
+  return llState.sys;
+}
+/**
+ * Will this file run well here? Measured on an RTX 3090: a 16.0 GB Q4_K_M took 19.2 GB with its vision file, a 32K
+ * context over 2 slots and MTP, so about 3.2 GB on top of the weights (more for a longer context). Windows and other
+ * apps keep about 1.5 GB of the card.
+ */
+function llFit(size, sys) {
+  const GB = 2 ** 30;
+  const need = size + (3.2 + Math.max(0, (sys.ctx || 32768) - 32768) / 32768 * 1.5) * GB;
+  const vram = Math.max(0, (sys.vramMiB || 0) * 2 ** 20 - 1.5 * GB), ram = (sys.ramMiB || 0) * 2 ** 20;
+  if (!sys.vramMiB) return need < ram * 0.7 ? ['mix', 'runs on CPU'] : ['big', 'too big for this PC'];
+  if (need <= vram * 0.95) return ['gpu', 'fits on GPU'];
+  if (need <= vram) return ['mix', 'tight on GPU'];
+  if (need <= vram + ram * 0.6) return ['mix', 'GPU + RAM (slower)'];
+  return ['big', 'too big for this PC'];
+}
+function llTags(m) {
+  return [m.uncensored && '<span class="hf-tag unc">uncensored</span>', m.vision && '<span class="hf-tag vis">vision</span>',
+    m.gated && '<span class="hf-tag gate">gated</span>', m.gguf === false && '<span class="hf-tag orig">original</span>',
+    m.params && `<span class="hf-tag">${esc(m.params)}B</span>`].filter(Boolean).join('');
+}
+
+/** The search box: a repo or link opens its files; anything else searches Hugging Face. */
+function llGo() {
+  const v = $('#hfRepo').value.trim();
+  if (v && llIsRepo(v)) llFind(v); else llSearch(v);
+}
+
+async function llSearch(query) {
+  const res = $('#hfResults'), files = $('#hfFiles');
+  files.innerHTML = '';
+  res.innerHTML = '<div class="empty-note small"><span class="spinner"></span> Searching Hugging Face…</div>';
+  const uncensored = $('#hfUncensored').checked, sort = $('#hfSort').value;
+  try {
+    const r = await api.llama.hfSearch({ query, sort, uncensored, limit: 40 });
+    llState.search = r;
+    if (!r.results.length) {
+      res.innerHTML = `<div class="empty-note small">Nothing found${query ? ` for "${esc(query)}"` : ''}${uncensored ? '. Untick "Uncensored only" to search every model.' : '.'}</div>`;
+      return;
+    }
+    res.innerHTML = (r.gguf ? '' : '<div class="hf-head">No GGUF repos matched, so these are original models: open one to see its GGUF versions.</div>') +
+      r.results.map((m, i) => `<div class="hf-row hf-pick" data-i="${i}"><span class="mn" title="${esc(m.id)}">${esc(m.id)}</span><span class="hf-tags">${llTags(m)}</span>` +
+        `<span class="mm">↓ ${llNum(m.downloads)} · ♥ ${llNum(m.likes)}${m.updated ? ` · ${llAgo(m.updated)}` : ''}</span><button class="small" data-i="${i}">${m.gguf === false ? 'GGUF versions' : 'Files'}</button></div>`).join('') +
+      (r.results.length >= 40 ? '<div class="hf-more">Showing the top 40. Add words to narrow it down.</div>' : '');
+    res.querySelectorAll('.hf-pick').forEach((row) => (row.onclick = () => llFind(r.results[Number(row.dataset.i)].id, true)));
+  } catch (e) { res.innerHTML = `<div class="empty-note small">${esc(cleanErr(e))}</div>`; }
+}
+
+async function llFind(repo, fromSearch) {
+  repo = repo || $('#hfRepo').value.trim();
   if (!repo) return;
   const box = $('#hfFiles');
-  box.innerHTML = '<div class="empty-note"><span class="spinner"></span> Looking…</div>';
+  if (fromSearch) $('#hfResults').classList.add('hidden'); else { $('#hfResults').innerHTML = ''; $('#hfResults').classList.remove('hidden'); }
+  const back = llState.search && fromSearch ? '<button class="hf-back" id="hfBack">← Back to results</button>' : '';
+  box.innerHTML = back + '<div class="empty-note small"><span class="spinner"></span> Reading the repo…</div>';
+  const bindBack = () => $('#hfBack')?.addEventListener('click', () => { box.innerHTML = ''; $('#hfResults').classList.remove('hidden'); });
+  bindBack();
   try {
-    const r = await api.llama.hfFiles(repo);
+    const [r, sys] = await Promise.all([api.llama.hfFiles(repo), llSys()]);
     llState.files = r; llState.repo = r.repo;
+    const head = `<div class="hf-head"><b>${esc(r.repo)}</b>${r.gated ? ' · <span class="hf-tag gate">gated</span>' : ''}${r.files.some((f) => f.mmproj) ? ' · has a vision file' : ''}` +
+      `${sys.vramMiB ? ` · your GPU: ${(sys.vramMiB / 1024).toFixed(0)} GB` : ''}</div>`;
     const models = r.files.filter((f) => !f.mmproj);
-    if (!models.length) { box.innerHTML = '<div class="empty-note">No GGUF model files in that repo.</div>'; return; }
+    if (!models.length) {
+      const qz = r.quantized || [];
+      box.innerHTML = back + head + (qz.length
+        ? `<div class="hf-head">This is an original model; llama.cpp needs a GGUF version. Pick one:</div>` + qz.map((m, i) =>
+          `<div class="hf-row hf-pick" data-q="${i}"><span class="mn" title="${esc(m.id)}">${esc(m.id)}</span><span class="hf-tags">${m.uncensored ? '<span class="hf-tag unc">uncensored</span>' : ''}</span>` +
+          `<span class="mm">↓ ${llNum(m.downloads)} · ♥ ${llNum(m.likes)}${m.updated ? ` · ${llAgo(m.updated)}` : ''}</span><button class="small">Files</button></div>`).join('')
+        : '<div class="empty-note small">No GGUF files here, and nobody has published a GGUF version of it yet.</div>');
+      bindBack();
+      box.querySelectorAll('[data-q]').forEach((row) => (row.onclick = () => llFind(qz[Number(row.dataset.q)].id, fromSearch)));
+      return;
+    }
     const have = new Set((modelsState.status?.models || []).map((m) => m.name.split('/').pop()));
-    box.innerHTML = `<div class="hf-head">${esc(r.repo)}${r.files.some((f) => f.mmproj) ? ' · has a vision file' : ''}</div>` + models.map((f, i) =>
-      `<div class="hf-row"><span class="mn" title="${esc(f.file)}">${esc(f.file)}</span><span class="mm">${[f.quant, fmtBytes(f.size), f.parts.length > 1 ? `${f.parts.length} parts` : ''].filter(Boolean).map(esc).join(' · ')}</span>` +
-      (have.has(f.parts[0].split('/').pop()) ? '<span class="badge use">downloaded</span>' : `<button class="small" data-i="${i}">Download</button>`) + '</div>').join('');
+    box.innerHTML = back + head + models.map((f, i) => {
+      const [cls, label] = llFit(f.size, sys);
+      const got = have.has(f.parts[0].split('/').pop());
+      return `<div class="hf-row"><span class="mn" title="${esc(f.file)}">${esc(f.file)}</span><span class="mm">${[f.quant, fmtBytes(f.size), f.parts.length > 1 ? `${f.parts.length} parts` : ''].filter(Boolean).map(esc).join(' · ')}</span>` +
+        `<span class="hf-fit ${cls}">${esc(label)}</span>` +
+        (got ? '<span class="badge use">installed</span>' : `<button class="small" data-i="${i}">Install</button><button class="small primary" data-i="${i}" data-use="1">Install &amp; use</button>`) + '</div>';
+    }).join('');
+    bindBack();
     box.querySelectorAll('button[data-i]').forEach((b) => (b.onclick = async () => {
       const f = models[Number(b.dataset.i)];
-      if (!confirm(`Download ${f.file} (${fmtBytes(f.size)}) from Hugging Face?`)) return;
+      const use = !!b.dataset.use;
+      const [cls] = llFit(f.size, sys);
+      const warn = cls === 'big' ? '\n\nThis file is bigger than your GPU and RAM can run well.' : cls === 'mix' ? '\n\nIt is bigger than your GPU, so part of it runs from system RAM (slower).' : '';
+      if (!confirm(`Install ${f.file} (${fmtBytes(f.size)}) from ${r.repo}?${use ? '\n\nDuet switches to it when the download finishes.' : ''}${warn}`)) return;
       box.querySelectorAll('button[data-i]').forEach((x) => (x.disabled = true));
-      try { const res = await api.llama.download({ repo: r.repo, file: f.file }); toast(`Downloaded ${res.name}`); } catch (e) { toast(cleanErr(e)); }
+      try {
+        const res = await api.llama.download({ repo: r.repo, file: f.file, use });
+        state.settings = await api.getSettings();
+        toast(res.used ? `Installed ${shortModel(res.name)} and switched to it. Click the power button to load it.` : `Installed ${shortModel(res.name)}. Pick "Use" in Installed models to switch to it.`);
+      } catch (e) { toast(cleanErr(e)); }
       refreshModels();
-      llFind();
+      llFind(r.repo, fromSearch);
     }));
-  } catch (e) { box.innerHTML = `<div class="empty-note">${esc(cleanErr(e))}</div>`; }
+  } catch (e) { box.innerHTML = back + `<div class="empty-note small">${esc(cleanErr(e))}</div>`; bindBack(); }
 }
-$('#hfFind').onclick = llFind;
-$('#hfRepo').addEventListener('keydown', (e) => { if (e.key === 'Enter') llFind(); });
+$('#hfFind').onclick = llGo;
+$('#hfRepo').addEventListener('keydown', (e) => { if (e.key === 'Enter') llGo(); });
+$('#hfUncensored').onchange = () => { if (llState.search) llSearch(llState.search.query); };
+$('#hfSort').onchange = async (e) => { state.settings = await api.setSettings({ hfSort: e.target.value }); if (llState.search) llSearch(llState.search.query); };
+$('#hfTokenBtn').onclick = () => $('#hfTokenRow').classList.toggle('hidden');
+$('#hfTokenSave').onclick = async () => {
+  const t = $('#hfToken').value.trim();
+  state.settings = await api.setSettings({ hfToken: t });
+  $('#hfTokenBtn').textContent = t ? 'Hugging Face token ✓' : 'Hugging Face token';
+  $('#hfTokenRow').classList.add('hidden');
+  toast(t ? 'Hugging Face token saved.' : 'Hugging Face token removed.');
+};
 
 // ---------- progress (install, download, auto-tune) ----------
 function llProgress(p) {

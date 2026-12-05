@@ -558,10 +558,21 @@ function registerRest() {
   ipcMain.handle('llama:latest', async () => { try { return await llama.latest(); } catch (e) { return { error: e.message }; } });
   ipcMain.handle('llama:install', () => llamaRun('install', 'Installing llama.cpp', (p, signal) => llama.install(p, signal)));
   ipcMain.handle('llama:hfFiles', (_e, repo) => llama.hfFiles(repo));
-  ipcMain.handle('llama:download', (_e, { repo, file }) => llamaRun('download', `Downloading ${file}`, async (p, signal) => {
+  ipcMain.handle('llama:hfSearch', (_e, opts) => llama.hfSearch(opts || {}));
+  // GPU memory and system RAM, so the Hugging Face list can say which files fit.
+  ipcMain.handle('llama:system', async () => {
+    const g = await llama.gpu().catch(() => ({}));
+    return { gpu: g.name || null, vramMiB: g.memMiB || 0, ramMiB: Math.round(require('os').totalmem() / 2 ** 20), ctx: Number(store.settings.localCtx) || 32768 };
+  });
+  ipcMain.handle('llama:download', (_e, { repo, file, use }) => llamaRun('download', `Downloading ${file}`, async (p, signal) => {
     const r = await llama.hfDownload(repo, file, p, signal);
-    if (!store.settings.localModel || store.settings.localKind === 'llamacpp' && !llama.resolve(store.settings.localModel)) store.saveSettings({ localModel: r.name });
-    return r;
+    // Installed by you: always listed, even when "uncensored only" hides other models.
+    const mine = new Set(store.settings.userInstalled || []);
+    mine.add(r.name);
+    const patch = { userInstalled: [...mine] };
+    if (use || !store.settings.localModel || store.settings.localKind === 'llamacpp' && !llama.resolve(store.settings.localModel)) patch.localModel = r.name;
+    store.saveSettings(patch);
+    return { ...r, used: !!patch.localModel };
   }));
   // ---- Models → Control (modded build) ----
   ipcMain.handle("strand:stats", () => strand.stats());
