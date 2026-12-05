@@ -144,7 +144,8 @@ const TOOL_DEFS = [
   {
     name: 'edit_file',
     description: 'Change part of an existing text file by replacing an exact piece of text; the rest of the file, its UTF-8 encoding and line endings stay as they are. ' +
-      'old_text must match the file exactly (copy it from read_file without the line numbers) and appear only once, unless replace_all is true. ' +
+      'old_text must match the file exactly and appear only once, unless replace_all is true. ' +
+      '(read_file prefixes each line with "N: "; those line numbers are not part of the file text. If you paste them in, edit_file strips them automatically.) ' +
       'Use this for every change to an existing file instead of rewriting it or editing it through PowerShell.',
     parameters: {
       type: 'object',
@@ -413,8 +414,20 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       const crlf = /\r\n/.test(text);
       // The model sends \n line breaks; match the file's own.
       const fix = (s) => (crlf ? String(s ?? '').replace(/\r?\n/g, '\r\n') : String(s ?? '').replace(/\r\n/g, '\n'));
-      const oldT = fix(args.old_text);
-      const newT = fix(args.new_text);
+      let oldT = fix(args.old_text);
+      let newT = fix(args.new_text);
+      // Strip read_file line-number prefixes if every line has one (e.g. "123: ")
+      {
+        const prefixRe = /^\d+:\s/;
+        const strip = (s) => s.split(/\r?\n/).map((l) => l.replace(prefixRe, '')).join(crlf ? '\r\n' : '\n');
+        if (oldT.split(/\r?\n/).every((l) => prefixRe.test(l)) && !text.includes(oldT)) {
+          const o = strip(oldT);
+          if (text.includes(o)) {
+            oldT = o;
+            newT = strip(newT);
+          }
+        }
+      }
       if (!oldT) return { output: 'old_text is empty: give the exact text to replace. Nothing changed.', exitCode: 1 };
       const count = text.split(oldT).length - 1;
       if (!count) {
