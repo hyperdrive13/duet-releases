@@ -91,7 +91,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
       'Only stop to ask first before an irreversible step the user did not ask for (for example deleting data or wiping a drive as a side effect). ' +
       "Every command you run is shown live in Duet's terminal.";
   const skills = useBrain && brain ? brain.listSkills().filter((x) => x.source === 'duet' || x.claude === 'native' || x.gemini === 'native') : [];
-  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
+  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/\s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
   return [
     `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
     brain?.strand ? brain.strand.creatorSection() : '',
