@@ -78,6 +78,38 @@ function runEvolutionCode(force = null) {
   return { ...res, chatId: chat.id };
 }
 
+/** One autonomous self-review, in the "Self-evolution: review" chat (reused, so its history builds up). */
+function runEvolutionReview({ force = false } = {}) {
+  if (!evolution) return { error: 'Evolution is not ready yet.' };
+  if (running.size) return { error: 'Wait until the current answer finishes.' };
+  if (!force && !evolution.reviewDue({ idleMs: Date.now() - lastUserTurnAt })) return null;
+  let chat = evolution.data.reviewChat && findChat(evolution.data.reviewChat);
+  if (!chat) {
+    chat = createChat();
+    chat.title = 'Self-evolution: review';
+    chat.titleByUser = true;
+  }
+  chat.evolutionReview = true;
+  store.saveChats();
+  evolution.reviewStarted(chat.id);
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.reviewPrompt(), participants: ['local'] });
+  emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
+  return { ...res, chatId: chat.id };
+}
+
+/** Full autonomy: while the model is loaded and you're idle, it builds its queued code changes, then reviews itself. */
+let autonomyBusy = false;
+async function autonomyTick() {
+  if (autonomyBusy || !evolution?.autonomous() || running.size || !local?.configured()) return;
+  autonomyBusy = true;
+  try {
+    if (!(await local.loaded()).length) return; // only while the model is on; never loads it by itself
+    if (running.size) return;
+    if (runEvolutionCode()) return;
+    runEvolutionReview();
+  } catch (e) { console.error('autonomy tick failed', e.message); } finally { autonomyBusy = false; }
+}
+
 /** Evolution panel → "Evolve now": one evolution pass outside a turn. */
 async function evolveNow() {
   if (!local?.configured()) throw new Error('Load a local model first.');
@@ -438,14 +470,15 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       retry,
     });
     running.set(runner.turn.id, runner);
-    if (!chat.evolution) lastUserTurnAt = Date.now();
+    if (!chat.evolution && !chat.evolutionReview) lastUserTurnAt = Date.now();
     (retry ? runner.runRetry() : runner.run()).finally(() => {
       running.delete(runner.turn.id);
       refreshLocalBriefing();
-      if (chat.evolution) {
-        const last = runner.turn.entries.filter((e) => e.model === 'local').at(-1);
-        evolution?.codeEnded(chat.id, runner.turn.status === 'done' && last?.status !== 'error', String(last?.error?.message || last?.text || '').slice(-400));
-      }
+      const last = runner.turn.entries.filter((e) => e.model === 'local').at(-1);
+      const ok = runner.turn.status === 'done' && last?.status !== 'error';
+      const note = String(last?.error?.message || last?.text || '').slice(-600);
+      if (chat.evolution) evolution?.codeEnded(chat.id, ok, note);
+      if (chat.evolutionReview) evolution?.reviewEnded(ok, note);
     });
     return { turnId: runner.turn.id, turn: runner.turn, title: chat.title };
   }
@@ -790,6 +823,7 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('evolve:dropCode', (_e, id) => evolution.dropCode(String(id)));
   ipcMain.handle('evolve:runCode', (_e, id) => runEvolutionCode(String(id)));
   ipcMain.handle('evolve:passNow', () => evolveNow());
+  ipcMain.handle('evolve:reviewNow', () => runEvolutionReview({ force: true }));
   ipcMain.handle('evolve:openLog', () => shell.openPath(evolution.logFile));
   ipcMain.handle('handoff:openInbox', () => { require('fs').mkdirSync(handoff.inboxDir(), { recursive: true }); return shell.openPath(handoff.inboxDir()); });
 
@@ -998,7 +1032,7 @@ app.whenReady().then(() => {
     } catch { /* nothing running */ }
   }, 3000));
   // Self-evolution code changes run in the background when Duet has been idle a while (Evolution panel → mode).
-  setInterval(() => { try { runEvolutionCode(); } catch (e) { console.error('evolution code run failed', e.message); } }, 120e3);
+  setInterval(() => { autonomyTick(); }, 60e3);
   quick = setupQuick({
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },

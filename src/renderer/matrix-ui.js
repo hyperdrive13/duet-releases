@@ -60,8 +60,10 @@ const MX_ROWS = [
   ['Evolution', 'evolveEvery', 'Evolution pass every N answers', 'int', 6, NEXT, ''],
   ['Evolution', 'evolveTrial', 'Answers a change is measured over', 'int', 8, NEXT, 'Then it is kept, or undone if the score fell.'],
   ['Evolution', 'evolveCode', 'Code changes', 'select', 'idle', NEXT, 'idle = run by themselves when Duet is idle; ask = you press Run now.', sel('idle', 'ask', 'off')],
-  ['Evolution', 'evolveIdleMin', 'Idle minutes before a code change runs', 'int', 10, NEXT, ''],
-  ['Evolution', 'evolveCodePerDay', 'Code changes it starts per day', 'int', 2, NEXT, ''],
+  ['Evolution', 'evolveAutonomous', 'Full autonomy', 'bool', true, NEXT, 'While the model is loaded and you are idle, it reviews and improves itself on its own, web research included.'],
+  ['Evolution', 'evolveReviewMin', 'Minutes between self-reviews', 'int', 60, NEXT, ''],
+  ['Evolution', 'evolveIdleMin', 'Idle minutes before it works on itself', 'int', 10, NEXT, 'Code changes and self-reviews wait until you have been idle this long.'],
+  ['Evolution', 'evolveCodePerDay', 'Code changes it starts per day', 'int', 4, NEXT, ''],
   ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
 ];
 

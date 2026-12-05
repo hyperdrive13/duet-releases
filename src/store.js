@@ -124,8 +124,10 @@ class Store {
       evolveEvery: 6,             // answers between evolution passes
       evolveTrial: 8,             // answers a change is measured over before it is kept or reverted
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
-      evolveIdleMin: 10,          // minutes without a message from you before a code change may run
-      evolveCodePerDay: 2,        // most code changes it starts by itself per day
+      evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
+      evolveReviewMin: 60,        // minutes between autonomous self-reviews
+      evolveIdleMin: 10,          // minutes without a message from you before it works on itself
+      evolveCodePerDay: 4,        // most code changes it builds and applies by itself per day
       contextBudget: 20000,       // memory briefing bytes for Gemini
       contextBudgetBig: 90000,    // memory briefing bytes for the other models
       // The Möbius strand (memory core)
@@ -152,6 +154,11 @@ class Store {
     if (!this.settings.moddedMigrated) {
       Object.assign(this.settings, { moddedMigrated: 1, autoUpdate: false, llamaUseOllamaModels: false, uncensoredOnly: true });
       if (this.settings.localKind === 'ollama') this.settings.localKind = 'llamacpp';
+      try { this.write(this.settingsFile, this.settings); } catch { /* next save */ }
+    }
+    // Full autonomy (Evolution): switched on once for builds that saved the older, slower defaults.
+    if (!this.settings.autonomyMigrated) {
+      Object.assign(this.settings, { autonomyMigrated: 1, evolveAutonomous: true, evolveCodePerDay: Math.max(4, Number(this.settings.evolveCodePerDay) || 0) });
       try { this.write(this.settingsFile, this.settings); } catch { /* next save */ }
     }
     fs.mkdirSync(this.workspace, { recursive: true });

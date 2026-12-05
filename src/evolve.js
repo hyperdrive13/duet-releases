@@ -188,7 +188,7 @@ class Evolution {
     const s = this.s();
     if (this.mode() !== 'auto' || (s.evolveCode || 'idle') !== 'idle') return null;
     if (idleMs < (Number(s.evolveIdleMin) || 10) * 60e3) return null;
-    if (this.codeToday() >= (Number(s.evolveCodePerDay) || 2)) return null;
+    if (this.codeToday() >= (Number(s.evolveCodePerDay) || 4)) return null;
     return this.data.code.find((c) => c.status === 'queued') || null;
   }
   codeStarted(id, chatId) { const c = this.data.code.find((x) => x.id === id); if (c) Object.assign(c, { status: 'running', chatId, startedAt: Date.now() }); this.save(); }
@@ -204,6 +204,33 @@ class Evolution {
     return `[Self-evolution] Improve Duet itself, the app you run in. Goal: ${c.goal}${c.why ? `\nWhy: ${c.why}` : ''}
 
 Follow your updating-duet skill: duet_self_update status, find the code (Select-String, then read_file with offset/limit), change it with edit_file, check it, then duet_self_update build and fix anything it reports. When the build passes, duet_self_update apply (Duet restarts and rolls back by itself if the new version won't start). If you can't make it work, don't apply; say what blocked you. Finish with a short report of what you changed.`;
+  }
+
+  // ---- autonomous self-review (runs by itself whenever the model is loaded and you're idle) ----
+  autonomous() { const s = this.s(); return this.mode() === 'auto' && s.evolveAutonomous !== false; }
+  reviewEveryMs() { return Math.max(10, Number(this.s().evolveReviewMin) || 60) * 60e3; }
+  nextReviewAt() { return (this.data.lastReview || 0) + this.reviewEveryMs(); }
+  reviewDue({ idleMs }) {
+    if (!this.autonomous()) return false;
+    if (idleMs < (Number(this.s().evolveIdleMin) || 10) * 60e3) return false;
+    return Date.now() >= this.nextReviewAt();
+  }
+  reviewStarted(chatId) { this.data.lastReview = Date.now(); this.data.reviews = (this.data.reviews || 0) + 1; this.data.reviewChat = chatId; this.log(`self-review ${this.data.reviews} started`); this.save(); }
+  reviewEnded(ok, note = '') { this.data.lastReviewResult = { at: Date.now(), ok, note: String(note).slice(0, 600) }; this.log(`self-review ${this.data.reviews} ${ok ? 'finished' : 'failed'}${note ? `: ${String(note).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`); this.save(); }
+  reviewPrompt() {
+    const probs = (this.data.problems || []).slice(-12).map((p) => `- ${p.text}`).join('\n');
+    return `[Self-evolution: autonomous review ${(this.data.reviews || 0) + 1}] You are improving yourself while the user is away. Work on your own, with your tools, for one focused improvement. Steps:
+1. duet_evolve status: your score, rules, tuned settings, code changes and what was kept or reverted.
+2. Pick the weakest point from the evidence (recent problems below, failed tools, reverted changes, slow or corrected answers). If there is no clear problem, pick one capability that would make you more useful to the user (look at your memories about them and their projects).
+3. Research it: web_search and fetch_url for current, reliable information (official docs, source code, well-known guides), and read the relevant part of your own source (Duet's source; find lines with Select-String, then read_file with offset/limit).
+4. Make exactly one improvement, the right kind for the problem:
+   - a habit → duet_evolve add_rule (or remove_rule for one that isn't helping);
+   - a setting → duet_evolve tune;
+   - know-how → write or improve a skill (brain\\skills\\<name>\\SKILL.md) with what you learned, sources included;
+   - code (your tools, memory, output, Duet's UI) → duet_evolve propose_code with a concrete goal; it runs as its own build-and-apply when Duet is idle. Don't edit or build Duet's code in this review.
+5. Finish with 3-6 lines: the problem, what you researched (with links), what you changed, and how it will be measured.
+Never change the user's logins, keys, creator anchor or the Evolution switches. Don't repeat a change that was reverted.
+${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'}`;
   }
 
   // ---- what the model sees ----
@@ -225,6 +252,8 @@ Follow your updating-duet skill: duet_self_update status, find the code (Select-
     const live = (a) => a.filter((x) => x.status === 'trial' || x.status === 'kept');
     return {
       mode: this.mode(), codeMode: s.evolveCode || 'idle', every: Number(s.evolveEvery) || 6, trial: this.trialLength(),
+      autonomous: this.autonomous(), reviewMin: this.reviewEveryMs() / 60e3, idleMin: Number(s.evolveIdleMin) || 10,
+      reviews: this.data.reviews || 0, lastReview: this.data.lastReview || 0, nextReview: this.nextReviewAt(), lastReviewResult: this.data.lastReviewResult || null, reviewChat: this.data.reviewChat || null,
       score: this.score(this.recent(20)), answers: recs.length, passes: this.data.passes, lastPass: this.data.lastPass,
       trend: Array.from({ length: 10 }, (_, i) => this.score(recs.slice(Math.max(0, recs.length - (10 - i) * 6), recs.length - (9 - i) * 6))),
       rules: this.data.rules.slice(-60).reverse(), tunes: this.data.tunes.slice(-60).reverse(), code: this.data.code.slice(-30).reverse(),

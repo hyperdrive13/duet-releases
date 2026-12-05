@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('duet', {
     dropCode: (id) => ipcRenderer.invoke('evolve:dropCode', id),
     runCode: (id) => ipcRenderer.invoke('evolve:runCode', id),
     passNow: () => ipcRenderer.invoke('evolve:passNow'),
+    reviewNow: () => ipcRenderer.invoke('evolve:reviewNow'),
     openLog: () => ipcRenderer.invoke('evolve:openLog'),
   },
   handoff: {

@@ -7,6 +7,7 @@ const evDlg = $('#evolveDlg');
 let evData = null;
 const EV_KINDS = { work: 'How it works', output: 'How it writes answers', memory: 'How it uses memory' };
 const evPct = (x) => (x == null ? '–' : `${Math.round(x * 100)}`);
+const evIn = (t) => { const m = Math.max(1, Math.round((t - Date.now()) / 60e3)); return m < 60 ? `in ${m} min` : `in ${Math.round(m / 60)} h`; };
 const evWhen = (t) => (typeof hoAgo === 'function' ? hoAgo(t) : new Date(t).toLocaleString());
 const evStatus = (st) => `<span class="ev-st ev-${st}">${{ trial: 'on trial', kept: 'kept', reverted: 'reverted', removed: 'removed', queued: 'queued', running: 'running', done: 'done', failed: 'failed', dropped: 'dropped' }[st] || st}</span>`;
 
@@ -22,6 +23,14 @@ function evRender() {
   $('#evCodeMode').value = d.codeMode;
   $('#evWarn').classList.toggle('hidden', d.localReady);
   $('#evSrcWarn').classList.toggle('hidden', d.sourceOk);
+  $('#evAutonomous').checked = d.autonomous || (d.mode === 'auto' && state.settings?.evolveAutonomous !== false);
+  $('#evAutonomous').disabled = d.mode !== 'auto';
+  $('#evOpenReview').classList.toggle('hidden', !d.reviewChat);
+  const lr = d.lastReviewResult;
+  $('#evAutoState').textContent = d.mode !== 'auto' ? 'Needs Self-evolution set to Automatic.'
+    : !d.autonomous ? 'Off: it only evolves after your answers.'
+    : `While the model is loaded and you've been idle ${d.idleMin} min, it builds queued code changes and reviews itself (web research included) every ${d.reviewMin} min. `
+      + `${d.reviews} reviews so far${lr ? ` · last ${evWhen(lr.at)}${lr.ok ? '' : ' (failed)'}` : ''} · next ${d.nextReview <= Date.now() ? 'once you are idle' : evIn(d.nextReview)}.`;
   $('#evScore').innerHTML = `<div class="ev-big">${evPct(d.score)}<small>/100</small></div>
     <div class="ho-muted">Score of its last ${Math.min(20, d.answers)} answers: finished, not corrected by you, few tool errors and steps.<br>
     ${d.answers} answers measured · ${d.passes} evolution passes${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
@@ -51,7 +60,8 @@ $('#closeEvolve').onclick = () => evDlg.close();
 evDlg.addEventListener('change', async (e) => {
   if (e.target.id === 'evMode') await api.setSettings({ evolve: e.target.value });
   if (e.target.id === 'evCodeMode') await api.setSettings({ evolveCode: e.target.value });
-  if (['evMode', 'evCodeMode'].includes(e.target.id)) { state.settings = await api.getSettings(); evLoad(); }
+  if (e.target.id === 'evAutonomous') await api.setSettings({ evolveAutonomous: e.target.checked });
+  if (['evMode', 'evCodeMode', 'evAutonomous'].includes(e.target.id)) { state.settings = await api.getSettings(); evLoad(); }
 });
 
 evDlg.addEventListener('click', async (e) => {
@@ -95,6 +105,16 @@ evDlg.addEventListener('click', async (e) => {
       return evLoad();
     }
     if (t.id === 'evOpenLog') return api.evolve.openLog();
+    if (t.id === 'evOpenReview') { evDlg.close(); state.chats = await api.listChats(); selectChat(evData.reviewChat); return renderAll(); }
+    if (t.id === 'evReviewNow') {
+      const r = await api.evolve.reviewNow();
+      if (r?.error) return alert(r.error);
+      evDlg.close();
+      state.chats = await api.listChats();
+      selectChat(r.chatId);
+      state.busy.set(r.chatId, r.turnId);
+      return renderAll();
+    }
   } catch (err) {
     alert(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
   }

@@ -252,12 +252,75 @@ function htmlToText(html) {
   return (title ? `Title: ${decodeEntities(title).trim()}\n\n` : '') + text;
 }
 
+// Web search, no API key needed: Startpage (Google's index, the most exact), then DuckDuckGo, then Bing.
+// A provider that answers with a bot check is skipped, never worked around. webSearch.last says which one answered.
 async function webSearch(query, max = 8) {
+  const errors = [];
+  for (const [name, fn] of [['Startpage', searchStartpage], ['DuckDuckGo', searchDuckDuckGo], ['Bing', searchBing]]) {
+    try {
+      const res = await fn(query, max);
+      if (res.length) { webSearch.last = { provider: name, errors }; return res; }
+      errors.push(`${name}: no results`);
+    } catch (e) { errors.push(`${name}: ${e.message}`); }
+  }
+  webSearch.last = { provider: null, errors };
+  return [];
+}
+
+const cleanHtml = (h) => decodeEntities(String(h || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+
+async function searchStartpage(query, max) {
+  const r = await fetch('https://www.startpage.com/sp/search', {
+    method: 'POST', headers: { 'user-agent': UA, 'content-type': 'application/x-www-form-urlencoded', 'accept-language': 'en-US,en;q=0.9' },
+    body: new URLSearchParams({ query, cat: 'web', language: 'english' }).toString(), signal: AbortSignal.timeout(20000),
+  });
+  const html = (await r.text()).replace(/<style[\s\S]*?<\/style>/g, '');
+  if (/captcha|unusual traffic/i.test(html) && !/result-link/.test(html)) throw new Error('Startpage answered with a bot check');
+  const results = [];
+  for (const blk of html.split(/<a class="result-title result-link/).slice(1)) {
+    if (results.length >= max) break;
+    const url = decodeEntities((/href="([^"]+)"/.exec(blk) || [])[1] || '');
+    if (!/^https?:/.test(url) || /startpage\.com/.test(url)) continue;
+    const title = (/<h2[^>]*>([\s\S]*?)<\/h2>/.exec(blk) || [])[1];
+    const snip = (/<p class="description[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(blk) || [])[1];
+    results.push({ url, title: cleanHtml(title), snippet: cleanHtml(snip) });
+  }
+  return results;
+}
+
+/** Bing wraps result links as bing.com/ck/a?...&u=a1<base64url of the real URL>. */
+function bingTarget(href) {
+  const u = /[?&]u=a1([^&]+)/.exec(href);
+  if (!u) return href;
+  try { return Buffer.from(u[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch { return href; }
+}
+
+async function searchBing(query, max) {
+  const r = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=en&count=${Math.min(20, max + 5)}`, {
+    headers: { 'user-agent': UA, 'accept-language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(20000),
+  });
+  const html = await r.text();
+  const results = [];
+  for (const blk of html.split('<li class="b_algo"').slice(1)) {
+    if (results.length >= max) break;
+    const h2 = /<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(blk);
+    if (!h2) continue;
+    const url = bingTarget(decodeEntities(h2[1]));
+    if (!/^https?:/.test(url) || /bing\.com\/(aclick|ck\/a)/.test(url)) continue;
+    const snip = (/<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(blk) || /<div class="b_caption"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/.exec(blk) || [])[1];
+    results.push({ url, title: cleanHtml(h2[2]), snippet: cleanHtml(snip) });
+  }
+  if (!results.length && !/b_algo/.test(html)) throw new Error(`Bing returned no result list (HTTP ${r.status})`);
+  return results;
+}
+
+async function searchDuckDuckGo(query, max) {
   const r = await fetch('https://html.duckduckgo.com/html/', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA },
     body: new URLSearchParams({ q: query }).toString(), signal: AbortSignal.timeout(20000),
   });
   const html = await r.text();
+  if (r.status === 202 || /anomaly-modal|challenge-form/.test(html)) throw new Error('DuckDuckGo answered with a bot check');
   const results = [];
   // Each result: <a class="result__a" href=...>title</a> ... <a class="result__snippet" ...>snippet</a>
   const blocks = html.split(/<a[^>]*class="result__a"/).slice(1);
@@ -370,7 +433,8 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     }
     if (name === 'web_search') {
       const results = await webSearch(String(args.query || ''), Math.max(1, Math.min(20, Number(args.max_results) || 8)));
-      return { output: results.length ? results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n') : 'No results.' };
+      if (!results.length) return { output: `No results (${(webSearch.last?.errors || []).join('; ')}). Try other words, or fetch_url a page you know (docs, GitHub, Wikipedia).`, exitCode: 1 };
+      return { output: `(via ${webSearch.last?.provider})\n` + results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n') };
     }
     if (name === 'fetch_url') {
       if (!/^https?:\/\//i.test(String(args.url || ''))) return { output: 'Only http(s) URLs can be fetched.', exitCode: -1 };

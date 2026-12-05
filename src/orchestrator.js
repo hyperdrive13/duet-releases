@@ -901,8 +901,8 @@ class TurnRunner {
       ...(tools.length >= (Number(this.settings.agentMaxSteps) || 50) ? [`An answer used ${tools.length} tool calls (the limit).`] : []),
     ];
     ev.record({ ok: this.turn.status === 'done' && entries.every((e) => e.status !== 'error'), steps: tools.length, toolCalls: tools.length, toolErrors: errs.length,
-      ms: Date.now() - (this.turn.createdAt || Date.now()), prompt: this.prompt, chatId: this.chat.id, evolution: !!this.chat.evolution, problems });
-    if (this.chat.evolution) return;
+      ms: Date.now() - (this.turn.createdAt || Date.now()), prompt: this.prompt, chatId: this.chat.id, evolution: !!(this.chat.evolution || this.chat.evolutionReview), problems });
+    if (this.chat.evolution || this.chat.evolutionReview) return;
     if (ev.due()) this.evolvePass().catch((e) => console.error('evolution pass failed', e));
   }
 

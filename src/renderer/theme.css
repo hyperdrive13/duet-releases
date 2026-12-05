@@ -949,3 +949,8 @@ button.ml-tag { cursor: pointer; }
 .ev-add { display: flex; gap: 8px; }
 .ev-add input { flex: 1; }
 .ev-add select { width: auto; }
+.ev-auto { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.ev-auto label.check-inline { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+.ev-auto label.check-inline input { width: auto; margin: 0; }
+.ev-auto .ho-muted { flex: 1; min-width: 240px; line-height: 1.45; }
+.ev-auto .hidden { display: none; }

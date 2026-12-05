@@ -500,7 +500,13 @@
           <label>Code changes <select id="evCodeMode"><option value="idle">Run by themselves when Duet is idle</option><option value="ask">Wait for me to press Run now</option><option value="off">Never</option></select></label>
           <span class="spacer"></span>
           <button type="button" id="evPassNow" title="Review recent answers and improve yourself now">Evolve now</button>
+          <button type="button" id="evReviewNow" title="Start a full self-review now: it researches on the web, reads its own code and makes one improvement">Review now</button>
           <button type="button" class="ghost-link" id="evOpenLog">Open log</button>
+        </div>
+        <div class="ev-auto">
+          <label class="check-inline"><input type="checkbox" id="evAutonomous" /> <b>Full autonomy</b></label>
+          <span class="ho-muted" id="evAutoState"></span>
+          <button type="button" class="ghost-link" id="evOpenReview">Open its review chat</button>
         </div>
         <div class="ho-warn hidden" id="evWarn">No local model is loaded, so it can't evolve right now. Load one in Models.</div>
         <div class="ho-warn hidden" id="evSrcWarn">Duet's source folder wasn't found, so code changes can't be built. Set it in Matrix → Self-update.</div>
