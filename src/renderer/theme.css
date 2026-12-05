@@ -827,3 +827,33 @@ button.ml-tag { cursor: pointer; }
 .ctl-pane-fix, [data-mpane="control"] .check-row { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; }
 .ctl-creator { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-2); margin-top: 10px; }
 .ctl-creator textarea { font-family: monospace; font-size: 12px; }
+
+/* Settings → Logins */
+.login-box .update-line { display: flex; align-items: center; gap: 10px; }
+.login-box .update-line .spacer { flex: 1; }
+.lg-list { display: flex; flex-direction: column; gap: 6px; }
+.lg-row { border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; display: flex; flex-direction: column; gap: 4px; }
+.lg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lg-head .spacer { flex: 1; }
+.lg-head small { color: var(--muted); font-size: 12px; }
+.lg-head button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; color: var(--text); }
+.lg-head button.primary { background: var(--text); border-color: var(--text); color: #15181b; font-weight: 600; }
+.lg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.lg-row[data-state="ok"] .lg-dot { background: var(--ok); }
+.lg-row[data-state="bad"] .lg-dot { background: var(--danger); }
+.lg-row[data-state="unknown"] .lg-dot { background: #d29922; }
+.lg-word { font-size: 12.5px; color: var(--text-2); }
+.lg-row[data-state="ok"] .lg-word { color: var(--ok); }
+.lg-row[data-state="bad"] .lg-word { color: var(--danger); }
+.lg-detail, .lg-note { color: var(--muted); font-size: 12px; }
+.lg-detail.bad { color: var(--danger); }
+.lg-cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.lg-cmd small { color: var(--muted); }
+.lg-cmd code { background: rgba(255,255,255,0.05); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; font-size: 12px; user-select: all; }
+.lg-cmd .ghost-link { border: 0; background: transparent; color: var(--muted); text-decoration: underline; padding: 2px 4px; font-size: 12px; }
+.lg-token { display: flex; gap: 6px; }
+.lg-token.hidden { display: none; }
+.lg-token input { flex: 1; }
+.lg-cmd a { color: var(--text-2); text-decoration: underline; }
+.lg-row[data-state="off"] .lg-word { color: var(--muted); }
+.lg-token button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 8px; padding: 4px 12px; font-size: 12.5px; color: var(--text); }

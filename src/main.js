@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, protocol, Notif
 const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./store');
+const logins = require('./logins');
 const { TurnRunner, localSystemPrompt } = require('./orchestrator');
 const { resolveExe, checkClis, runAgy, runClaude, cleanEnv } = require('./cli');
 const providers = require('./providers');
@@ -698,6 +699,9 @@ function registerRest() {
     const pick = Object.fromEntries(['enabledModels', 'chatgptVia', 'grokVia', 'codexPath', 'grokPath'].filter((k) => k in o).map((k) => [k, o[k]]));
     return checkClis({ ...store.settings, ...pick });
   });
+  // ---- Settings → Logins ----
+  ipcMain.handle('logins:status', () => logins.status(store.settings));
+  ipcMain.handle('logins:act', (_e, id, action) => logins.act(String(id), String(action), store.settings));
   // ---- models: which are on, how they connect, API keys ----
   ipcMain.handle('models:providers', () => providers.publicList());
   ipcMain.handle('keys:status', () => keys.status());

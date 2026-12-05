@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('duet', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   checkClis: (over) => ipcRenderer.invoke('cli:check', over),
+  logins: { status: () => ipcRenderer.invoke('logins:status'), act: (id, action) => ipcRenderer.invoke('logins:act', id, action) },
   models: {
     providers: () => ipcRenderer.invoke('models:providers'),
     keyStatus: () => ipcRenderer.invoke('keys:status'),

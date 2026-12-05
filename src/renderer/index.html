@@ -235,6 +235,11 @@
     <form method="dialog" class="modal-body" id="settingsForm">
       <h2>Settings</h2>
       <div class="models-entry"><div><b>Models</b><small id="modelsSummary">Claude, Gemini and Local</small></div><button type="button" id="openModelPicker" class="small-btn">Choose models…</button></div>
+      <div class="data-box login-box" id="loginBox">
+        <div class="update-line"><b>Logins</b><span id="loginSummary">…</span><div class="spacer"></div><button type="button" id="loginRefresh" class="ghost-link">Refresh</button></div>
+        <div id="loginList" class="lg-list"></div>
+        <small class="lg-note" id="loginNote"></small>
+      </div>
       <label>Claude CLI path <small>leave blank to auto-detect</small>
         <div class="field-row"><input name="claudePath" placeholder="auto" /><button type="button" data-pick="claudePath">Browse</button></div>
       </label>
@@ -711,5 +716,6 @@
   <script src="edit-ui.js"></script>
   <script src="shell-ui.js"></script>
   <script src="models-pick-ui.js"></script>
+  <script src="logins-ui.js"></script>
 </body>
 </html>
