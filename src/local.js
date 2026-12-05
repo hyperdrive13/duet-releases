@@ -13,6 +13,27 @@ class LocalError extends Error {
   constructor(message, { hint, detail } = {}) { super(message); this.hint = hint; this.detail = detail; }
 }
 
+/** Simple string similarity (1 = identical, 0 = completely different). Used for "did you mean?" hints. */
+function similar(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const m = Math.max(a.length, b.length);
+  const dist = levenshtein(a, b);
+  return 1 - dist / m;
+}
+
+function levenshtein(a, b) {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 0; i < a.length; i++) {
+    let curr = i + 1;
+    for (let j = 0; j < b.length; j++) {
+      curr = Math.min(curr + 1, prev[j + 1] + 1, prev[j] + (a[i] !== b[j] ? 1 : 0));
+      [prev[j + 1], curr] = [curr, prev[j + 1]];
+    }
+  }
+  return prev[b.length];
+}
+
 /** Is something listening on the server's port? (Answers or not.) */
 function portOpen(url) {
   return new Promise((resolve) => {
@@ -273,7 +294,31 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       return { exitCode: r.exitCode, output: r.output || '(no output)' };
     }
     if (name === 'read_file') {
-      const text = fs.readFileSync(abs(args.path), 'utf8');
+      let text;
+      try {
+        text = fs.readFileSync(abs(args.path), 'utf8');
+      } catch (e) {
+        if (e.code === 'ENOENT') {
+          const p = abs(args.path);
+          const dir = path.dirname(p);
+          const wanted = path.basename(p).toLowerCase();
+          let hint = '';
+          try {
+            if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+              const all = fs.readdirSync(dir);
+              const scored = all.map((n) => ({
+                name: n,
+                score: similar(wanted, n.toLowerCase())
+              })).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
+              if (scored.length) {
+                hint = `\nSimilar names in ${dir}:\n${scored.map((s) => `  ${s.name}`).join('\n')}`;
+              }
+            }
+          } catch { /* ignore */ }
+          return { output: `File not found: ${p}${hint}`, exitCode: 1 };
+        }
+        throw e;
+      }
       const lines = text.split(/\r?\n/);
       const from = Math.max(1, Number(args.offset) || 1);
       const count = Math.max(1, Math.min(4000, Number(args.limit) || 400));
