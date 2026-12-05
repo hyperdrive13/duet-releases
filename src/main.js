@@ -57,6 +57,33 @@ const pendingApprovals = new Map(); // tool id -> resolve(boolean)
 let learning = null; // running 'learn from Gemini history' job
 let learningClaude = null; // running 'learn from Claude history' job
 const running = new Map(); // turnId -> TurnRunner
+let evolution = null;           // self-evolution engine (evolve.js)
+let lastUserTurnAt = Date.now(); // the last message you sent (code evolution waits for Duet to be idle)
+
+/** Starts the next self-evolution code change in its own chat. force = an id the user chose to run now. */
+function runEvolutionCode(force = null) {
+  if (!evolution || !selfupdate.available()) return force ? { error: 'Duet\'s source folder was not found (Matrix → Self-update).' } : null;
+  if (running.size) return force ? { error: 'Wait until the current answer finishes.' } : null;
+  if (!local?.configured()) return force ? { error: 'Load a local model first.' } : null;
+  const c = evolution.nextCode({ idleMs: Date.now() - lastUserTurnAt, force });
+  if (!c) return force ? { error: 'Nothing to run.' } : null;
+  const chat = createChat();
+  chat.title = `Self-evolution: ${c.goal}`.slice(0, 100);
+  chat.titleByUser = true;
+  chat.evolution = c.id;
+  store.saveChats();
+  evolution.codeStarted(c.id, chat.id);
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.codePrompt(c), participants: ['local'] });
+  emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
+  return { ...res, chatId: chat.id };
+}
+
+/** Evolution panel → "Evolve now": one evolution pass outside a turn. */
+async function evolveNow() {
+  if (!local?.configured()) throw new Error('Load a local model first.');
+  const ask = async (system, prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+  return evolution.pass(ask);
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -411,7 +438,15 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       retry,
     });
     running.set(runner.turn.id, runner);
-    (retry ? runner.runRetry() : runner.run()).finally(() => { running.delete(runner.turn.id); refreshLocalBriefing(); });
+    if (!chat.evolution) lastUserTurnAt = Date.now();
+    (retry ? runner.runRetry() : runner.run()).finally(() => {
+      running.delete(runner.turn.id);
+      refreshLocalBriefing();
+      if (chat.evolution) {
+        const last = runner.turn.entries.filter((e) => e.model === 'local').at(-1);
+        evolution?.codeEnded(chat.id, runner.turn.status === 'done' && last?.status !== 'error', String(last?.error?.message || last?.text || '').slice(-400));
+      }
+    });
     return { turnId: runner.turn.id, turn: runner.turn, title: chat.title };
   }
 }
@@ -746,6 +781,16 @@ Continue this work from the Next step. Do it yourself with your tools, check the
     return { chatId: chat.id, prompt };
   });
   ipcMain.handle('handoff:dismiss', (_e, file) => { handoff.archive(file); return handoff.inbox(); });
+  // ---- self-evolution (Evolution panel) ----
+  ipcMain.handle('evolve:status', () => ({ ...evolution.status(), busy: running.size > 0, sourceOk: selfupdate.available(), localReady: !!local?.configured() }));
+  ipcMain.handle('evolve:revert', (_e, id) => evolution.revert(String(id), 'reverted by you'));
+  ipcMain.handle('evolve:removeRule', (_e, id) => evolution.removeRule(String(id), 'removed by you'));
+  ipcMain.handle('evolve:addRule', (_e, { kind, text }) => evolution.addRule({ kind, text, why: 'added by you' }, 'you'));
+  ipcMain.handle('evolve:proposeCode', (_e, goal) => evolution.proposeCode({ goal, why: 'asked by you' }, 'you'));
+  ipcMain.handle('evolve:dropCode', (_e, id) => evolution.dropCode(String(id)));
+  ipcMain.handle('evolve:runCode', (_e, id) => runEvolutionCode(String(id)));
+  ipcMain.handle('evolve:passNow', () => evolveNow());
+  ipcMain.handle('evolve:openLog', () => shell.openPath(evolution.logFile));
   ipcMain.handle('handoff:openInbox', () => { require('fs').mkdirSync(handoff.inboxDir(), { recursive: true }); return shell.openPath(handoff.inboxDir()); });
 
   // ---- Settings → Logins ----
@@ -904,6 +949,11 @@ app.whenReady().then(() => {
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
   selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings });
   selfupdate.installSkill(brain.dir);
+  // Self-evolution: rules, own settings and code changes, each a scored trial (kept only if it helps).
+  evolution = new (require('./evolve').Evolution)({ dir: path.join(brain.dir, 'evolution'), getSettings: () => store.settings,
+    saveSettings: (p) => { const s = store.saveSettings(p); emit({ type: 'settings-changed' }); return s; }, emit });
+  brain.evolve = evolution;
+  require('./evolve').installSkill(brain.dir);
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
@@ -935,10 +985,20 @@ app.whenReady().then(() => {
     selfupdate.markHealthy(app.getVersion());
     try {
       const f = path.join(app.getPath('userData'), 'self-update.json');
-      const r = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+      const r = JSON.parse(require('fs').readFileSync(f, 'utf8').replace(/^﻿/, ''));
       if (!r.shown) { emit({ type: 'self-update-result', result: r }); r.shown = true; require('fs').writeFileSync(f, JSON.stringify(r)); }
     } catch { /* no update yet */ }
+    // A self-evolution code run that restarted Duet (apply) ends here: the updater's result says how it went.
+    try {
+      const r = selfupdate.readResult();
+      for (const c of evolution.data.code.filter((x) => x.status === 'running')) {
+        const applied = r && new Date(r.at).getTime() > c.startedAt;
+        evolution.codeEnded(c.chatId, !!(applied && r.ok), applied ? (r.ok ? 'applied' : `rolled back: ${r.reason || ''}`) : 'Duet closed before it finished');
+      }
+    } catch { /* nothing running */ }
   }, 3000));
+  // Self-evolution code changes run in the background when Duet has been idle a while (Evolution panel → mode).
+  setInterval(() => { try { runEvolutionCode(); } catch (e) { console.error('evolution code run failed', e.message); } }, 120e3);
   quick = setupQuick({
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },

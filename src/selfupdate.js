@@ -51,7 +51,7 @@ const installedAsar = () => path.join(process.resourcesPath || '', 'app.asar');
 function available() { return fs.existsSync(path.join(appDir(), 'package.json')) && fs.existsSync(path.join(appDir(), 'src')); }
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const git = (...args) => execFileSync('git', ['-C', appDir(), ...args], { encoding: 'utf8', windowsHide: true, timeout: 60000 }).trim();
-const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch { return null; } };
 
 /** Every .js under src must parse (CommonJS modules and renderer scripts alike). */
 function syntaxCheck() {

@@ -56,6 +56,12 @@ const MX_ROWS = [
   ['Hand-off', 'limitWarnPct', 'First limit warning at (%)', 'int', 80, NEXT, ''],
   ['Identity', 'nameMinDays', 'Name: at least days together', 'int', 7, NEXT, 'It chooses its own name over time; never sooner than this.'],
   ['Identity', 'nameMinReplies', 'Name: at least replies', 'int', 30, NEXT, 'Plus a random 0–20 more.'],
+  ['Evolution', 'evolve', 'Self-evolution', 'select', 'auto', NEXT, 'auto = it reviews itself every few answers; tool = only when it decides to mid-answer.', sel('auto', 'tool', 'off')],
+  ['Evolution', 'evolveEvery', 'Evolution pass every N answers', 'int', 6, NEXT, ''],
+  ['Evolution', 'evolveTrial', 'Answers a change is measured over', 'int', 8, NEXT, 'Then it is kept, or undone if the score fell.'],
+  ['Evolution', 'evolveCode', 'Code changes', 'select', 'idle', NEXT, 'idle = run by themselves when Duet is idle; ask = you press Run now.', sel('idle', 'ask', 'off')],
+  ['Evolution', 'evolveIdleMin', 'Idle minutes before a code change runs', 'int', 10, NEXT, ''],
+  ['Evolution', 'evolveCodePerDay', 'Code changes it starts per day', 'int', 2, NEXT, ''],
   ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
 ];
 

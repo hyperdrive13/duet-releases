@@ -93,6 +93,7 @@ function actionLog(tools = []) {
     const a = t.args || {};
     const failed = t.status === 'error' || (t.exitCode != null && t.exitCode !== 0);
     if (t.name === 'write_file') lines.push(`- wrote ${a.path}${failed ? ' (FAILED)' : ''}`);
+    else if (t.name === 'duet_evolve') lines.push(`- duet_evolve ${a.action || ''}${a.key ? ` ${a.key}=${a.value}` : ''}${a.text ? `: ${String(a.text).slice(0, 100)}` : ''}${failed ? ' (FAILED)' : ''}`);
     else if (t.name === 'edit_file') lines.push(`- edited ${a.path}${failed ? ' (FAILED: nothing changed)' : ''}`);
     else if (t.name === 'run_command') lines.push(`- ran \`${String(a.command || '').replace(/\s+/g, ' ').slice(0, 160)}\` → ${failed ? `failed (exit ${t.exitCode ?? '?'})` : 'ok'}`);
     else if (t.name === 'read_file' || t.name === 'list_dir') lines.push(`- looked at ${a.path}`);
@@ -143,6 +144,9 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     cfg.tools === 'off' ? '' : ENGINEER_SECTION,
     cfg.tools !== 'off' && require('./selfupdate').available() ? `## Updating Duet itself
 Duet's own source code is at ${require('./selfupdate').appDir()} (a git repo). You can improve Duet itself: change its source, then use duet_self_update (build, then apply; it restarts Duet and rolls back by itself if the new version won't start). Follow your updating-duet skill.` : '',
+    cfg.tools !== 'off' && brain?.evolve && brain.evolve.mode() !== 'off' ? `## Evolving yourself
+You evolve over time: when you notice a problem in how you work, answer or remember (a failed tool call, the user correcting you, too many steps), fix its cause with duet_evolve (rules, your own settings, or a change to Duet's code). Duet scores every change and keeps only what helps. Follow your evolving-yourself skill.` : '',
+    brain?.evolve ? brain.evolve.promptSection() : '',
     `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
     // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
     useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
@@ -405,7 +409,7 @@ class TurnRunner {
   /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry. */
   headToolDefs() {
     const su = require('./selfupdate');
-    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : [])];
+    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : []), ...(this.brain?.evolve && this.brain.evolve.mode() !== 'off' ? [require('./evolve').TOOL_DEF] : [])];
   }
 
   localSystem(takingOverFor) {
@@ -598,6 +602,7 @@ class TurnRunner {
   async agentTool(name, args, entry) {
     try {
       if (name === 'duet_self_update') return await require('./selfupdate').run(args);
+      if (name === 'duet_evolve') { const r = await this.brain.evolve.run(args); if (args.action && args.action !== 'status') this.emit({ type: 'evolve-changed' }); return r; }
       if (this.brain?.strand && ['search_memory', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
@@ -872,6 +877,7 @@ class TurnRunner {
     this.chat.updatedAt = Date.now();
     this.save();
     this.send('turn-done', { status: this.turn.status });
+    if (this.participants.has('local') && this.useBrain && this.brain?.evolve) { try { this.evolveAfterTurn(); } catch (e) { console.error('evolution failed', e); } }
     if (this.turn.status === 'done' && this.participants.has('local') && this.useBrain) {
       const usedTools = this.turn.entries.some((e) => e.model === 'local' && e.tools?.some((t) => t.status === 'done'));
       if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
@@ -880,6 +886,34 @@ class TurnRunner {
       const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
       if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
     }
+  }
+
+  /** Scores the local model's answer for self-evolution, and every few answers runs an evolution pass in the background. */
+  evolveAfterTurn() {
+    const ev = this.brain.evolve;
+    const entries = this.turn.entries.filter((e) => e.model === 'local' && e.kind !== 'activity');
+    if (!entries.length || this.turn.status === 'stopped') return;
+    const tools = entries.flatMap((e) => e.tools || []);
+    const errs = tools.filter((t) => t.status === 'error');
+    const problems = [
+      ...errs.slice(-3).map((t) => `Tool ${t.name} failed (${JSON.stringify(t.args || {}).slice(0, 200)}): ${String(t.output || '').slice(0, 300)}`),
+      ...entries.filter((e) => e.status === 'error').map((e) => `An answer failed: ${String(e.error?.message || e.text || '').slice(-300)}`),
+      ...(tools.length >= (Number(this.settings.agentMaxSteps) || 50) ? [`An answer used ${tools.length} tool calls (the limit).`] : []),
+    ];
+    ev.record({ ok: this.turn.status === 'done' && entries.every((e) => e.status !== 'error'), steps: tools.length, toolCalls: tools.length, toolErrors: errs.length,
+      ms: Date.now() - (this.turn.createdAt || Date.now()), prompt: this.prompt, chatId: this.chat.id, evolution: !!this.chat.evolution, problems });
+    if (this.chat.evolution) return;
+    if (ev.due()) this.evolvePass().catch((e) => console.error('evolution pass failed', e));
+  }
+
+  async evolvePass() {
+    const act = this.activity(`${this.localLabel()} is evolving: reviewing how its recent answers went`, { model: 'local' });
+    try {
+      const ask = async (system, prompt) => require('./local').cleanModelText((await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+      const done = await this.brain.evolve.pass(ask);
+      this.emit({ type: 'evolve-changed', pass: done });
+      return done;
+    } finally { act.end(); }
   }
 
   async strandPass() {

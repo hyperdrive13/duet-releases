@@ -19,6 +19,17 @@ contextBridge.exposeInMainWorld('duet', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   checkClis: (over) => ipcRenderer.invoke('cli:check', over),
+  evolve: {
+    status: () => ipcRenderer.invoke('evolve:status'),
+    revert: (id) => ipcRenderer.invoke('evolve:revert', id),
+    removeRule: (id) => ipcRenderer.invoke('evolve:removeRule', id),
+    addRule: (kind, text) => ipcRenderer.invoke('evolve:addRule', { kind, text }),
+    proposeCode: (goal) => ipcRenderer.invoke('evolve:proposeCode', goal),
+    dropCode: (id) => ipcRenderer.invoke('evolve:dropCode', id),
+    runCode: (id) => ipcRenderer.invoke('evolve:runCode', id),
+    passNow: () => ipcRenderer.invoke('evolve:passNow'),
+    openLog: () => ipcRenderer.invoke('evolve:openLog'),
+  },
   handoff: {
     status: () => ipcRenderer.invoke('handoff:status'),
     setLevel: (model, pct) => ipcRenderer.invoke('handoff:setLevel', model, pct),

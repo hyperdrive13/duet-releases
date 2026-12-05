@@ -118,7 +118,14 @@ class Store {
       compactKeep: 4,             // newest messages kept word for word when compacting
       historyClip: 8000,
       recapChars: 24000,          // most characters of a chat's earlier messages a model gets when it joins (Matrix)
-      duetSourceDir: '',          // Duet's own source (build folder with app, stage, dist) for self-update; blank = DocumentsDuet-build          // characters kept per stored message
+      duetSourceDir: '',          // Duet's own source (build folder with app, stage, dist) for self-update; blank = Documents\Duet-build
+      // Self-evolution (Evolution panel): the local model changes its own rules, settings and code; each change is a scored trial
+      evolve: 'auto',             // 'auto' = it evolves by itself | 'tool' = only when it decides to mid-answer | 'off'
+      evolveEvery: 6,             // answers between evolution passes
+      evolveTrial: 8,             // answers a change is measured over before it is kept or reverted
+      evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
+      evolveIdleMin: 10,          // minutes without a message from you before a code change may run
+      evolveCodePerDay: 2,        // most code changes it starts by itself per day
       contextBudget: 20000,       // memory briefing bytes for Gemini
       contextBudgetBig: 90000,    // memory briefing bytes for the other models
       // The Möbius strand (memory core)

@@ -30,6 +30,9 @@
       <button class="rail-btn" id="openMatrix" title="Matrix: every model and internal setting in one grid">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/></svg><span class="rail-label">Matrix</span>
       </button>
+      <button class="rail-btn" id="openEvolve" title="Evolution: your model improving its own rules, settings, memory and code">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9M8.5 6.5h7M8.5 17.5h7"/></svg><span class="rail-label">Evolution</span>
+      </button>
       <button class="rail-btn" id="openHandoff" title="Hand-off: when a paid model runs low, the local model takes over">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h11l-3-3M20 16H9l3 3"/></svg><span class="rail-label">Hand-off</span><span class="rail-badge" id="handoffCount"></span>
       </button>
@@ -483,6 +486,37 @@
     </div>
   </dialog>
 
+  <dialog class="modal brain-modal evolve-modal" id="evolveDlg">
+    <div class="brain-wrap">
+      <header class="brain-head">
+        <h2>Evolution</h2>
+        <p class="brain-sub">Your model improves itself: the rules it works by, how it writes answers and uses its memory, its own settings, and Duet's code. Every change is a trial; Duet keeps it only if its answers score as well or better, and undoes it otherwise.</p>
+        <button class="icon-btn brain-close" id="closeEvolve" title="Close">×</button>
+      </header>
+      <section class="tab-pane ho-body ev-body">
+        <div class="ev-modes">
+          <label>Self-evolution <select id="evMode"><option value="auto">Automatic: reviews itself every few answers</option><option value="tool">Only when it decides to, mid-answer</option><option value="off">Off</option></select></label>
+          <label>Code changes <select id="evCodeMode"><option value="idle">Run by themselves when Duet is idle</option><option value="ask">Wait for me to press Run now</option><option value="off">Never</option></select></label>
+          <span class="spacer"></span>
+          <button type="button" id="evPassNow">Evolve now</button>
+          <button type="button" class="ghost-link" id="evOpenLog">Open log</button>
+        </div>
+        <div class="ho-warn hidden" id="evWarn">No local model is loaded, so it can't evolve right now. Load one in Models.</div>
+        <div class="ho-warn hidden" id="evSrcWarn">Duet's source folder wasn't found, so code changes can't be built. Set it in Matrix → Self-update.</div>
+        <div class="ev-score" id="evScore"></div>
+        <h3>Rules it wrote for itself</h3>
+        <div class="ev-list" id="evRules"></div>
+        <div class="ev-add"><select id="evRuleKind"><option value="work">How it works</option><option value="output">How it writes answers</option><option value="memory">How it uses memory</option></select><input id="evRuleText" placeholder="Add a rule of your own, e.g. Keep answers under 10 lines unless I ask for detail" /><button type="button" id="evAddRule">Add</button></div>
+        <h3>Settings it tuned</h3>
+        <div class="ev-list" id="evTunes"></div>
+        <h3>Changes to Duet's code</h3>
+        <div class="ev-list" id="evCode"></div>
+        <div class="ev-add"><input id="evCodeText" placeholder="Ask it to change Duet, e.g. Show tokens per second in the chat header" /><button type="button" id="evAddCode">Queue</button></div>
+        <small class="ho-muted">Code changes run in their own "Self-evolution" chat: it edits Duet's source, builds, and applies. Duet restarts with the change and rolls back by itself if the new version won't start.</small>
+      </section>
+    </div>
+  </dialog>
+
   <dialog class="modal brain-modal handoff-modal" id="handoffDlg">
     <div class="brain-wrap">
       <header class="brain-head">
@@ -776,5 +810,6 @@
   <script src="logins-ui.js"></script>
   <script src="handoff-ui.js"></script>
   <script src="matrix-ui.js"></script>
+  <script src="evolve-ui.js"></script>
 </body>
 </html>
