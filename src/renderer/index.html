@@ -27,6 +27,9 @@
       <button class="rail-btn" id="openModels" title="Your local model, hand-off and access">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><path d="M9.5 9.5h5v5h-5zM9 2.5V5M15 2.5V5M9 19v2.5M15 19v2.5M2.5 9H5M2.5 15H5M19 9h2.5M19 15h2.5"/></svg><span class="rail-label">Models</span>
       </button>
+      <button class="rail-btn" id="openMatrix" title="Matrix: every model and internal setting in one grid">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/></svg><span class="rail-label">Matrix</span>
+      </button>
       <button class="rail-btn" id="openHandoff" title="Hand-off: when a paid model runs low, the local model takes over">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h11l-3-3M20 16H9l3 3"/></svg><span class="rail-label">Hand-off</span><span class="rail-badge" id="handoffCount"></span>
       </button>
@@ -452,6 +455,34 @@
     </div>
   </dialog>
 
+  <dialog class="modal brain-modal matrix-modal" id="matrixDlg">
+    <div class="brain-wrap">
+      <header class="brain-head">
+        <h2>Matrix</h2>
+        <p class="brain-sub">Every setting that shapes how your model thinks, works and remembers, in one grid. Sampling has a column per role; blank means default.</p>
+        <button class="icon-btn brain-close" id="closeMatrix" title="Close">×</button>
+        <div class="mx-bar">
+          <input id="mxSearch" type="search" placeholder="Search settings…" />
+          <label class="check-inline"><input type="checkbox" id="mxChanged" /> Changed only</label>
+          <div class="spacer"></div>
+          <span class="mx-dirty" id="mxDirty"></span>
+          <button type="button" id="mxImport" class="ghost-link">Import</button>
+          <button type="button" id="mxExport" class="ghost-link">Export</button>
+          <button type="button" id="mxSave">Save</button>
+          <button type="button" id="mxSaveRestart">Save and restart model</button>
+        </div>
+        <div class="mx-groups" id="mxGroups"></div>
+      </header>
+      <section class="tab-pane mx-body">
+        <table class="mx-table">
+          <thead><tr id="mxHead"></tr></thead>
+          <tbody id="mxBody"></tbody>
+        </table>
+        <div class="mx-add"><input id="mxFlagName" list="mxFlagList" placeholder="Add a llama-server option, e.g. --top-k" spellcheck="false" /><datalist id="mxFlagList"></datalist><button type="button" id="mxAddFlag">Add option</button></div>
+      </section>
+    </div>
+  </dialog>
+
   <dialog class="modal brain-modal handoff-modal" id="handoffDlg">
     <div class="brain-wrap">
       <header class="brain-head">
@@ -744,5 +775,6 @@
   <script src="models-pick-ui.js"></script>
   <script src="logins-ui.js"></script>
   <script src="handoff-ui.js"></script>
+  <script src="matrix-ui.js"></script>
 </body>
 </html>

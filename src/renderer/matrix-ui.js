@@ -1,0 +1,239 @@
+/* Matrix (left rail): one grid for how the local model and Duet's internals behave.
+   Rows are settings, grouped; sampling rows have a column per role (Head = replies and agents, Background =
+   reflection, titles, summaries); everything else has one value. Blank = default. Each row says when a change takes
+   effect. Search, group filter, changed-only, per-cell reset, save, save-and-restart, export and import.
+   Uses app.js globals ($, esc, api, state, toast). Top-level names start with "mx". */
+'use strict';
+
+const mxDlg = $('#matrixDlg');
+const MX_ROLES = [['head', 'Head', 'replies, tools and agents'], ['background', 'Background', 'reflection, titles, summaries']];
+const NEXT = 'next reply';
+const RESTART = 'restart model';
+const AT_START = 'next Duet start';
+const sel = (...o) => o; // choice lists
+
+/* [group, path, label, type, default, effect, hint, choices]  type: number | int | bool | text | select | json */
+const MX_ROWS = [
+  ['Model & server', 'localCtx', 'Context length (tokens)', 'int', 32768, RESTART, 'How much the model can read at once (both slots share it with kv-unified).'],
+  ['Model & server', 'llamaSlots', 'Server slots', 'int', 2, RESTART, 'Parallel slots; background jobs use the second.'],
+  ['Model & server', 'localBatch', 'Batch size', 'int', 8192, RESTART, 'Prompt tokens processed per batch.'],
+  ['Model & server', 'localUbatch', 'Micro-batch size', 'int', 2048, RESTART, 'Physical batch on the GPU.'],
+  ['Model & server', 'localThreads', 'CPU threads', 'int', Math.max(1, Math.floor((navigator.hardwareConcurrency || 8) / 2)), RESTART, 'Default: half the CPU threads.'],
+  ['Model & server', 'localFlashAttn', 'Flash attention', 'select', 'on', RESTART, 'Faster attention with less memory.', sel('on', 'off', 'auto')],
+  ['Model & server', 'localKvType', 'KV cache type', 'select', 'f16', RESTART, 'f16 keeps full quality; q8_0 halves the memory.', sel('f16', 'q8_0', 'q4_0', 'bf16')],
+  ['Model & server', 'localMlock', 'Lock model in RAM', 'bool', true, RESTART, 'Stops Windows paging the model out.'],
+  ['Model & server', 'localVision', 'Load vision', 'bool', true, RESTART, 'Load the model\'s image reader when it has one.'],
+  ['Model & server', 'localAutoLoad', 'Load when Duet starts', 'bool', false, AT_START, 'The model is ready as soon as Duet opens.'],
+  ['Model & server', 'releaseOnQuit', 'Unload when Duet closes', 'bool', true, NEXT, 'Frees the GPU when Duet closes.'],
+  ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
+  ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 50, NEXT, 'Tool calls the head model may make for one answer.'],
+  ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 25, NEXT, 'Limit for each agent run.'],
+  ['Agent behaviour', 'localSelfCheck', 'Self-check before answering', 'bool', true, NEXT, 'It questions its draft (against its real action log) before you see it.'],
+  ['Agent behaviour', 'selfCheckSteps', 'Self-check tool steps', 'int', 15, NEXT, 'Tool calls the self-check may use.'],
+  ['Agent behaviour', 'localReflect', 'Reflect on what it learns', 'bool', true, NEXT, 'Every few replies it notes what it learned about you.'],
+  ['Agent behaviour', 'localReflectEvery', 'Reflect every N replies', 'int', 5, NEXT, ''],
+  ['Agent behaviour', 'compactRatio', 'Compact history at (share of context)', 'number', 0.5, NEXT, 'History is summarised once it fills this share.'],
+  ['Agent behaviour', 'compactKeep', 'Messages kept word for word', 'int', 4, NEXT, 'Newest messages kept when compacting.'],
+  ['Agent behaviour', 'historyClip', 'Characters kept per message', 'int', 8000, NEXT, ''],
+  ['Agent behaviour', 'recapChars', 'Catch-up size in long chats (chars)', 'int', 24000, NEXT, 'How much of a long chat a model gets when it joins it.'],
+  ['Memory', 'memoryMode', 'Memory mode', 'select', 'recall', NEXT, 'recall = core memories always, the rest recalled per message; full = every memory every time.', sel('recall', 'full')],
+  ['Memory', 'memoryRecallK', 'Memories recalled per message', 'int', 6, NEXT, ''],
+  ['Memory', 'memoryRecallBytes', 'Recall size (bytes)', 'int', 6000, NEXT, ''],
+  ['Memory', 'contextBudgetBig', 'Memory briefing size (bytes)', 'int', 90000, NEXT, 'Local, Claude, ChatGPT and Grok.'],
+  ['Memory', 'contextBudget', 'Gemini briefing size (bytes)', 'int', 20000, NEXT, ''],
+  ['Memory', 'memoryHalfLifeDays', 'Unused memory half-life (days)', 'int', 30, NEXT, ''],
+  ['Memory', 'memoryLoop', 'Background memory loop', 'bool', true, NEXT, 'Distils skills, folds duplicates, commits the brain.'],
+  ['Memory', 'memoryLoopEvery', 'Loop every N replies', 'int', 3, NEXT, ''],
+  ['Memory', 'memoryCrossing', 'Share proven memories with every model', 'bool', true, NEXT, ''],
+  ['Memory', 'memoryCap', 'Memory cap', 'int', 400, NEXT, 'Above this, the weakest are marked #fading.'],
+  ['Hand-off', 'failover', 'Hand off automatically', 'bool', true, NEXT, 'Paid models near their limit pass work to the local model.'],
+  ['Hand-off', 'handoffAt.claude', 'Claude hands off at (%)', 'int', 90, NEXT, '0 = only when it really runs out.'],
+  ['Hand-off', 'handoffAt.gemini', 'Gemini hands off at (%)', 'int', 90, NEXT, ''],
+  ['Hand-off', 'handoffAt.chatgpt', 'ChatGPT hands off at (%)', 'int', 90, NEXT, ''],
+  ['Hand-off', 'handoffAt.grok', 'Grok hands off at (%)', 'int', 90, NEXT, ''],
+  ['Hand-off', 'compactChars', 'Brief written above (chars)', 'int', 12000, NEXT, 'Shorter chats are handed over word for word.'],
+  ['Hand-off', 'capacityCooldownMin', 'Skip a model after a limit error (min)', 'int', 60, NEXT, ''],
+  ['Hand-off', 'limitWarnPct', 'First limit warning at (%)', 'int', 80, NEXT, ''],
+  ['Identity', 'nameMinDays', 'Name: at least days together', 'int', 7, NEXT, 'It chooses its own name over time; never sooner than this.'],
+  ['Identity', 'nameMinReplies', 'Name: at least replies', 'int', 30, NEXT, 'Plus a random 0–20 more.'],
+  ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
+];
+
+const mx = { rows: [], vals: {}, orig: {}, req: [], flags: null, group: 'All', q: '', changedOnly: false };
+const mxGet = (obj, p) => p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+
+function mxBuild() {
+  const s = state.settings || {};
+  mx.rows = [];
+  for (const r of mx.req) mx.rows.push({ group: 'Sampling', key: r[1], label: r[1], sub: r[0], type: r[2] === 'int' ? 'int' : r[2], def: '', effect: NEXT, hint: r[3], roles: true });
+  for (const [group, key, label, type, def, effect, hint, choices] of MX_ROWS) mx.rows.push({ group, key, label, type, def, effect, hint, choices });
+  // llama-server options you have set, plus a row to add one.
+  for (const [k, v] of Object.entries(s.llamaFlags || {})) mx.rows.push({ group: 'Server options', key: `llamaFlags.${k}`, label: k, type: typeof v === 'boolean' ? 'bool' : 'text', def: '', effect: RESTART, hint: mx.flags?.find((f) => f.key === k)?.desc || '', flag: true });
+  mx.vals = {};
+  for (const r of mx.rows) {
+    if (r.roles) for (const [role] of MX_ROLES) mx.vals[`llamaRequest.${role}.${r.key}`] = mxGet(s, `llamaRequest.${role}.${r.key}`) ?? '';
+    else {
+      let v = mxGet(s, r.key);
+      if (r.key.startsWith('handoffAt.') && (v == null || v === '')) v = '';
+      mx.vals[r.key] = v ?? '';
+    }
+  }
+  mx.orig = { ...mx.vals };
+}
+
+function mxCell(path, r) {
+  const v = mx.vals[path];
+  const changed = String(v) !== String(mx.orig[path]);
+  const set = v !== '' && v != null;
+  let input;
+  if (r.type === 'bool') {
+    input = `<select data-mx="${esc(path)}"><option value="">Default${r.def !== '' ? ` (${r.def ? 'on' : 'off'})` : ''}</option><option value="true"${v === true || v === 'true' ? ' selected' : ''}>On</option><option value="false"${v === false || v === 'false' ? ' selected' : ''}>Off</option></select>`;
+  } else if (r.type === 'select') {
+    input = `<select data-mx="${esc(path)}"><option value="">Default (${esc(r.def)})</option>${r.choices.map((c) => `<option${String(v) === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  } else {
+    const shown = typeof v === 'object' && v !== null ? JSON.stringify(v) : v;
+    input = `<input data-mx="${esc(path)}" ${r.type === 'int' || r.type === 'number' ? 'type="number" step="any"' : 'type="text" spellcheck="false"'} value="${esc(shown)}" placeholder="${esc(r.def === '' ? 'default' : r.def)}" />`;
+  }
+  return `<td class="mx-cell${set ? ' set' : ''}${changed ? ' changed' : ''}">${input}${set ? `<button type="button" class="mx-reset" data-reset="${esc(path)}" title="Back to default">↺</button>` : ''}</td>`;
+}
+
+function mxRender() {
+  const q = mx.q.toLowerCase();
+  const groups = ['All', ...new Set(mx.rows.map((r) => r.group))];
+  $('#mxGroups').innerHTML = groups.map((g) => `<button type="button" data-group="${esc(g)}" class="${g === mx.group ? 'active' : ''}">${esc(g)}</button>`).join('');
+  const rows = mx.rows.filter((r) => {
+    if (mx.group !== 'All' && r.group !== mx.group) return false;
+    if (q && !`${r.group} ${r.sub || ''} ${r.label} ${r.key} ${r.hint}`.toLowerCase().includes(q)) return false;
+    if (mx.changedOnly) {
+      const paths = r.roles ? MX_ROLES.map(([role]) => `llamaRequest.${role}.${r.key}`) : [r.key];
+      if (!paths.some((p) => mx.vals[p] !== '' && mx.vals[p] != null)) return false;
+    }
+    return true;
+  });
+  let last = '';
+  const body = rows.map((r) => {
+    const head = r.group + (r.sub ? ` · ${r.sub}` : '') !== last ? `<tr class="mx-group"><th colspan="4">${esc(r.group)}${r.sub ? ` · ${esc(r.sub)}` : ''}</th></tr>` : '';
+    last = r.group + (r.sub ? ` · ${r.sub}` : '');
+    const cells = r.roles ? MX_ROLES.map(([role]) => mxCell(`llamaRequest.${role}.${r.key}`, r)).join('') : mxCell(r.key, r).replace('<td class="mx-cell', '<td colspan="2" class="mx-cell');
+    return `${head}<tr><td class="mx-name"><b>${esc(r.label)}</b>${r.roles || r.flag ? '' : ` <code>${esc(r.key)}</code>`}${r.hint ? `<small>${esc(r.hint)}</small>` : ''}</td>${cells}<td class="mx-effect">${esc(r.effect)}</td></tr>`;
+  }).join('');
+  $('#mxBody').innerHTML = body || '<tr><td colspan="4" class="mx-empty">Nothing matches.</td></tr>';
+  $('#mxHead').innerHTML = rows.some((r) => r.roles)
+    ? '<th>Setting</th><th>Head <small>replies, tools, agents</small></th><th>Background <small>reflection, titles, summaries</small></th><th>Takes effect</th>'
+    : '<th>Setting</th><th colspan="2">Value</th><th>Takes effect</th>';
+  const n = Object.keys(mx.vals).filter((k) => String(mx.vals[k]) !== String(mx.orig[k])).length;
+  $('#mxDirty').textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
+  $('#mxSave').classList.toggle('primary', !!n);
+}
+
+function mxCoerce(path, raw) {
+  const r = mx.rows.find((x) => path === x.key || path.endsWith(`.${x.key}`) && x.roles);
+  if (raw === '' || raw == null) return '';
+  if (r?.type === 'bool') return raw === 'true' || raw === true;
+  if (r?.type === 'int' || r?.type === 'number') { const n = Number(raw); return Number.isFinite(n) ? n : raw; }
+  if (r?.flag) return raw === 'true' ? true : raw === 'false' ? false : raw;
+  return raw;
+}
+
+/** The settings patch for what changed. Blank = default: sampling fields and server options are removed, other settings get their default. */
+function mxPatch() {
+  const s = state.settings || {};
+  const patch = {};
+  const nested = { llamaRequest: JSON.parse(JSON.stringify(s.llamaRequest || { head: {}, background: {} })), llamaFlags: { ...(s.llamaFlags || {}) }, handoffAt: { ...(s.handoffAt || {}) } };
+  const touched = new Set();
+  let restart = false;
+  for (const [p, v] of Object.entries(mx.vals)) {
+    if (String(v) === String(mx.orig[p])) continue;
+    const row = mx.rows.find((x) => p === x.key || (x.roles && p.endsWith(`.${x.key}`)));
+    if (row?.effect === RESTART) restart = true;
+    const parts = p.split('.');
+    if (parts[0] in nested) {
+      touched.add(parts[0]);
+      let o = nested[parts[0]];
+      for (const k of parts.slice(1, -1)) o = o[k] ||= {};
+      const leaf = parts[parts.length - 1];
+      if (v === '') delete o[leaf]; else o[leaf] = v;
+    } else patch[p] = v === '' ? (row?.def ?? '') : v;
+  }
+  for (const k of touched) patch[k] = nested[k];
+  return { patch, restart };
+}
+
+async function mxSave(restartNow) {
+  const { patch, restart } = mxPatch();
+  if (!Object.keys(patch).length) return toast('Nothing changed.');
+  state.settings = await api.setSettings(patch);
+  mxBuild();
+  mxRender();
+  if (restartNow && restart) {
+    try { await api.control.restart(); toast('Saved, and the model restarted with the new settings.'); } catch (e) { toast(String(e.message || e)); }
+  } else toast(restart ? 'Saved. Server settings apply when the model next loads, or use Save and restart model.' : 'Saved. Applies from the next reply.');
+}
+
+async function openMatrix() {
+  if (!mxDlg.open) mxDlg.showModal();
+  state.settings = await api.getSettings();
+  if (!mx.req.length || !mx.flags) {
+    try { const c = await api.control.catalog(); mx.req = c.request || []; mx.flags = c.flags || []; } catch { mx.req = mx.req || []; }
+  }
+  mxBuild();
+  mxRender();
+  const dl = $('#mxFlagList');
+  if (dl && mx.flags) dl.innerHTML = mx.flags.filter((f) => !f.removed && !f.managed).map((f) => `<option value="${esc(f.key)}">${esc(f.desc.slice(0, 80))}</option>`).join('');
+}
+
+$('#openMatrix').onclick = openMatrix;
+$('#closeMatrix').onclick = () => mxDlg.close();
+$('#mxSearch').oninput = (e) => { mx.q = e.target.value.trim(); mxRender(); };
+$('#mxChanged').onchange = (e) => { mx.changedOnly = e.target.checked; mxRender(); };
+$('#mxGroups').onclick = (e) => { const b = e.target.closest('[data-group]'); if (b) { mx.group = b.dataset.group; mxRender(); } };
+$('#mxSave').onclick = () => mxSave(false);
+$('#mxSaveRestart').onclick = () => mxSave(true);
+mxDlg.addEventListener('change', (e) => {
+  const el = e.target.closest('[data-mx]');
+  if (!el) return;
+  mx.vals[el.dataset.mx] = mxCoerce(el.dataset.mx, el.value.trim());
+  mxRender();
+});
+mxDlg.addEventListener('click', (e) => {
+  const r = e.target.closest('[data-reset]');
+  if (r) { mx.vals[r.dataset.reset] = ''; mxRender(); }
+});
+$('#mxAddFlag').onclick = () => {
+  const k = $('#mxFlagName').value.trim();
+  if (!/^--?[a-z0-9-]+$/i.test(k)) return toast('Type a llama-server option such as --top-k.');
+  const key = `llamaFlags.${k}`;
+  if (!mx.rows.some((r) => r.key === key)) mx.rows.push({ group: 'Server options', key, label: k, type: 'text', def: '', effect: RESTART, hint: mx.flags?.find((f) => f.key === k)?.desc || '', flag: true });
+  mx.vals[key] ??= '';
+  mx.orig[key] ??= '';
+  $('#mxFlagName').value = '';
+  mx.group = 'Server options';
+  mxRender();
+};
+$('#mxExport').onclick = async () => {
+  const s = state.settings || {};
+  const out = {};
+  for (const r of mx.rows) if (!r.roles) { const v = mxGet(s, r.key); if (v !== undefined) out[r.key] = v; }
+  out.llamaRequest = s.llamaRequest || {};
+  await navigator.clipboard.writeText(JSON.stringify(out, null, 1));
+  toast('Matrix copied to the clipboard as JSON.');
+};
+$('#mxImport').onclick = async () => {
+  const text = prompt('Paste a Matrix JSON (from Export):');
+  if (!text) return;
+  let j;
+  try { j = JSON.parse(text); } catch { return toast('That is not valid JSON.'); }
+  for (const [k, v] of Object.entries(j)) {
+    if (k === 'llamaRequest') { for (const [role] of MX_ROLES) for (const [f, fv] of Object.entries(v?.[role] || {})) mx.vals[`llamaRequest.${role}.${f}`] = fv; continue; }
+    if (k in mx.vals) mx.vals[k] = v;
+  }
+  mxRender();
+  toast('Imported: check the changes, then Save.');
+};
+
+// The result of the model's last self-update, shown once after Duet restarts.
+api.onTurnEvent((ev) => {
+  if (ev.type !== 'self-update-result' || typeof toast !== 'function') return;
+  const r = ev.result || {};
+  toast(r.ok ? `Duet updated itself (${r.commit}) and started fine.` : `A self-update failed${r.rolledBack ? ' and was rolled back' : ''}: ${r.reason || 'unknown reason'}.`);
+});

@@ -116,7 +116,9 @@ class Store {
       selfCheckSteps: 15,         // tool steps the self-check may use
       compactRatio: 0.5,          // share of the context the history may fill before it is summarised
       compactKeep: 4,             // newest messages kept word for word when compacting
-      historyClip: 8000,          // characters kept per stored message
+      historyClip: 8000,
+      recapChars: 24000,          // most characters of a chat's earlier messages a model gets when it joins (Matrix)
+      duetSourceDir: '',          // Duet's own source (build folder with app, stage, dist) for self-update; blank = DocumentsDuet-build          // characters kept per stored message
       contextBudget: 20000,       // memory briefing bytes for Gemini
       contextBudgetBig: 90000,    // memory briefing bytes for the other models
       // The Möbius strand (memory core)
