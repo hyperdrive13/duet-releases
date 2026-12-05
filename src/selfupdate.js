@@ -107,7 +107,8 @@ async function build({ message } = {}) {
   const stage = path.join(root(), 'stage');
   fs.rmSync(stage, { recursive: true, force: true });
   fs.cpSync(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) });
-  const asar = require(path.join(root(), 'node_modules', '@electron', 'asar'));
+  // @electron/asar 4 is an ES module.
+  const asar = await import(require('url').pathToFileURL(path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).href);
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
   await asar.createPackageWithOptions(stage, distAsar(), { unpackDir: 'node_modules/node-pty' });
   const hash = sha(distAsar());
