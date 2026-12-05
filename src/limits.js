@@ -168,12 +168,17 @@ class Limits {
     return this.update(model, { status: 'rejected', windows: [...kept, { key: 'quota', label: 'usage', pct: 100, resetsAt }] });
   }
 
-  /** Stop sending to a model above the hand-off level you set (0 = only when the real limit is hit). */
+  /** Stop sending to a model at its hand-off level (Hand-off panel; 0 = only when the real limit is hit). */
   over(model) {
-    const stop = Number(this.getSettings().claudeHandoffPct) || 0;
-    if (!stop || !NAMES[model]) return { over: false };
+    if (!NAMES[model]) return { over: false };
+    const stop = require('./handoff').levelFor(this.getSettings(), model);
+    if (!stop) return { over: false };
     for (const w of this.liveWindows(model)) {
-      if (w.pct >= stop) return { over: true, reason: `${NAMES[model]}'s ${w.label} limit is ${Math.round(w.pct)}% used (you set hand-off at ${stop}%; resets ${fmtReset(w.resetsAt)})` };
+      if (w.pct >= stop) return { over: true, reason: `${NAMES[model]}'s ${w.label} limit is ${Math.round(w.pct)}% used (hand-off at ${stop}%; resets ${fmtReset(w.resetsAt)})` };
+    }
+    const b = this.budget(model);
+    if (b.budget && b.pct >= stop) {
+      return { over: true, reason: `${NAMES[model]} has used ${Math.round(b.pct)}% of ${b.estimated ? 'its estimated daily limit' : "today's token budget"} (hand-off at ${stop}%)` };
     }
     return { over: false };
   }
@@ -192,6 +197,7 @@ class Limits {
       budgets: Object.fromEntries(BUDGET_MODELS.map((m) => [m, this.budget(m)])),
       warnAt: this.thresholds()[0] || null,
       handoffPct: Number(this.getSettings().claudeHandoffPct) || 0,
+      handoffAt: Object.fromEntries(BUDGET_MODELS.map((m) => [m, require('./handoff').levelFor(this.getSettings(), m)])),
     };
   }
 

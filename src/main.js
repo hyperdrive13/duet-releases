@@ -47,7 +47,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 nativeTheme.themeSource = 'dark';
 
-let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand;
+let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff;
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -99,6 +99,7 @@ function createWindow() {
 
 const emit = (ev) => {
   if (win && !win.isDestroyed()) win.webContents.send('turn:event', ev);
+  if (ev.type === 'handoff') { try { handoff?.record(ev); if (win && !win.isDestroyed()) win.webContents.send('turn:event', { type: 'handoff-changed' }); } catch { /* log only */ } }
   if (ev.type === 'turn-done') { notifyTurnDone(ev); autoTitle(ev).catch((err) => console.error('auto title failed', err.message)); }
 };
 
@@ -699,6 +700,52 @@ function registerRest() {
     const pick = Object.fromEntries(['enabledModels', 'chatgptVia', 'grokVia', 'codexPath', 'grokPath'].filter((k) => k in o).map((k) => [k, o[k]]));
     return checkClis({ ...store.settings, ...pick });
   });
+  // ---- Hand-off: paid models running low → the local model continues ----
+  ipcMain.handle('handoff:status', () => ({
+    levels: handoff.levels(), failover: store.settings.failover !== false, localReady: !!local?.configured(),
+    inbox: handoff.inbox(), inboxDir: handoff.inboxDir(), log: handoff.log.slice(0, 30),
+    limits: limits.status(), capacity: capacity.status(), enabled: providers.enabledModels(store.settings),
+    pinned: Object.fromEntries(store.chats.filter((c) => c.handoffPinned && Object.values(c.handoffPinned).some(Boolean)).map((c) => [c.id, c.handoffPinned])),
+  }));
+  ipcMain.handle('handoff:setLevel', (_e, model, pct) => {
+    const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    store.saveSettings({ handoffAt: { ...(store.settings.handoffAt || {}), [String(model)]: v } });
+    emit({ type: 'limits-changed' });
+    return handoff.levels();
+  });
+  ipcMain.handle('handoff:setFailover', (_e, on) => { store.saveSettings({ failover: !!on }); return !!on; });
+  ipcMain.handle('handoff:pin', (_e, chatId, model, on) => {
+    const c = findChat(chatId);
+    if (!c) throw new Error('That chat no longer exists.');
+    const PAID = require('./handoff').PAID;
+    c.handoffPinned = { ...(c.handoffPinned || {}) };
+    for (const m of model === 'all' ? PAID : [String(model)]) c.handoffPinned[m] = !!on;
+    store.saveChats();
+    return c.handoffPinned;
+  });
+  ipcMain.handle('handoff:accept', (_e, file) => {
+    const h = handoff.read(file);
+    const chat = createChat();
+    chat.title = `Hand-off: ${h.meta.title || path.basename(String(file), '.md')}`.slice(0, 120);
+    chat.titleByUser = true;
+    if (h.meta.project) { try { if (require('fs').statSync(h.meta.project).isDirectory()) chat.projectDir = h.meta.project; } catch { /* folder gone */ } }
+    if (h.meta.transcript) chat.transcript = h.meta.transcript;
+    chat.handoffFrom = h.meta.from || 'Claude Code';
+    const archived = handoff.archive(file);
+    store.saveChats();
+    const prompt = `[Hand-off brief from ${chat.handoffFrom}: follow your taking-over-a-handoff skill. The brief file is ${archived}${h.meta.transcript ? `; the full transcript is ${h.meta.transcript}` : ''}.]
+
+${h.body}
+
+[End of brief]
+
+Continue this work from the Next step. Do it yourself with your tools, check the result, and tell me what you did.`;
+    handoff.record({ chatId: chat.id, chatTitle: chat.title, from: 'claude-code', reason: 'brief from the inbox' });
+    return { chatId: chat.id, prompt };
+  });
+  ipcMain.handle('handoff:dismiss', (_e, file) => { handoff.archive(file); return handoff.inbox(); });
+  ipcMain.handle('handoff:openInbox', () => { require('fs').mkdirSync(handoff.inboxDir(), { recursive: true }); return shell.openPath(handoff.inboxDir()); });
+
   // ---- Settings → Logins ----
   ipcMain.handle('logins:status', () => logins.status(store.settings));
   ipcMain.handle('logins:act', (_e, id, action) => logins.act(String(id), String(action), store.settings));
@@ -850,6 +897,8 @@ app.whenReady().then(() => {
   usage = new Usage(app.getPath('userData'), { brain });
   keys = new Keys(app.getPath('userData'), safeStorage);
   limits = new Limits(app.getPath('userData'), { getSettings: () => store.settings, todayTokens: (mdl) => usage.todayTokens(mdl), notify: notifyLimit });
+  handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
+  handoff.installSkill();
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
@@ -875,6 +924,7 @@ app.whenReady().then(() => {
   updater = createUpdater({ emit, getSettings: () => store.settings });
   registerIpc();
   createWindow();
+  handoff.watch();
   quick = setupQuick({
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },

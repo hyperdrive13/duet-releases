@@ -84,7 +84,9 @@ class Store {
       capacityCooldownMin: 60,
       limitWarnings: true,        // warn before Claude's 5-hour/weekly limits or a daily budget run out
       limitWarnPct: 80,           // first warning at this percent (a second one at 95%)
-      claudeHandoffPct: 0,        // above this percent of a Claude limit, send its steps to the local model (0 = off)    // after a limit error, skip that model for this long
+      claudeHandoffPct: 0,        // (older single setting; the Hand-off panel's per-model levels below replace it)
+      handoffAt: {},              // per model: percent of a limit or budget at which its steps go to the local model (blank = 90)
+      handoffInbox: '',           // folder Claude Code drops hand-off briefs in (blank = Documents\Duet Handoffs\inbox)
       compactChars: 12000,        // conversations longer than this are summarised before hand-off
       collabParticipants: ['claude', 'gemini'],
       // Models (Settings → Models; a picker on first launch)

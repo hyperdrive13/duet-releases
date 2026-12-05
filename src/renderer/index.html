@@ -27,6 +27,9 @@
       <button class="rail-btn" id="openModels" title="Your local model, hand-off and access">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><path d="M9.5 9.5h5v5h-5zM9 2.5V5M15 2.5V5M9 19v2.5M15 19v2.5M2.5 9H5M2.5 15H5M19 9h2.5M19 15h2.5"/></svg><span class="rail-label">Models</span>
       </button>
+      <button class="rail-btn" id="openHandoff" title="Hand-off: when a paid model runs low, the local model takes over">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h11l-3-3M20 16H9l3 3"/></svg><span class="rail-label">Hand-off</span><span class="rail-badge" id="handoffCount"></span>
+      </button>
       <button class="rail-btn" id="openUsage" title="Token usage">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 17l5-6 4 3 5-7 4 4"/></svg><span class="rail-label">Usage</span>
       </button>
@@ -449,6 +452,29 @@
     </div>
   </dialog>
 
+  <dialog class="modal brain-modal handoff-modal" id="handoffDlg">
+    <div class="brain-wrap">
+      <header class="brain-head">
+        <h2>Hand-off</h2>
+        <p class="brain-sub">When a paid subscription (Claude, Gemini, ChatGPT, Grok) gets close to its limit, Duet writes a hand-off brief and your local model carries on with the work.</p>
+        <button class="icon-btn brain-close" id="closeHandoff" title="Close">×</button>
+      </header>
+      <section class="tab-pane ho-body">
+        <label class="switch-row ho-switch"><input type="checkbox" id="hoFailover" /> <span><b>Hand off automatically</b><small>At each model's level below, or when it really runs out, its steps go to the local model with a brief of the conversation. The brief is kept with the chat and only extended later, so the next hand-off is instant.</small></span></label>
+        <div class="ho-warn hidden" id="hoLocalWarn">No local model is set up, so there is nothing to hand off to. Pick one in Models.</div>
+        <h3>Your paid models</h3>
+        <div class="ho-grid" id="hoModels"></div>
+        <h3>This chat</h3>
+        <div id="hoChat"></div>
+        <h3>From Claude Code <button type="button" class="ghost-link" id="hoOpenInbox">Open inbox folder</button></h3>
+        <small class="ho-muted">Claude Code's <code>handoff-to-duet</code> skill drops briefs in <span id="hoInboxDir"></span></small>
+        <div class="ho-inbox" id="hoInbox"></div>
+        <h3>Recent hand-offs</h3>
+        <div class="ho-logs" id="hoLog"></div>
+      </section>
+    </div>
+  </dialog>
+
   <dialog class="modal brain-modal models-modal" id="models">
     <div class="brain-wrap">
       <header class="brain-head">
@@ -661,7 +687,7 @@
         <div class="two-col">
           <label class="check-inline"><span><input type="checkbox" id="limitWarnings" /> Warn me before a limit runs out</span><small>A warning in Duet that stays until you close it, a notice above the message box while that model is selected, and a Windows notification when Duet is in the background. Once at the level below, and again at 95%.</small></label>
           <label>First warning at (percent)<input id="limitWarnPct" type="number" min="1" max="99" /></label>
-          <label>Send a model's steps to the local model above (percent)<input id="claudeHandoffPct" type="number" min="0" max="100" /><small>For the limits Claude and ChatGPT report: keeps the rest of the 5-hour or weekly limit for later. 0 = only when the real limit is hit. Needs the hand-off switch above.</small></label>
+          <p class="pane-note">Hand-off levels for each model are set in <b>Hand-off</b> on the left rail.<input id="claudeHandoffPct" type="hidden" /></p>
         </div>
         <h4 class="m-h">Hand-off status</h4>
         <div class="cap-status" id="capStatus"></div>
@@ -717,5 +743,6 @@
   <script src="shell-ui.js"></script>
   <script src="models-pick-ui.js"></script>
   <script src="logins-ui.js"></script>
+  <script src="handoff-ui.js"></script>
 </body>
 </html>

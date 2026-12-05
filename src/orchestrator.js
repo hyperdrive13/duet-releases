@@ -208,6 +208,10 @@ class TurnRunner {
   async call(model, body, entry) {
     const what = entry.kind === 'final' ? 'writing the combined answer' : entry.kind === 'debate' ? (entry.label === 'Initial answer' ? 'writing a first answer' : `critiquing (${entry.label.toLowerCase()})`) : 'answering';
     // A retry the user asked for always tries the model itself, even during a cooldown after a limit error.
+    // You handed this chat to the local model (Hand-off panel): that model's steps go there until you give it back.
+    if (model !== 'local' && this.chat.handoffPinned?.[model] && this.local?.configured()) {
+      return this.handOff(model, body, entry, 'you handed this chat to the local model');
+    }
     if (model !== 'local' && !this.retryIds) {
       const cap = this.capacity?.check(model);
       if (cap?.over) return this.handOff(model, body, entry, cap.reason);
@@ -608,27 +612,34 @@ class TurnRunner {
 
   /** Compacts the conversation so far into a brief the local model can pick up from. */
   async compactFor(model) {
-    const parts = [];
-    for (const t of this.chat.turns) {
-      if (t === this.turn) continue;
-      if (t.status !== 'done') continue;
+    // The brief is kept on the chat: later hand-offs only add the turns since, instead of re-reading the whole chat.
+    const done = this.chat.turns.filter((t) => t !== this.turn && t.status === 'done');
+    const turnText = (t) => {
       const final = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
-      parts.push(`USER: ${t.prompt}\nASSISTANT: ${final?.text || ''}`);
-    }
+      return `USER: ${t.prompt}\nASSISTANT: ${final?.text || ''}`;
+    };
+    const cache = this.chat.handoffBrief && this.chat.handoffBrief.turns <= done.length ? this.chat.handoffBrief : null;
+    const parts = (cache ? done.slice(cache.turns) : done).map(turnText);
     for (const e of this.turn.entries) if (e.status === 'done' && e.text) parts.push(`${this.name(e.model)} (${e.label}): ${e.text}`);
-    const text = parts.join('\n\n');
-    if (!text) return { brief: '', before: 0, after: 0, by: 'none' };
+    let fresh = parts.join('\n\n');
+    // Very long chats (imported ones): only the newest part goes to the summariser; the transcript has the rest.
+    const MAX_IN = 80000;
+    if (fresh.length > MAX_IN) fresh = `(earlier messages left out${this.chat.transcript ? `; full conversation: ${this.chat.transcript}` : ''})\n…` + fresh.slice(-MAX_IN);
+    const text = cache ? `${cache.text}\n\n[Since that brief]\n${fresh}` : fresh;
+    if (!text.trim()) return { brief: '', before: 0, after: 0, by: 'none' };
+    const head = `[Hand-off brief from ${this.name(model)}: follow your taking-over-a-handoff skill]`;
     const limit = Number(this.settings.compactChars) || 12000;
-    if (text.length <= limit) return { brief: `[Conversation so far, handed over from ${this.name(model)}]\n${text}\n[End]\n\n`, before: text.length, after: text.length, by: 'none' };
-    const act = this.activity(`Compacting the conversation for the local model`, { model: 'local', chatId: this.chat.id });
+    if (text.length <= limit) return { brief: `${head}\n${text}\n[End of brief]\n\n`, before: text.length, after: text.length, by: cache ? 'cached' : 'none' };
+    const act = this.activity(`Writing a hand-off brief for the local model`, { model: 'local', chatId: this.chat.id });
     try {
-      const s = await this.local.summarize(text, { signal: this.abort.signal });
-      return { brief: `[Compacted conversation, handed over from ${this.name(model)}]\n${s.text}\n[End]\n\n`, before: text.length, after: s.text.length, by: s.by };
+      const s = await this.local.summarize(text, { signal: this.abort.signal, instruction: require('./handoff').BRIEF_PROMPT });
+      if (s.by === 'model') { this.chat.handoffBrief = { turns: done.length, text: s.text, at: Date.now(), from: model }; this.save?.(); }
+      return { brief: `${head}\n${s.text}\n[End of brief]\n\n`, before: text.length, after: s.text.length, by: s.by };
     } finally { act.end(); }
   }
 
   async handOff(model, body, entry, reason) {
-    if (this.settings.failover === false || !this.local?.configured()) {
+    if ((this.settings.failover === false && !this.chat.handoffPinned?.[model]) || !this.local?.configured()) {
       const { CliError } = require('./cli');
       throw new CliError(`${this.name(model)} is at capacity: ${reason}`, {
         hint: this.local?.configured() ? 'Turn on "Hand off to the local model" in Settings to continue automatically.' : 'Set up a local model (Models) to have Duet continue automatically when this happens.',
@@ -638,6 +649,7 @@ class TurnRunner {
     entry.model = 'local';
     entry.modelName = this.local.cfg().model;
     entry.handoff = { from: model, reason: String(reason).slice(0, 200), compacted: c.by !== 'none', before: c.before, after: c.after };
+    this.emit({ type: 'handoff', chatId: this.chat.id, chatTitle: this.chat.title, from: model, reason, manual: !!this.chat.handoffPinned?.[model], before: c.before, after: c.after, by: c.by });
     entry.text = '';
     this.send('entry-update', { entry });
     const act = this.activity(`${this.localLabel()} is taking over for ${this.name(model)}`, { model: 'local', chatId: this.chat.id });

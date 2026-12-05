@@ -19,6 +19,15 @@ contextBridge.exposeInMainWorld('duet', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   checkClis: (over) => ipcRenderer.invoke('cli:check', over),
+  handoff: {
+    status: () => ipcRenderer.invoke('handoff:status'),
+    setLevel: (model, pct) => ipcRenderer.invoke('handoff:setLevel', model, pct),
+    setFailover: (on) => ipcRenderer.invoke('handoff:setFailover', on),
+    pin: (chatId, model, on) => ipcRenderer.invoke('handoff:pin', chatId, model, on),
+    accept: (file) => ipcRenderer.invoke('handoff:accept', file),
+    dismiss: (file) => ipcRenderer.invoke('handoff:dismiss', file),
+    openInbox: () => ipcRenderer.invoke('handoff:openInbox'),
+  },
   logins: { status: () => ipcRenderer.invoke('logins:status'), act: (id, action) => ipcRenderer.invoke('logins:act', id, action) },
   models: {
     providers: () => ipcRenderer.invoke('models:providers'),
