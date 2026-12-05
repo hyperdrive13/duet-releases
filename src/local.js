@@ -25,11 +25,16 @@ function similar(a, b) {
 function levenshtein(a, b) {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 0; i < a.length; i++) {
-    let curr = i + 1;
+    const curr = new Array(b.length + 1);
+    curr[0] = i + 1;
     for (let j = 0; j < b.length; j++) {
-      curr = Math.min(curr + 1, prev[j + 1] + 1, prev[j] + (a[i] !== b[j] ? 1 : 0));
-      [prev[j + 1], curr] = [curr, prev[j + 1]];
+      curr[j + 1] = Math.min(
+        curr[j] + 1,
+        prev[j + 1] + 1,
+        prev[j] + (a[i] !== b[j] ? 1 : 0)
+      );
     }
+    prev = curr;
   }
   return prev[b.length];
 }
@@ -306,10 +311,15 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
           try {
             if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
               const all = fs.readdirSync(dir);
-              const scored = all.map((n) => ({
-                name: n,
-                score: similar(wanted, n.toLowerCase())
-              })).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
+              const scored = all.map((n) => {
+                const lower = n.toLowerCase();
+                const fullScore = similar(wanted, lower);
+                // Also compare stems (name without extension) so .html vs .js mismatches still rank high
+                const stemA = wanted.replace(/\.[^.]+$/, '');
+                const stemB = lower.replace(/\.[^.]+$/, '');
+                const stemScore = similar(stemA, stemB);
+                return { name: n, score: Math.max(fullScore, stemScore) };
+              }).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
               if (scored.length) {
                 hint = `\nSimilar names in ${dir}:\n${scored.map((s) => `  ${s.name}`).join('\n')}`;
               }
