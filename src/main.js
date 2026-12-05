@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./store');
 const logins = require('./logins');
+const selfupdate = require('./selfupdate');
 const { TurnRunner, localSystemPrompt } = require('./orchestrator');
 const { resolveExe, checkClis, runAgy, runClaude, cleanEnv } = require('./cli');
 const providers = require('./providers');
@@ -100,6 +101,7 @@ function createWindow() {
 const emit = (ev) => {
   if (win && !win.isDestroyed()) win.webContents.send('turn:event', ev);
   if (ev.type === 'handoff') { try { handoff?.record(ev); if (win && !win.isDestroyed()) win.webContents.send('turn:event', { type: 'handoff-changed' }); } catch { /* log only */ } }
+  if (ev.type === 'turn-done') { try { selfupdate.onTurnDone(); } catch { /* not loaded yet */ } }
   if (ev.type === 'turn-done') { notifyTurnDone(ev); autoTitle(ev).catch((err) => console.error('auto title failed', err.message)); }
 };
 
@@ -899,6 +901,9 @@ app.whenReady().then(() => {
   limits = new Limits(app.getPath('userData'), { getSettings: () => store.settings, todayTokens: (mdl) => usage.todayTokens(mdl), notify: notifyLimit });
   handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
   handoff.installSkill();
+  // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
+  selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings });
+  selfupdate.installSkill(brain.dir);
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
@@ -925,6 +930,15 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow();
   handoff.watch();
+  // Tell a waiting updater this version started fine, and show the result of the last self-update once.
+  win.webContents.once('did-finish-load', () => setTimeout(() => {
+    selfupdate.markHealthy(app.getVersion());
+    try {
+      const f = path.join(app.getPath('userData'), 'self-update.json');
+      const r = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+      if (!r.shown) { emit({ type: 'self-update-result', result: r }); r.shown = true; require('fs').writeFileSync(f, JSON.stringify(r)); }
+    } catch { /* no update yet */ }
+  }, 3000));
   quick = setupQuick({
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },

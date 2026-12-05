@@ -76,7 +76,35 @@ const ENGINEER_SECTION = '## How you work: a full engineer\n' +
   'Make the change in the files instead of showing code for the user to paste, unless they ask for a snippet. ' +
   'Keep to the existing code style, keep changes focused, and never claim something works that you did not run. ' +
   'For big builds, split the work across your agents (spawn_agent, create_agent) and check what they return. ' +
-  'Finish with a short report: what you built or changed, where the files are, how you checked it, and anything still left to do.';
+  'Finish with a short report: what you built or changed, where the files are, how you checked it, and anything still left to do. ' +
+  'Report only what you actually did: name the files you created or changed and the commands you ran with their real results; ' +
+  'never say something was "already there" when you made it yourself, and never claim a step you did not run.';
+
+/**
+ * What the model really did this turn, from Duet's own tool log. The self-check pass only sees the draft text, so
+ * without this it re-reads files it just wrote and reports them as "already there".
+ */
+function actionLog(tools = []) {
+  const lines = [];
+  for (const t of tools) {
+    const a = t.args || {};
+    const failed = t.status === 'error' || (t.exitCode != null && t.exitCode !== 0);
+    if (t.name === 'write_file') lines.push(`- wrote ${a.path}${failed ? ' (FAILED)' : ''}`);
+    else if (t.name === 'run_command') lines.push(`- ran \`${String(a.command || '').replace(/\s+/g, ' ').slice(0, 160)}\` → ${failed ? `failed (exit ${t.exitCode ?? '?'})` : 'ok'}`);
+    else if (t.name === 'read_file' || t.name === 'list_dir') lines.push(`- looked at ${a.path}`);
+    else if (t.name === 'duet_self_update') lines.push(`- duet_self_update ${a.action || ''}${failed ? ' (FAILED)' : ''}`);
+    else lines.push(`- ${t.name}${failed ? ' (FAILED)' : ''}`);
+  }
+  // Repeated reads add nothing.
+  const out = lines.filter((l, i) => !l.startsWith('- looked at') || lines.indexOf(l) === i);
+  return out.length > 60 ? [...out.slice(0, 25), `- … ${out.length - 50} more …`, ...out.slice(-25)].join('\n') : out.join('\n');
+}
+const REPORT_RULE = 'Report only what you actually did: name the files you created or changed and the commands you ran with their real results. ' +
+  'Never say something "was already there" or "already done" when you wrote or did it yourself in this turn, and never claim a step you did not run.';
+function actionLogNote(tools) {
+  const log = actionLog(tools);
+  return log ? `\n\nWhat you actually did before this check, from Duet's tool log (this is the truth; files you wrote are your own work, not something that was there before):\n${log}\n\n${REPORT_RULE} Your final answer's summary must match this log.` : '';
+}
 
 /** System prompt for the local model: who it is, its tools and access, the workspace, the shared brain and skills. */
 /** A readable model name: a GGUF file's name without folders or ".gguf" (llama.cpp), else the name as given. */
@@ -109,6 +137,8 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     identityLine(brain),
     toolsLine,
     cfg.tools === 'off' ? '' : ENGINEER_SECTION,
+    cfg.tools !== 'off' && require('./selfupdate').available() ? `## Updating Duet itself
+Duet's own source code is at ${require('./selfupdate').appDir()} (a git repo). You can improve Duet itself: change its source, then use duet_self_update (build, then apply; it restarts Duet and rolls back by itself if the new version won't start). Follow your updating-duet skill.` : '',
     `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
     // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
     useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
@@ -370,7 +400,8 @@ class TurnRunner {
 
   /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry. */
   headToolDefs() {
-    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : [])];
+    const su = require('./selfupdate');
+    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : [])];
   }
 
   localSystem(takingOverFor) {
@@ -461,7 +492,7 @@ class TurnRunner {
         const r2 = await this.local.runAgent({
           ...common, system: this.localSystem(takingOverFor),
           history: [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }],
-          prompt: SELF_CHECK_PROMPT, maxSteps: Number(this.settings.selfCheckSteps) || 15,
+          prompt: SELF_CHECK_PROMPT + actionLogNote(entry.tools), maxSteps: Number(this.settings.selfCheckSteps) || 15,
         });
         add(r2.usage);
         this.recordUsage('local', entry, { modelName: r2.modelName, input: r2.usage.input, output: r2.usage.output });
@@ -562,6 +593,7 @@ class TurnRunner {
   /** Runs the agent tools the local model calls. */
   async agentTool(name, args, entry) {
     try {
+      if (name === 'duet_self_update') return await require('./selfupdate').run(args);
       if (this.brain?.strand && ['search_memory', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
