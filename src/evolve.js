@@ -55,7 +55,7 @@ class Evolution {
     for (const p of problems.slice(0, 4)) probs.push({ at: Date.now(), text: String(p).slice(0, 600) });
     if (probs.length > 20) probs.splice(0, probs.length - 20);
     if (evolution) { this.save(); return; } // its own self-evolution runs don't count towards its score
-    recs.push({ at: Date.now(), ok: !!ok, steps, toolCalls, toolErrors, ms, chatId });
+    recs.push({ n: (this.data.seq = (this.data.seq || 0) + 1), at: Date.now(), ok: !!ok, steps, toolCalls, toolErrors, ms, chatId });
     if (recs.length > 400) recs.splice(0, recs.length - 400);
     this.evaluate();
     this.save();
@@ -68,6 +68,8 @@ class Evolution {
     return Math.max(0, Math.min(1, recs.reduce((n, r) => n + one(r), 0) / recs.length));
   }
   since(t) { return this.data.records.filter((r) => r.at > t); }
+  /** Answers recorded after a change was made (by sequence number, so answers in the same millisecond still count). */
+  after(c) { return c.seq != null ? this.data.records.filter((r) => (r.n || 0) > c.seq) : this.since(c.at); }
   recent(n = 12) { return this.data.records.slice(-n); }
   trialLength() { return Math.max(3, Number(this.s().evolveTrial) || 8); }
 
@@ -81,7 +83,7 @@ class Evolution {
     const live = this.data.rules.filter((r) => r.status !== 'reverted' && r.status !== 'removed');
     if (live.some((r) => r.text.toLowerCase() === text.toLowerCase())) throw new Error('That rule is already there.');
     if (live.length >= 40) throw new Error('There are 40 rules already: remove or merge one first.');
-    const r = { id: this.id('r'), kind, text, why: String(why).slice(0, 300), by, at: Date.now(), status: 'trial', baseline: this.score(this.recent()) };
+    const r = { id: this.id('r'), kind, text, why: String(why).slice(0, 300), by, at: Date.now(), seq: this.data.seq || 0, status: 'trial', baseline: this.score(this.recent()) };
     this.data.rules.push(r);
     this.log(`rule added (${KINDS[kind]}): ${text}${why ? ` — ${why}` : ''}`);
     this.save();
@@ -112,7 +114,7 @@ class Evolution {
     if (from === v) throw new Error(`${key} is already ${v}.`);
     if (this.data.tunes.some((t) => t.key === key && t.status === 'trial')) throw new Error(`${key} is already on trial.`);
     this.setValue(key, v);
-    const t = { id: this.id('t'), key, from: from === undefined ? null : from, to: v, why: String(why).slice(0, 300), by, at: Date.now(), status: 'trial', baseline: this.score(this.recent()) };
+    const t = { id: this.id('t'), key, from: from === undefined ? null : from, to: v, why: String(why).slice(0, 300), by, at: Date.now(), seq: this.data.seq || 0, status: 'trial', baseline: this.score(this.recent()) };
     this.data.tunes.push(t);
     this.log(`tuned ${key}: ${from ?? 'default'} → ${v}${why ? ` — ${why}` : ''}`);
     this.save();
@@ -153,7 +155,7 @@ class Evolution {
   evaluate() {
     const n = this.trialLength();
     for (const c of this.trials()) {
-      const after = this.since(c.at);
+      const after = this.after(c);
       if (after.length < n) continue;
       const now = this.score(after.slice(0, n * 2));
       c.score = now;

@@ -117,52 +117,87 @@ async function build({ message } = {}) {
   return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check. Call duet_self_update with action "apply" to install it (Duet restarts).` };
 }
 
-const UPDATER = String.raw`param([int]$ProcId, [string]$Src, [string]$Dst, [string]$Marker, [string]$Exe, [string]$ArgsJson, [string]$Log, [string]$Result, [string]$Commit)
-function Say($t) { Add-Content -LiteralPath $Log -Value ("{0}  {1}" -f (Get-Date -Format s), $t) }
-function Done($ok, $rolled, $reason) { @{ ok = $ok; rolledBack = $rolled; reason = $reason; commit = $Commit; at = (Get-Date -Format s) } | ConvertTo-Json | Set-Content -LiteralPath $Result -Encoding UTF8 }
+// The updater runs outside Duet's process tree (started through WMI) so nothing that closes Duet can stop it halfway.
+// It reads everything from a job file (no quoting problems), and logs every error from its first line.
+const UPDATER = String.raw`param([string]$Job)
+$ErrorActionPreference = 'Continue'
+$j = Get-Content -LiteralPath $Job -Raw -Encoding UTF8 | ConvertFrom-Json
+$Log = $j.log; $Result = $j.result; $Src = $j.src; $Dst = $j.dst; $Marker = $j.marker; $Exe = $j.exe; $Commit = $j.commit; $ProcId = [int]$j.procId
+$DuetArgs = @($j.args | ForEach-Object { $_ })
+try { Start-Transcript -LiteralPath "$Log.transcript.txt" -Force | Out-Null } catch {}
+function Say($t) { try { [IO.File]::AppendAllText($Log, ("{0}  {1}" -f (Get-Date -Format s), $t) + [Environment]::NewLine) } catch {} }
+trap { Say "error: $_"; continue }
+function Done($ok, $rolled, $reason) { $o = [ordered]@{ ok = $ok; rolledBack = $rolled; reason = $reason; commit = $Commit; at = (Get-Date -Format s) }; [IO.File]::WriteAllText($Result, ($o | ConvertTo-Json)) }
 function Put($from) {
-  for ($i = 0; $i -lt 20; $i++) { try { Copy-Item -LiteralPath $from -Destination $Dst -Force -ErrorAction Stop; if (Test-Path "$from.unpacked") { Copy-Item -LiteralPath "$from.unpacked" -Destination (Split-Path $Dst) -Recurse -Force }; return $true } catch { Start-Sleep -Milliseconds 750 } }
+  for ($i = 0; $i -lt 20; $i++) {
+    try {
+      Copy-Item -LiteralPath $from -Destination $Dst -Force -ErrorAction Stop
+      if (Test-Path -LiteralPath "$from.unpacked") { New-Item -ItemType Directory -Force -Path "$Dst.unpacked" | Out-Null; Copy-Item -Path "$from.unpacked\*" -Destination "$Dst.unpacked" -Recurse -Force -ErrorAction Stop }
+      return $true
+    } catch { Say "copy attempt $($i + 1) failed: $_"; Start-Sleep -Milliseconds 750 }
+  }
   return $false
 }
-function StartDuet { $a = @(); if ($ArgsJson) { $a = @((ConvertFrom-Json $ArgsJson) | ForEach-Object { $_ }) }; $q = @($a | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }); if ($q.Count) { Start-Process -FilePath $Exe -ArgumentList ($q -join ' ') } else { Start-Process -FilePath $Exe } }
-Say "update $($Commit): waiting for Duet ($ProcId) to close"
+function StartDuet {
+  $q = @($DuetArgs | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } })
+  try { if ($q.Count) { Start-Process -FilePath $Exe -ArgumentList ($q -join ' ') -WorkingDirectory (Split-Path $Exe) } else { Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) }; Say "started $Exe $($q -join ' ')" } catch { Say "could not start Duet: $_" }
+}
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Say "update $($Commit): waiting for Duet ($ProcId) to close (updater pid $PID, admin $admin)"
 try { Wait-Process -Id $ProcId -Timeout 300 -ErrorAction Stop } catch {}
 Start-Sleep -Seconds 2
 Get-Process -Name Duet -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
-if ($Src -ne "$Dst.prev") { Copy-Item -LiteralPath $Dst -Destination "$Dst.prev" -Force; if (Test-Path "$Dst.unpacked") { Remove-Item "$Dst.prev.unpacked" -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item "$Dst.unpacked" "$Dst.prev.unpacked" -Recurse -Force } }
-if (-not (Put $Src)) { Say "could not replace app.asar"; Done $false $false "app.asar was locked"; StartDuet; exit 1 }
+if ($Src -ne "$Dst.prev") {
+  try { Copy-Item -LiteralPath $Dst -Destination "$Dst.prev" -Force -ErrorAction Stop } catch { Say "could not back up the current version: $_"; Done $false $false "could not back up the current version (admin rights: $admin)"; StartDuet; exit 1 }
+  if (Test-Path -LiteralPath "$Dst.unpacked") { Remove-Item -LiteralPath "$Dst.prev.unpacked" -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item -LiteralPath "$Dst.unpacked" -Destination "$Dst.prev.unpacked" -Recurse -Force }
+}
+if (-not (Put $Src)) { Say "could not replace app.asar"; Done $false $false "app.asar could not be replaced (admin rights: $admin)"; StartDuet; exit 1 }
+Say "installed $Src"
 Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
 $t0 = Get-Date
 StartDuet
-Say "started the new version, waiting for it to report healthy"
-for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Seconds 1; if ((Test-Path $Marker) -and ((Get-Item $Marker).LastWriteTime -gt $t0)) { Say "healthy"; Done $true $false ""; exit 0 } }
+Say "waiting for the new version to report healthy"
+for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Seconds 1; if ((Test-Path -LiteralPath $Marker) -and ((Get-Item -LiteralPath $Marker).LastWriteTime -gt $t0)) { Say "healthy"; Done $true $false ""; exit 0 } }
 Say "no healthy start in 150 s: rolling back"
 Get-Process -Name Duet -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
-if ($Src -ne "$Dst.prev" -and (Test-Path "$Dst.prev")) { [void](Put "$Dst.prev") }
+if ($Src -ne "$Dst.prev" -and (Test-Path -LiteralPath "$Dst.prev")) { [void](Put "$Dst.prev") }
 StartDuet
 Done $false $true "the new version did not start within 150 seconds"
 `;
 
+const logFile = () => path.join(userData, 'self-update.log');
+
+/** Writes the job and starts the updater outside Duet's process tree. Returns its process id (0 if it couldn't start). */
 function launchUpdater(src, commit) {
   const file = path.join(userData, 'duet-updater.ps1');
+  const job = path.join(userData, 'duet-updater.json');
   fs.writeFileSync(file, UPDATER, 'utf8');
-  const args = JSON.stringify(process.argv.slice(1).filter((a) => !/^--(inspect|squirrel)/.test(a)));
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file,
-    '-ProcId', String(process.pid), '-Src', src, '-Dst', installedAsar(), '-Marker', markerFile(), '-Exe', process.execPath,
-    '-ArgsJson', args, '-Log', path.join(userData, 'self-update.log'), '-Result', resultFile(), '-Commit', commit], { detached: true, stdio: 'ignore', windowsHide: true });
+  fs.writeFileSync(job, JSON.stringify({
+    procId: process.pid, src, dst: installedAsar(), marker: markerFile(), exe: process.execPath, commit,
+    args: process.argv.slice(1).filter((a) => !/^--(inspect|squirrel)/.test(a)), log: logFile(), result: resultFile(),
+  }, null, 1), 'utf8');
+  try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  Duet ${process.pid} is launching the updater for ${commit}\n`); } catch { /* log only */ }
+  const cmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Job "${job}"`;
+  // WMI starts it as a child of the WMI service: outside the job object Duet runs in, so it outlives Duet.
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}' }; "$($r.ReturnValue) $($r.ProcessId)"`],
+    { encoding: 'utf8', windowsHide: true, timeout: 30000 }).trim().split(/\s+/);
+    if (out[0] === '0' && Number(out[1]) > 0) return Number(out[1]);
+  } catch { /* fall back below */ }
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file, '-Job', job], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
-  return child;
+  return child.pid || 0;
 }
-let updaterChild = null;
+
+let updaterPid = 0;
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** The updater must still be waiting for Duet to close; a script that fails to start would otherwise go unnoticed. */
-function updaterAlive(child, ms = 2500) {
-  return new Promise((resolve) => {
-    if (child.exitCode != null) return resolve({ ok: false, code: child.exitCode });
-    const t = setTimeout(() => { child.removeAllListeners('exit'); resolve({ ok: true }); }, ms);
-    child.once('exit', (code) => { clearTimeout(t); resolve({ ok: false, code }); });
-  });
+async function updaterAlive(pid, ms = 3000) {
+  await new Promise((r) => setTimeout(r, ms));
+  return pid > 0 && pidAlive(pid);
 }
 
 async function apply() {
@@ -172,10 +207,9 @@ async function apply() {
   if (sha(distAsar()) !== b.hash) return { output: 'dist\\app.asar changed since the last build: build again.', exitCode: -1 };
   try { if (git('rev-parse', '--short', 'HEAD') !== b.commit || git('status', '--porcelain')) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
   // A second apply in the same answer replaces the first (one updater, the newest build).
-  if (updaterChild && updaterChild.exitCode == null) { try { process.kill(updaterChild.pid); } catch { /* gone */ } }
-  updaterChild = launchUpdater(distAsar(), b.commit);
-  const alive = await updaterAlive(updaterChild);
-  if (!alive.ok) { updaterChild = null; return { output: `The updater stopped straight away (exit code ${alive.code}), so nothing will be installed. Duet keeps running; check ${path.join(userData, 'self-update.log')} and tell the user.`, exitCode: 1 }; }
+  if (updaterPid && pidAlive(updaterPid)) { try { process.kill(updaterPid); } catch { /* gone */ } }
+  updaterPid = launchUpdater(distAsar(), b.commit);
+  if (!(await updaterAlive(updaterPid))) { updaterPid = 0; return { output: `The updater stopped straight away, so nothing will be installed. Duet keeps running; see ${logFile()} (and .transcript.txt next to it) and tell the user.`, exitCode: 1 }; }
   scheduleQuit();
   return { output: `Applying ${b.commit}: when you finish this reply Duet closes, the new version is installed and Duet starts again. If it doesn't come up healthy within 150 s the previous version is restored automatically. After the restart, call duet_self_update with action "status" to see the result.` };
 }
