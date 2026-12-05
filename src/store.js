@@ -132,6 +132,12 @@ class Store {
       evolveIdleMin: 10,          // minutes without a message from you before it works on itself
       evolveCodePerDay: 4,        // most code changes it builds and applies by itself per day
       evolveCountSelf: true,      // its own reviews and code changes count towards its score and trials
+      evolveTeachers: true,       // the signed-in cloud models coach the local model (teachers review)
+      evolveTeachersHours: 6,     // hours between teachers reviews (idle only)
+      claudeFullAccess: true,     // cloud models run like they do in a terminal: every tool, no approval prompts
+      geminiFullAccess: true,
+      chatgptFullAccess: true,
+      grokFullAccess: true,
       contextBudget: 20000,       // memory briefing bytes for Gemini
       contextBudgetBig: 90000,    // memory briefing bytes for the other models
       // The Möbius strand (memory core)

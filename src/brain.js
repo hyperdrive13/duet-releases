@@ -209,13 +209,14 @@ function newestMtime(dir) {
 }
 
 class Brain {
-  constructor(userDataDir, { claudeHome, geminiHome } = {}) {
+  constructor(userDataDir, { claudeHome, geminiHome, codexHome } = {}) {
     this.dir = path.join(userDataDir, 'brain');
     this.memDir = path.join(this.dir, 'memories');
     this.skillDir = path.join(this.dir, 'skills');
     this.stateFile = path.join(this.dir, 'state.json');
     this.claudeHome = claudeHome || path.join(HOME, '.claude');
     this.geminiHome = geminiHome || path.join(HOME, '.gemini');
+    this.codexHome = codexHome || process.env.CODEX_HOME || path.join(HOME, '.codex');
     fs.mkdirSync(this.memDir, { recursive: true });
     fs.mkdirSync(this.skillDir, { recursive: true });
     this.state = {
@@ -389,6 +390,7 @@ class Brain {
       const lo = o.toLowerCase();
       if (lo === path.join(this.claudeHome, 'CLAUDE.md').toLowerCase()) return { from: 'claude', kind: 'global-file', file: o };
       if (lo === path.join(this.geminiHome, 'GEMINI.md').toLowerCase()) return { from: 'gemini', kind: 'global-file', file: o };
+      if (lo === path.join(this.codexHome, 'AGENTS.md').toLowerCase()) return { from: 'chatgpt', kind: 'global-file', file: o };
       if (lo.startsWith(claudeProjects.toLowerCase() + path.sep)) {
         const projDir = path.dirname(path.dirname(o));
         return { from: 'claude', kind: 'memory-file', file: o, project: this.projectCwd(projDir) || path.basename(projDir) };
@@ -536,6 +538,7 @@ class Brain {
     const globals = [
       [path.join(this.claudeHome, 'CLAUDE.md'), 'claude', 'claude-global-instructions', "The user's global instructions for Claude Code (~/.claude/CLAUDE.md)"],
       [path.join(this.geminiHome, 'GEMINI.md'), 'gemini', 'gemini-global-instructions', "The user's global instructions for Gemini (~/.gemini/GEMINI.md)"],
+      [path.join(this.codexHome, 'AGENTS.md'), 'chatgpt', 'chatgpt-global-instructions', "The user's global instructions for ChatGPT's Codex (~/.codex/AGENTS.md)"],
     ];
     for (const [file, source, name, description] of globals) {
       if (!fs.existsSync(file)) continue;
@@ -923,6 +926,8 @@ class Brain {
     // Gemini: agy's built-in skills and the user's global agy skills.
     for (const d of findSkillDirs(path.join(this.geminiHome, 'antigravity-cli', 'builtin', 'skills'), 1)) add(d, 'gemini');
     for (const d of findSkillDirs(path.join(this.geminiHome, 'config', 'skills'), 1)) add(d, 'gemini');
+    // ChatGPT: the user's Codex skills (~/.codex/skills), usable by every model.
+    for (const d of findSkillDirs(path.join(this.codexHome, 'skills'), 2)) add(d, 'chatgpt');
     // Duet-native skills.
     for (const d of findSkillDirs(this.skillDir, 1)) add(d, 'duet');
 

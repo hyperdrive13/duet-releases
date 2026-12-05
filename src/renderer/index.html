@@ -508,6 +508,11 @@
           <span class="ho-muted" id="evAutoState"></span>
           <button type="button" class="ghost-link" id="evOpenReview">Open its review chat</button>
         </div>
+        <div class="ev-auto">
+          <label class="check-inline"><input type="checkbox" id="evTeachers" /> <b>Teachers</b></label>
+          <span class="ho-muted" id="evTeachersState"></span>
+          <button type="button" id="evTeachersNow" title="Ask Claude, Gemini and ChatGPT (signed in and switched on) to coach your local model now">Ask teachers now</button>
+        </div>
         <div class="ho-warn hidden" id="evWarn">No local model is loaded, so it can't evolve right now. Load one in Models.</div>
         <div class="ho-warn hidden" id="evSrcWarn">Duet's source folder wasn't found, so code changes can't be built. Set it in Matrix → Self-update.</div>
         <div class="ev-score" id="evScore"></div>

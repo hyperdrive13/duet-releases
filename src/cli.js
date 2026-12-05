@@ -109,10 +109,12 @@ function friendlyClaudeError(text) {
  * Run one `claude -p` turn.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, onLimits, onPhase, signal }) {
+function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, onLimits, onPhase, signal, fullAccess = false }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Claude CLI not found.', { hint: 'Set its path in Settings.' }));
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+    // Full access (Matrix → Cloud models): works like Claude Code in a terminal with every tool allowed.
+    if (fullAccess) args.push('--dangerously-skip-permissions');
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
     for (const d of addDirs) if (d) args.push('--add-dir', d);
@@ -232,7 +234,7 @@ const AGY_ARG_LIMIT = 24000;
  * Run one `agy -p` turn inside a pseudo-terminal.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, signal }) {
+function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, signal, fullAccess = false }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Antigravity CLI (agy) not found.', { hint: 'Set its path in Settings.' }));
 
@@ -251,6 +253,7 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
     if (sessionId) args.push('--conversation', sessionId);
     if (model) args.push('--model', model);
     for (const d of addDirs) if (d) args.push('--add-dir', d);
+    if (fullAccess) args.push('--dangerously-skip-permissions');
 
     let term;
     try {

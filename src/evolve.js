@@ -256,6 +256,8 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
       mode: this.mode(), codeMode: s.evolveCode || 'idle', every: Number(s.evolveEvery) || 6, trial: this.trialLength(),
       autonomous: this.autonomous(), reviewMin: this.reviewEveryMs() / 60e3, idleMin: Number(s.evolveIdleMin) || 10,
       reviews: this.data.reviews || 0, lastReview: this.data.lastReview || 0, nextReview: this.nextReviewAt(), lastReviewResult: this.data.lastReviewResult || null, reviewChat: this.data.reviewChat || null,
+      teachersOn: this.autonomous() && s.evolveTeachers !== false, teachersHours: Math.max(1, Number(s.evolveTeachersHours) || 6),
+      lastTeachers: this.data.lastTeachers || 0, lastTeachersResult: this.data.lastTeachersResult || null, teachersRunning: !!this.teachersBusy,
       score: this.score(this.recent(20)), answers: recs.length, selfAnswers: recs.filter((r) => r.self).length, countSelf: s.evolveCountSelf !== false, passes: this.data.passes, lastPass: this.data.lastPass,
       trend: Array.from({ length: 10 }, (_, i) => this.score(recs.slice(Math.max(0, recs.length - (10 - i) * 6), recs.length - (9 - i) * 6))),
       rules: this.data.rules.slice(-60).reverse(), tunes: this.data.tunes.slice(-60).reverse(), code: this.data.code.slice(-30).reverse(),
@@ -319,18 +321,93 @@ Reply with ONLY a JSON object, no prose:
 {"add_rules":[{"kind":"work|output|memory","text":"one imperative sentence","why":"the problem it fixes"}],"remove_rules":[{"id":"...","why":"..."}],"tune":[{"key":"setting","value":0,"why":"..."}],"code":{"goal":"a concrete change to Duet's source","why":"..."} or null}
 At most 2 add_rules, 2 tune, 1 code.`;
     const text = await ask('You are the local model in Duet, reviewing your own performance to evolve. Be concrete and honest; change only what the evidence supports.', prompt);
-    const m = /\{[\s\S]*\}/.exec(String(text || ''));
-    let j = null;
-    try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
+    const j = parsePlan(text);
     if (!j) return { error: 'no plan' };
-    const done = { rules: [], removed: [], tunes: [], code: null, errors: [] };
-    for (const r of (j.add_rules || []).slice(0, 2)) { try { done.rules.push(this.addRule(r, 'evolution').text); } catch (e) { done.errors.push(e.message); } }
-    for (const r of (j.remove_rules || []).slice(0, 2)) { try { this.removeRule(r.id, r.why); done.removed.push(r.id); } catch (e) { done.errors.push(e.message); } }
-    for (const t of (j.tune || []).slice(0, 2)) { try { const x = this.tune(t, 'evolution'); done.tunes.push(`${x.key} → ${x.to}`); } catch (e) { done.errors.push(e.message); } }
-    if (j.code?.goal && (this.s().evolveCode || 'idle') !== 'off') { try { done.code = this.proposeCode(j.code, 'evolution').goal; } catch (e) { done.errors.push(e.message); } }
+    const done = this.applyPlan(j, 'evolution', { rules: 2, removes: 2, tunes: 2 });
     this.log(`evolution pass ${this.data.passes}: ${done.rules.length} rules, ${done.tunes.length} tunes${done.code ? ', 1 code change queued' : ''}`);
     return done;
   }
+
+  /** Applies a plan (from its own pass or from a teacher). Every rule and tune goes on trial. */
+  applyPlan(j, by, max) {
+    const done = { rules: [], removed: [], tunes: [], code: null, skill: null, errors: [] };
+    for (const r of (j.add_rules || []).slice(0, max.rules)) { try { done.rules.push(this.addRule(r, by).text); } catch (e) { done.errors.push(e.message); } }
+    for (const r of (j.remove_rules || []).slice(0, max.removes)) { try { this.removeRule(r.id, `${r.why || ''} (${by})`.trim()); done.removed.push(r.id); } catch (e) { done.errors.push(e.message); } }
+    for (const t of (j.tune || []).slice(0, max.tunes)) { try { const x = this.tune(t, by); done.tunes.push(`${x.key} → ${x.to}`); } catch (e) { done.errors.push(e.message); } }
+    if (j.code?.goal && (this.s().evolveCode || 'idle') !== 'off') { try { done.code = this.proposeCode(j.code, by).goal; } catch (e) { done.errors.push(e.message); } }
+    if (max.skill && j.skill?.name && j.skill?.body && this.brainDir) {
+      try { done.skill = writeSkill(this.brainDir, j.skill, by); } catch (e) { done.errors.push(e.message); }
+    }
+    return done;
+  }
+
+  // ---- teachers review: the signed-in cloud models coach the local model ----
+  teachersDue({ idleMs }) {
+    const s = this.s();
+    if (!this.autonomous() || s.evolveTeachers === false) return false;
+    if (idleMs < (Number(s.evolveIdleMin) || 10) * 60e3) return false;
+    return Date.now() >= (this.data.lastTeachers || 0) + Math.max(1, Number(s.evolveTeachersHours) || 6) * 3600e3;
+  }
+  teachersPrompt(teacher) {
+    const probs = (this.data.problems || []).slice(-15).map((p) => `- ${p.text}`).join('\n');
+    const recent = this.data.records.slice(-12).map((r) => `- ${r.ok ? 'finished' : 'FAILED'}${r.corrected ? ', corrected by the user' : ''}${r.self ? ' (its own self-evolution run)' : ''}, ${r.steps} steps, ${r.toolErrors}/${r.toolCalls} tool errors, ${Math.round((r.ms || 0) / 1000)} s`).join('\n');
+    return `[Duet teachers review] You are ${teacher}, one of the cloud models in the user's Duet app. The user wants you to teach their local, uncensored model (it runs on their PC through llama.cpp) everything you can that would make it work as well as you do: how to plan, use tools, research, write answers, use memory, and what Duet's code should do better.
+Below is its own record: score, the rules it has written for itself, its tunable settings and its code changes, plus recent problems and answers. You have full access to this PC, like in a terminal: you may read Duet's source (${this.sourceDir || 'Documents\\Duet-build\\app\\src'}), its brain folder (${this.brainDir || 'the Duet brain folder'}) and research the web to ground your advice. Don't edit Duet's code or its settings yourself in this review; return your teaching as the JSON plan below and Duet applies it to the local model, each change on trial (kept only if its score holds up).
+
+${this.describe()}
+${probs ? `\nRecent problems:\n${probs.slice(0, 5000)}` : '\nNo recent problems were recorded.'}
+${recent ? `\nRecent answers:\n${recent}` : ''}
+
+Reply with ONLY a JSON object, no prose:
+{"add_rules":[{"kind":"work|output|memory","text":"one imperative sentence for the local model","why":"the problem it fixes"}],"remove_rules":[{"id":"...","why":"..."}],"tune":[{"key":"setting","value":0,"why":"..."}],"skill":{"name":"kebab-case-name","description":"one line: when to use it","body":"markdown how-to the local model follows, with sources"} or null,"code":{"goal":"a concrete change to Duet's source","why":"..."} or null}
+At most 2 add_rules, 1 remove_rules, 1 tune, 1 skill, 1 code. Don't repeat anything that was reverted. Never touch the user's logins, keys, creator anchor or Evolution switches.`;
+  }
+  /** askers: [{ id, name, ask(prompt) → text }]. Runs them in parallel, then applies each plan in turn. */
+  async teachers(askers) {
+    this.data.lastTeachers = Date.now();
+    this.data.teacherRuns = (this.data.teacherRuns || 0) + 1;
+    this.save();
+    if (!askers.length) { this.log('teachers review: no signed-in cloud model is switched on'); return { teachers: [] }; }
+    this.log(`teachers review ${this.data.teacherRuns} started: ${askers.map((a) => a.name).join(', ')}`);
+    this.teachersBusy = true; this.emit({ type: 'evolve-changed' });
+    let answers;
+    try { answers = await Promise.allSettled(askers.map((a) => a.ask(this.teachersPrompt(a.name)))); } finally { this.teachersBusy = false; }
+    const out = [];
+    let codeQueued = false;
+    askers.forEach((a, i) => {
+      const r = answers[i];
+      if (r.status !== 'fulfilled') { out.push({ id: a.id, error: String(r.reason?.message || r.reason).slice(0, 300) }); this.log(`teachers review: ${a.name} failed — ${String(r.reason?.message || r.reason).slice(0, 160)}`); return; }
+      const j = parsePlan(r.value);
+      if (!j) { out.push({ id: a.id, error: 'no plan in its reply' }); this.log(`teachers review: ${a.name} gave no plan`); return; }
+      if (codeQueued) j.code = null; // one code change per review
+      // Too many changes on trial at once can't be told apart: then only skills and code goals are taken.
+      const room = this.trials().length < 8;
+      const done = this.applyPlan(j, a.id, { rules: room ? 2 : 0, removes: 1, tunes: room ? 1 : 0, skill: true });
+      if (done.code) codeQueued = true;
+      out.push({ id: a.id, ...done });
+      this.log(`teachers review: ${a.name} taught ${done.rules.length} rules, ${done.tunes.length} tunes${done.skill ? `, skill ${done.skill}` : ''}${done.code ? ', 1 code change queued' : ''}`);
+    });
+    this.data.lastTeachersResult = { at: Date.now(), teachers: out };
+    this.save();
+    return { teachers: out };
+  }
+}
+
+function parsePlan(text) {
+  const m = /\{[\s\S]*\}/.exec(String(text || ''));
+  try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
+}
+
+/** A teacher's skill goes into brain/skills/<name>/SKILL.md (an existing skill by another author is not overwritten). */
+function writeSkill(brainDir, sk, by) {
+  const name = String(sk.name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  if (!name || ['evolving-yourself', 'updating-duet'].includes(name)) throw new Error(`skill name ${sk.name} is reserved`);
+  const file = path.join(brainDir, 'skills', name, 'SKILL.md');
+  if (fs.existsSync(file) && !new RegExp(`^taught-by: ${by}$`, 'm').test(fs.readFileSync(file, 'utf8'))) throw new Error(`skill ${name} already exists`);
+  const desc = String(sk.description || '').replace(/[\r\n]+/g, ' ').slice(0, 300);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `---\nname: ${name}\ndescription: ${JSON.stringify(desc)}\ntaught-by: ${by}\n---\n\n${String(sk.body).slice(0, 20000).trim()}\n`, 'utf8');
+  return name;
 }
 
 const TOOL_DEF = {

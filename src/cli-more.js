@@ -115,11 +115,13 @@ function codexLimits(sessionId, home) {
  * One `codex exec` turn.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDelta, onLimits, signal }) {
+function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDelta, onLimits, signal, fullAccess = false }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Codex CLI not found.', { hint: 'Install it (`npm install -g @openai/codex`) or set its path in Settings.' }));
     const q = quoter(exe);
     const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd];
+    // Full access (Matrix → Cloud models): commands run without approvals or the sandbox, as in a terminal.
+    if (fullAccess) args.push('--dangerously-bypass-approvals-and-sandbox');
     if (model) args.push('-m', model);
     // Reasoning effort (Models → Configuration): a Codex config override.
     if (['minimal', 'low', 'medium', 'high'].includes(effort)) args.push('-c', `model_reasoning_effort=${effort}`);
@@ -188,7 +190,7 @@ function grokError(text) {
  * One Grok turn over ACP: initialize, authenticate, load (or start) the session, send the prompt.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal }) {
+function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal, fullAccess = false }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Grok Build not found.', { hint: 'Install it (`irm https://x.ai/cli/install.ps1 | iex` in PowerShell) or set its path in Settings.' }));
     const q = quoter(exe);
@@ -224,9 +226,12 @@ function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signa
         return;
       }
       if (m.id != null && m.method) {
-        // Requests from Grok. Duet doesn't let it change anything: permission requests are declined.
+        // Requests from Grok. With full access its permission requests are allowed; otherwise declined.
         if (m.method === 'session/request_permission') {
-          const opt = (m.params?.options || []).find((o) => /reject/.test(o.kind || '')) || null;
+          const opts = m.params?.options || [];
+          const opt = fullAccess
+            ? opts.find((o) => o.kind === 'allow_always') || opts.find((o) => /allow/.test(o.kind || '')) || null
+            : opts.find((o) => /reject/.test(o.kind || '')) || null;
           write({ id: m.id, result: { outcome: opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' } } });
         } else write({ id: m.id, error: { code: -32601, message: 'Not supported by Duet' } });
       }

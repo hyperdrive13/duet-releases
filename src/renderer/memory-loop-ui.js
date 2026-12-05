@@ -422,7 +422,7 @@ function mlRenderLibrary() {
   const groups = [
     { key: 'claude', title: 'Claude', skills: (s) => s.source === 'claude' },
     { key: 'gemini', title: 'Gemini', skills: (s) => s.source === 'gemini' },
-    { key: 'chatgpt', title: 'ChatGPT', skills: () => false },
+    { key: 'chatgpt', title: 'ChatGPT', skills: (s) => s.source === 'chatgpt' },
     { key: 'grok', title: 'Grok', skills: () => false },
     { key: 'local', title: d.identity?.name ? `${d.identity.name} (local model)` : NAMES.local, skills: () => false, agents: true },
     { key: 'user', title: 'You', skills: () => false },

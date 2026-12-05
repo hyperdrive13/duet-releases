@@ -17,6 +17,9 @@ function evTrend(t) {
   return `<svg class="ev-trend" viewBox="0 0 210 48" width="210" height="48"><path d="M4 44H206" stroke="var(--border)"/><polyline fill="none" stroke="var(--ok)" stroke-width="2" points="${pts.map((p) => p.join(',')).join(' ')}"/>${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="2.4" fill="var(--ok)"/>`).join('')}</svg>`;
 }
 
+const EV_BY = { claude: "Claude", gemini: "Gemini", chatgpt: "ChatGPT", grok: "Grok" };
+const evBy = (by, own) => (by === "you" ? own[0] : EV_BY[by] ? `taught by ${EV_BY[by]}` : own[1]);
+
 function evRender() {
   const d = evData;
   $('#evMode').value = d.mode;
@@ -31,16 +34,23 @@ function evRender() {
     : !d.autonomous ? 'Off: it only evolves after your answers.'
     : `While the model is loaded and you've been idle ${d.idleMin} min, it builds queued code changes and reviews itself (web research included) every ${d.reviewMin} min. `
       + `${d.reviews} reviews so far${lr ? ` · last ${evWhen(lr.at)}${lr.ok ? '' : ' (failed)'}` : ''} · next ${d.nextReview <= Date.now() ? 'once you are idle' : evIn(d.nextReview)}.`;
+  $('#evTeachers').checked = d.teachersOn;
+  $('#evTeachers').disabled = !d.autonomous;
+  const tr = d.lastTeachersResult;
+  $('#evTeachersState').textContent = (d.teachersRunning ? 'Your cloud models are coaching it now… ' : '')
+    + `Claude, Gemini and ChatGPT review it every ${d.teachersHours} h while you're idle and teach it rules, settings, skills and code goals. `
+    + (tr ? `Last ${evWhen(tr.at)}: ${tr.teachers.map((x) => `${EV_BY[x.id] || x.id} ${x.error ? 'failed' : `${(x.rules?.length || 0) + (x.tunes?.length || 0) + (x.skill ? 1 : 0) + (x.code ? 1 : 0)} changes`}`).join(', ') || 'no model available'}.` : 'Not run yet.');
+  $('#evTeachersNow').disabled = !!d.teachersRunning;
   $('#evScore').innerHTML = `<div class="ev-big">${evPct(d.score)}<small>/100</small></div>
     <div class="ho-muted">Score of its last ${Math.min(20, d.answers)} answers: finished, not corrected by you, few tool errors and steps.<br>
     ${d.answers} answers measured${d.selfAnswers ? ` (${d.selfAnswers} of them its own self-evolution runs)` : ''} · ${d.passes} evolution passes${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
   const live = d.rules.filter((r) => r.status === 'trial' || r.status === 'kept');
   $('#evRules').innerHTML = live.length ? Object.entries(EV_KINDS).map(([k, title]) => {
     const rs = live.filter((r) => r.kind === k);
-    return rs.length ? `<div class="ev-kind">${title}</div>${rs.map((r) => `<div class="ev-row"><div><span>${esc(r.text)}</span><small class="ho-muted">${evStatus(r.status)} · ${r.by === 'you' ? 'added by you' : 'its own'} · ${evWhen(r.at)}${r.why && r.by !== 'you' ? ` · ${esc(r.why)}` : ''}${r.endWhy ? ` · ${esc(r.endWhy)}` : ''}</small></div><button type="button" data-rmrule="${r.id}">Remove</button></div>`).join('')}` : '';
+    return rs.length ? `<div class="ev-kind">${title}</div>${rs.map((r) => `<div class="ev-row"><div><span>${esc(r.text)}</span><small class="ho-muted">${evStatus(r.status)} · ${evBy(r.by, ['added by you', 'its own'])} · ${evWhen(r.at)}${r.why && r.by !== 'you' ? ` · ${esc(r.why)}` : ''}${r.endWhy ? ` · ${esc(r.endWhy)}` : ''}</small></div><button type="button" data-rmrule="${r.id}">Remove</button></div>`).join('')}` : '';
   }).join('') : '<small class="ho-muted">No rules yet. It writes them as it notices what works and what doesn\'t.</small>';
-  $('#evTunes').innerHTML = d.tunes.length ? d.tunes.slice(0, 25).map((t) => `<div class="ev-row"><div><span><code>${esc(t.key)}</code> ${esc(String(t.from ?? 'default'))} → <b>${esc(String(t.to))}</b></span><small class="ho-muted">${evStatus(t.status)} · ${evWhen(t.at)}${t.why ? ` · ${esc(t.why)}` : ''}${t.endWhy ? ` · ${esc(t.endWhy)}` : ''}</small></div>${t.status === 'trial' || t.status === 'kept' ? `<button type="button" data-revert="${t.id}">Undo</button>` : ''}</div>`).join('') : '<small class="ho-muted">No settings changed yet.</small>';
-  $('#evCode').innerHTML = d.code.some((c) => c.status !== 'dropped') ? d.code.filter((c) => c.status !== 'dropped').slice(0, 15).map((c) => `<div class="ev-row"><div><span>${esc(c.goal)}</span><small class="ho-muted">${evStatus(c.status)} · ${c.by === 'you' ? 'asked by you' : 'its own idea'} · ${evWhen(c.at)}${c.why && c.by !== 'you' ? ` · ${esc(c.why)}` : ''}${c.note ? ` · ${esc(c.note.slice(0, 200))}` : ''}</small></div>
+  $('#evTunes').innerHTML = d.tunes.length ? d.tunes.slice(0, 25).map((t) => `<div class="ev-row"><div><span><code>${esc(t.key)}</code> ${esc(String(t.from ?? 'default'))} → <b>${esc(String(t.to))}</b></span><small class="ho-muted">${evStatus(t.status)}${EV_BY[t.by] ? ` · taught by ${EV_BY[t.by]}` : ''} · ${evWhen(t.at)}${t.why ? ` · ${esc(t.why)}` : ''}${t.endWhy ? ` · ${esc(t.endWhy)}` : ''}</small></div>${t.status === 'trial' || t.status === 'kept' ? `<button type="button" data-revert="${t.id}">Undo</button>` : ''}</div>`).join('') : '<small class="ho-muted">No settings changed yet.</small>';
+  $('#evCode').innerHTML = d.code.some((c) => c.status !== 'dropped') ? d.code.filter((c) => c.status !== 'dropped').slice(0, 15).map((c) => `<div class="ev-row"><div><span>${esc(c.goal)}</span><small class="ho-muted">${evStatus(c.status)} · ${evBy(c.by, ['asked by you', 'its own idea'])} · ${evWhen(c.at)}${c.why && c.by !== 'you' ? ` · ${esc(c.why)}` : ''}${c.note ? ` · ${esc(c.note.slice(0, 200))}` : ''}</small></div>
     <span class="ho-actions">${c.chatId ? `<button type="button" data-openchat="${c.chatId}">Open run</button>` : ''}${c.status === 'queued' || c.status === 'failed' ? `<button type="button" class="primary" data-runcode="${c.id}">Run now</button><button type="button" data-dropcode="${c.id}">Drop</button>` : ''}</span></div>`).join('') : '<small class="ho-muted">No code changes yet.</small>';
 }
 
@@ -61,7 +71,8 @@ evDlg.addEventListener('change', async (e) => {
   if (e.target.id === 'evMode') await api.setSettings({ evolve: e.target.value });
   if (e.target.id === 'evCodeMode') await api.setSettings({ evolveCode: e.target.value });
   if (e.target.id === 'evAutonomous') await api.setSettings({ evolveAutonomous: e.target.checked });
-  if (['evMode', 'evCodeMode', 'evAutonomous'].includes(e.target.id)) { state.settings = await api.getSettings(); evLoad(); }
+  if (e.target.id === 'evTeachers') await api.setSettings({ evolveTeachers: e.target.checked });
+  if (['evMode', 'evCodeMode', 'evAutonomous', 'evTeachers'].includes(e.target.id)) { state.settings = await api.getSettings(); evLoad(); }
 });
 
 evDlg.addEventListener('click', async (e) => {
@@ -104,6 +115,11 @@ evDlg.addEventListener('click', async (e) => {
       } finally { t.disabled = false; t.textContent = 'Evolve now'; }
       return evLoad();
     }
+    if (t.id === 'evTeachersNow') {
+      await api.evolve.teachersNow();
+      if (typeof toast === 'function') toast('Your cloud models are coaching your local model. This takes a few minutes; changes show up here.');
+      return evLoad();
+    }
     if (t.id === 'evOpenLog') return api.evolve.openLog();
     if (t.id === 'evOpenReview') { evDlg.close(); state.chats = await api.listChats(); selectChat(evData.reviewChat); return renderAll(); }
     if (t.id === 'evReviewNow') {
@@ -126,6 +142,11 @@ api.onTurnEvent(async (ev) => {
     const p = ev.pass;
     const n = (p.rules?.length || 0) + (p.tunes?.length || 0) + (p.code ? 1 : 0);
     if (n) toast(`Your model evolved: ${[p.rules?.length && `${p.rules.length} new rule${p.rules.length > 1 ? 's' : ''}`, p.tunes?.length && `${p.tunes.join(', ')}`, p.code && `queued a code change: ${p.code}`].filter(Boolean).join('; ')}.`, openEvolve);
+  }
+  if (ev.type === 'evolve-changed' && ev.teachers && typeof toast === 'function') {
+    const parts = ev.teachers.map((x) => x.error ? `${EV_BY[x.id] || x.id} couldn't (${x.error.slice(0, 80)})`
+      : `${EV_BY[x.id] || x.id} taught ${(x.rules?.length || 0) + (x.tunes?.length || 0) + (x.skill ? 1 : 0) + (x.code ? 1 : 0)} changes`);
+    toast(parts.length ? `Teachers review done: ${parts.join('; ')}.` : 'Teachers review: no signed-in cloud model is switched on.', openEvolve);
   }
   if (ev.type === 'evolve-changed' && ev.push && typeof toast === 'function') {
     const p = ev.push;

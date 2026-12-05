@@ -106,8 +106,34 @@ async function autonomyTick() {
     if (!(await local.loaded()).length) return; // only while the model is on; never loads it by itself
     if (running.size) return;
     if (runEvolutionCode()) return;
-    runEvolutionReview();
+    if (runEvolutionReview()) return;
+    if (evolution.teachersDue({ idleMs: Date.now() - lastUserTurnAt })) await runTeachers();
   } catch (e) { console.error('autonomy tick failed', e.message); } finally { autonomyBusy = false; }
+}
+
+/** Teachers review: each signed-in, switched-on cloud model coaches the local model; Duet applies their plans as trials. */
+let teachersRunning = null;
+function runTeachers() {
+  if (teachersRunning) return teachersRunning;
+  const { runCodex, runGrok } = require('./cli-more');
+  const providers = require('./providers');
+  const runners = { claude: [runClaude, 'claude', 'claudePath'], gemini: [runAgy, 'agy', 'agyPath'], chatgpt: [runCodex, 'codex', 'codexPath'], grok: [runGrok, 'grok', 'grokPath'] };
+  const s = store.settings;
+  const askers = providers.enabledModels(s).filter((m) => runners[m] && providers.viaOf?.(m, s) !== 'api').map((m) => {
+    const [run, bin, key] = runners[m];
+    const exe = resolveExe(bin, s[key]);
+    if (!exe) return null;
+    const name = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' }[m];
+    return {
+      id: m, name,
+      ask: async (prompt) => (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace,
+        addDirs: [brain.dir, evolution.sourceDir].filter(Boolean), timeoutMs: 15 * 60000, fullAccess: s[`${m}FullAccess`] !== false })).text,
+    };
+  }).filter(Boolean);
+  teachersRunning = evolution.teachers(askers)
+    .then((r) => { emit({ type: 'evolve-changed', teachers: r.teachers }); return r; })
+    .finally(() => { teachersRunning = null; });
+  return teachersRunning;
 }
 
 /** Evolution panel → "Evolve now": one evolution pass outside a turn. */
@@ -831,6 +857,7 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('evolve:runCode', (_e, id) => runEvolutionCode(String(id)));
   ipcMain.handle('evolve:passNow', () => evolveNow());
   ipcMain.handle('evolve:reviewNow', () => runEvolutionReview({ force: true }));
+  ipcMain.handle('evolve:teachersNow', () => { runTeachers(); return { started: true }; });
   ipcMain.handle('evolve:openLog', () => shell.openPath(evolution.logFile));
   ipcMain.handle('handoff:openInbox', () => { require('fs').mkdirSync(handoff.inboxDir(), { recursive: true }); return shell.openPath(handoff.inboxDir()); });
 
@@ -994,6 +1021,8 @@ app.whenReady().then(() => {
   evolution = new (require('./evolve').Evolution)({ dir: path.join(brain.dir, 'evolution'), getSettings: () => store.settings,
     saveSettings: (p) => { const s = store.saveSettings(p); emit({ type: 'settings-changed' }); return s; }, emit });
   brain.evolve = evolution;
+  evolution.brainDir = brain.dir;
+  try { evolution.sourceDir = path.join(selfupdate.appDir(), 'src'); } catch { /* no source folder */ }
   require('./evolve').installSkill(brain.dir);
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
