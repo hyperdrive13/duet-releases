@@ -67,6 +67,17 @@ const SELF_CHECK_PROMPT =
   'verify anything you can check on this PC. Then write the final answer, improved where the questions showed a problem.\n\n' +
   'Use exactly this format:\n<self_check>\nQ: ...\nA: ...\n</self_check>\n<final>\nthe complete final answer for the user\n</final>';
 
+/** The local model works like a full software engineer, not a chat helper. */
+const ENGINEER_SECTION = '## How you work: a full engineer\n' +
+  'You are a full software engineer, the equal of Claude Code, not a chat assistant that only explains or writes prompts. ' +
+  'When the user asks you to build, fix, create or change something, you do the whole job yourself with your tools: ' +
+  'look at what exists first (list_dir, read_file), make a short plan, write the real files with write_file, install what they need, ' +
+  'run the program or its tests with run_command, read the errors, fix them, and repeat until it actually works. ' +
+  'Make the change in the files instead of showing code for the user to paste, unless they ask for a snippet. ' +
+  'Keep to the existing code style, keep changes focused, and never claim something works that you did not run. ' +
+  'For big builds, split the work across your agents (spawn_agent, create_agent) and check what they return. ' +
+  'Finish with a short report: what you built or changed, where the files are, how you checked it, and anything still left to do.';
+
 /** System prompt for the local model: who it is, its tools and access, the workspace, the shared brain and skills. */
 /** A readable model name: a GGUF file's name without folders or ".gguf" (llama.cpp), else the name as given. */
 function modelLabel(name) {
@@ -97,6 +108,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     brain?.strand ? brain.strand.creatorSection() : '',
     identityLine(brain),
     toolsLine,
+    cfg.tools === 'off' ? '' : ENGINEER_SECTION,
     `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
     // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
     useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
@@ -155,14 +167,29 @@ class TurnRunner {
 
   recapFor(model, chat = this.chat) {
     const seen = chat.sessions?.[model]?.seen ?? 0;
-    const missed = chat.turns.filter((t) => t.status === 'done').slice(seen);
-    if (!missed.length) return '';
+    const all = chat.turns.filter((t) => t.status === 'done').slice(seen);
+    if (!all.length) return '';
+    // Newest turns first until the budget is used, so a long (or imported) chat can't overflow the context.
+    const budget = this.settings?.recapChars || 24000;
+    let used = 0;
+    let from = all.length;
+    while (from > 0) {
+      const t = all[from - 1];
+      const fin = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
+      const size = Math.min(String(t.prompt).length, 3000) + Math.min((fin?.text || '').length, 4000) + 40;
+      if (used + size > budget && from < all.length) break;
+      used += size;
+      from--;
+    }
+    const missed = all.slice(from);
+    const where = chat.transcript ? `; the full conversation is in ${chat.transcript}, read it with read_file when you need more` : '';
+    const left = from ? `(${from} earlier message${from === 1 ? ' is' : 's are'} left out to fit your context${where}.)\n\n` : '';
     const lines = missed.map((t) => {
       const final = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
       const by = t.mode === 'collaborate' ? `${listNames((t.participants || ['claude', 'gemini']).map((m) => this.name(m)))} (combined)` : this.name(t.mode);
       return `User: ${clip(t.prompt, 3000)}\n\nAssistant (${by}): ${clip(final?.text || '(no answer)', 4000)}`;
     });
-    return `[Context: earlier messages in this conversation that you were not part of]\n\n${lines.join('\n\n---\n\n')}\n\n[End of context]\n\n`;
+    return `[Context: earlier messages in this conversation that you were not part of]\n\n${left}${lines.join('\n\n---\n\n')}\n\n[End of context]\n\n`;
   }
 
   stop() { this.abort.abort(); }
