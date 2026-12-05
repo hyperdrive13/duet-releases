@@ -334,7 +334,25 @@ async function withActivity(label, meta, fn) {
 function registerIpc() {
   ipcMain.handle('chats:list', () => store.chats);
 
-  ipcMain.handle('chats:create', () => createChat());
+  ipcMain.handle('chats:create', (_e, folderId) => createChat(folderId || null));
+  ipcMain.handle('chats:move', (_e, { ids, folderId }) => {
+    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const to = folderId && chatFolder(folderId) ? folderId : null;
+    for (const c of store.chats) if (set.has(c.id)) { if (to) c.folderId = to; else delete c.folderId; }
+    store.saveChats();
+    return true;
+  });
+  ipcMain.handle('folders:pickDir', async (_e, current) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Folder on your PC for this project', defaultPath: current || store.settings.projectDir || app.getPath('documents'), properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  // A folder that is removed sends its chats back to the main list (they are not deleted).
+  ipcMain.handle('folders:remove', (_e, id) => {
+    for (const c of store.chats) if (c.folderId === id) delete c.folderId;
+    store.saveChats();
+    store.saveSettings({ chatFolders: (store.settings.chatFolders || []).filter((f) => f.id !== id) });
+    return store.settings.chatFolders;
+  });
 
   ipcMain.handle('chats:delete', (_e, id) => {
     for (const r of running.values()) if (r.chat.id === id) r.stop();
@@ -446,15 +464,21 @@ function registerIpc() {
   registerRest();
 }
 
-function createChat() {
+function createChat(folderId = null) {
   const chat = {
     id: crypto.randomUUID(), title: 'New chat', createdAt: Date.now(), updatedAt: Date.now(),
     sessions: { claude: { id: null, seen: 0 }, gemini: { id: null, seen: 0 } }, turns: [],
   };
+  if (folderId && chatFolder(folderId)) chat.folderId = folderId;
   store.chats.unshift(chat);
   store.saveChats();
   return chat;
 }
+
+/** Sidebar folders (Settings → chatFolders): { id, name, dir, collapsed }. A folder's dir is the project folder of its chats. */
+function chatFolder(id) { return (store.settings.chatFolders || []).find((f) => f.id === id) || null; }
+/** The project folder a chat works in: its own, else its sidebar folder's, else none (null = the default from Settings). */
+function chatProjectDir(chat) { return chat?.projectDir != null ? chat.projectDir : chatFolder(chat?.folderId)?.dir || null; }
 
 /** Starts a message in a chat (from the main window or the quick-ask window). */
 function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null }) {
@@ -498,7 +522,8 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       grok: allowed('grok') ? resolveExe('grok', store.settings.grokPath) : null,
     };
     // This chat's own project folder, when it has one, replaces the default from Settings.
-    const settings = chat.projectDir != null ? { ...store.settings, projectDir: chat.projectDir } : store.settings;
+    const pdir = chatProjectDir(chat);
+    const settings = pdir != null ? { ...store.settings, projectDir: pdir } : store.settings;
     const runner = new TurnRunner({
       chat, mode, rounds, prompt, participants, settings, exes, emit, save: () => store.saveChats(),
       brain, workspace: store.workspace, activity, usage, local, capacity, approveTool, artifacts, attached, limits,
@@ -751,7 +776,7 @@ function registerRest() {
     const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     // Starts in the current chat's project folder when it has one.
     const chat = chatId && findChat(chatId);
-    const dir = [chat?.projectDir, store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
+    const dir = [chat && chatProjectDir(chat), store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
     const p = pty.spawn(shell, ['-NoLogo'], { name: 'xterm-256color', cols: cols || 100, rows: rows || 20, cwd: chat?.projectDir === '' ? store.workspace : dir, env: cleanEnv() });
     terms.set(id, p);
     p.onData((data) => emit({ type: 'term-data', id, data }));

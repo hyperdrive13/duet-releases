@@ -144,6 +144,7 @@ class Store {
       memoryMode: 'recall',       // 'recall': core memories briefed, the rest recalled per message; 'full': every memory briefed (stock)
       memoryRecallK: 6,           // memories recalled per message
       chatDeleteToMemory: true,   // deleting a chat first compresses its key points into one memory
+      chatFolders: [],            // sidebar folders for projects: { id, name, dir (optional project folder), collapsed }
       chatFilter: null,           // the chat list filter you last used (when, who, pinned, hide self-evolution)
       memoryRecallBytes: 6000,    // most bytes of recalled memory per message
       memoryEmbedModel: '',       // GGUF for meaning search (blank = keyword search only)

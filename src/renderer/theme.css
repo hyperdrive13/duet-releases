@@ -347,7 +347,32 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .cf-chip.on { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
 .cf-chip.cf-clear { border-style: dashed; }
 .cf-label { display: flex; align-items: center; justify-content: space-between; padding-right: 14px; }
-.cf-label .ghost-link { font-size: 11.5px; }
+.cf-label .ghost-link { font-size: 11.5px; border: 0; background: transparent; color: var(--muted); padding: 1px 4px; border-radius: 5px; }
+.cf-label .ghost-link:hover { color: var(--text); background: var(--surface); }
+.cf-label .hidden, .chat-filter.hidden { display: none; }
+.cf-actions { display: inline-flex; gap: 10px; }
+.cf-label.fd-over, .fd-loose.fd-over { color: var(--text); background: var(--surface); }
+/* folders */
+.fd-head { display: flex; align-items: center; gap: 6px; margin: 2px 8px 0; padding: 5px 8px; border-radius: 8px; cursor: pointer; color: var(--text); font-size: 13px; user-select: none; }
+.fd-head:hover { background: var(--surface); }
+.fd-head.fd-over { background: var(--surface); outline: 1px dashed var(--border-strong); }
+.fd-head svg { flex: none; color: var(--muted); }
+.fd-caret { display: inline-block; width: 10px; font-size: 10px; color: var(--muted); transform: rotate(90deg); transition: transform .12s; }
+.fd-head.collapsed .fd-caret { transform: none; }
+.fd-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.fd-count { color: var(--muted); font-size: 11px; }
+.fd-btn { border: 0; background: transparent; color: var(--muted); width: 20px; height: 20px; border-radius: 5px; cursor: pointer; font: inherit; line-height: 1; opacity: 0; }
+.fd-head:hover .fd-btn { opacity: 1; }
+.fd-btn:hover { background: var(--bg); color: var(--text); }
+.fd-chats { margin-left: 14px; border-left: 1px solid var(--border); }
+.fd-empty { display: block; padding: 4px 12px 6px; color: var(--muted); font-size: 11.5px; }
+.fd-loose { margin: 8px 8px 2px; padding: 3px 8px; font-size: 11.5px; color: var(--muted); border-radius: 6px; }
+.fd-name-input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--claude); border-radius: 6px; padding: 2px 6px; font: inherit; outline: none; }
+.fd-menu { position: fixed; z-index: 1000; min-width: 200px; max-width: 320px; padding: 4px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--screen); box-shadow: 0 8px 24px rgba(0,0,0,.35); display: flex; flex-direction: column; }
+.fd-menu button { text-align: left; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; padding: 6px 10px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-menu button:hover { background: var(--surface); }
+.fd-menu button.on { color: var(--muted); }
+.fd-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; }
 .chat-item { flex-wrap: wrap; }
 .chat-item .snip { flex-basis: 100%; order: 3; font-size: 11.5px; color: var(--muted); line-height: 1.4; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .chat-item .snip mark { background: rgba(85, 195, 236, 0.22); color: var(--text); border-radius: 2px; padding: 0 1px; }

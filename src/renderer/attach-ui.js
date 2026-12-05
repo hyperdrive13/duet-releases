@@ -10,7 +10,8 @@ const fmtSize = (b) => (b < 1024 ? `${b} B` : b < 2 ** 20 ? `${Math.round(b / 10
 async function ensureChat() {
   let chat = currentChat();
   if (!chat) {
-    chat = await api.createChat();
+    chat = await api.createChat(state.newChatFolder || null);
+    state.newChatFolder = null;
     state.chats.unshift(chat);
     state.currentId = chat.id;
     renderAll();

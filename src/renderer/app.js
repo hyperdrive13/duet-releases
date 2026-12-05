@@ -179,6 +179,7 @@ function renderSidebar() {
   const sorted = [...state.chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
   let shown = 0;
   state.shownChats = [];
+  const groups = {}; // folder id ('' = none) -> chat items
   for (const c of sorted) {
     if (!chatPasses(c, f)) continue;
     const m = chatMatch(c, q);
@@ -229,16 +230,134 @@ function renderSidebar() {
       renderAll();
       if (r?.kept && typeof toast === 'function') toast(`Deleted. Saving the key points of "${c.title}" to memory…`);
     };
-    frag.appendChild(item);
+    // Drag a chat onto a folder to file it; right-click for the same as a menu.
+    item.draggable = true;
+    item.ondragstart = (e) => { e.dataTransfer.setData('duet/chat', c.id); e.dataTransfer.effectAllowed = 'move'; };
+    item.oncontextmenu = (e) => { e.preventDefault(); fdMoveMenu(c, e.clientX, e.clientY); };
+    const fid = c.folderId && fdFolders().some((x) => x.id === c.folderId) ? c.folderId : '';
+    (groups[fid] ||= []).push(item);
   }
-  list.appendChild(frag);
   const filtered = q || cfActive(f);
+  // Folders first (each with its chats), then the chats in no folder.
+  for (const fo of fdFolders()) {
+    const items = groups[fo.id] || [];
+    if (filtered && !items.length) continue;
+    frag.appendChild(fdHeader(fo, items.length, (state.chats.filter((c) => c.folderId === fo.id)).length));
+    if (!fo.collapsed || filtered) {
+      const box = document.createElement('div');
+      box.className = 'fd-chats';
+      items.forEach((it) => box.appendChild(it));
+      if (!items.length) box.innerHTML = '<small class="fd-empty">Drag chats here, or press + for a new one.</small>';
+      frag.appendChild(box);
+    }
+  }
+  if (fdFolders().length && (groups[''] || []).length) {
+    const lab = document.createElement('div');
+    lab.className = 'fd-loose';
+    lab.textContent = 'Not in a folder';
+    fdDropTarget(lab, '');
+    frag.appendChild(lab);
+  }
+  (groups[''] || []).forEach((it) => frag.appendChild(it));
+  list.appendChild(frag);
   $('#chatListLabel').textContent = filtered ? (shown ? `${shown} of ${state.chats.length} chats` : 'No chats match') : 'Chats';
   $('#chatDelShown').classList.toggle('hidden', !filtered || !shown);
   $('#chatDelShown').textContent = `Delete ${shown} shown`;
   $('#chatFilterBtn').classList.toggle('on', cfActive(f));
   renderChatFilter();
 }
+
+// ---------- folders (one per project) ----------
+// Stored in Settings → chatFolders; a chat's folderId says where it is filed. A folder can point at a folder on the
+// PC: its chats then work in it (models, terminal), unless a chat has its own project folder.
+const FD_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M1.5 4.5v8h13v-7h-6.5l-1.5-1.5h-5z"/></svg>';
+const fdFolders = () => (Array.isArray(state.settings?.chatFolders) ? state.settings.chatFolders : []);
+const fdToast = (m) => { if (typeof toast === 'function') toast(m); };
+async function fdSave(list) { state.settings = await api.setSettings({ chatFolders: list }); renderSidebar(); }
+const fdPatch = (id, patch) => fdSave(fdFolders().map((f) => (f.id === id ? { ...f, ...patch } : f)));
+async function fdMove(ids, folderId) {
+  await api.moveChats(ids, folderId || null);
+  for (const c of state.chats) if (ids.includes(c.id)) { if (folderId) c.folderId = folderId; else delete c.folderId; }
+  renderSidebar();
+}
+function fdDropTarget(el, folderId) {
+  el.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('duet/chat')) { e.preventDefault(); el.classList.add('fd-over'); } });
+  el.addEventListener('dragleave', () => el.classList.remove('fd-over'));
+  el.addEventListener('drop', (e) => {
+    const id = e.dataTransfer.getData('duet/chat');
+    el.classList.remove('fd-over');
+    if (!id) return;
+    e.preventDefault();
+    fdMove([id], folderId);
+  });
+}
+// An inline name field (prompt() doesn't exist in Electron).
+function fdNameField(el, value, done) {
+  const field = document.createElement('input');
+  field.className = 'fd-name-input';
+  field.value = value;
+  el.replaceWith(field);
+  field.focus(); field.select();
+  let over = false;
+  const end = (save) => { if (over) return; over = true; done(save ? field.value.trim() : null); };
+  field.onkeydown = (e) => { if (e.key === 'Enter') end(true); if (e.key === 'Escape') end(false); e.stopPropagation(); };
+  field.onblur = () => end(true);
+  field.onclick = (e) => e.stopPropagation();
+}
+function fdHeader(fo, shown, total) {
+  const h = document.createElement('div');
+  h.className = 'fd-head' + (fo.collapsed ? ' collapsed' : '');
+  h.dataset.folder = fo.id;
+  h.title = fo.dir ? `Project folder: ${fo.dir}\nDouble-click to rename` : 'Double-click to rename';
+  h.innerHTML = `<span class="fd-caret">▸</span>${FD_ICON}<span class="fd-name">${esc(fo.name)}</span><small class="fd-count">${shown === total ? total : `${shown}/${total}`}</small>` +
+    `<button class="fd-btn fd-new" title="New chat in ${esc(fo.name)}">+</button><button class="fd-btn fd-more" title="Folder options">⋯</button>`;
+  h.onclick = () => fdPatch(fo.id, { collapsed: !fo.collapsed });
+  h.ondblclick = (e) => { e.stopPropagation(); fdNameField($('.fd-name', h), fo.name, (name) => (name ? fdPatch(fo.id, { name }) : renderSidebar())); };
+  $('.fd-new', h).onclick = (e) => { e.stopPropagation(); state.newChatFolder = fo.id; state.currentId = null; if (fo.collapsed) fdPatch(fo.id, { collapsed: false }); renderAll(); input.focus(); fdToast(`Your next message starts a chat in ${fo.name}.`); };
+  $('.fd-more', h).onclick = (e) => { e.stopPropagation(); fdFolderMenu(fo, e.clientX, e.clientY); };
+  fdDropTarget(h, fo.id);
+  return h;
+}
+// A small popup menu.
+function fdMenu(x, y, items) {
+  document.querySelector('.fd-menu')?.remove();
+  const m = document.createElement('div');
+  m.className = 'fd-menu';
+  m.innerHTML = items.map((it, i) => (it === '-' ? '<hr>' : `<button type="button" data-i="${i}"${it.on ? ' class="on"' : ''}>${esc(it.label)}</button>`)).join('');
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
+  m.style.top = `${Math.min(y, innerHeight - r.height - 8)}px`;
+  m.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; m.remove(); items[b.dataset.i].run(); };
+  setTimeout(() => document.addEventListener('mousedown', function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off); } }), 0);
+}
+function fdMoveMenu(c, x, y) {
+  fdMenu(x, y, [
+    ...fdFolders().map((fo) => ({ label: `Move to ${fo.name}`, on: c.folderId === fo.id, run: () => fdMove([c.id], fo.id) })),
+    ...(c.folderId ? [{ label: 'Take out of the folder', run: () => fdMove([c.id], null) }] : []),
+    '-',
+    { label: 'New folder with this chat…', run: () => fdCreate([c.id]) },
+  ]);
+}
+function fdFolderMenu(fo, x, y) {
+  fdMenu(x, y, [
+    { label: 'Rename', run: () => { const h = document.querySelector(`.fd-head[data-folder="${fo.id}"] .fd-name`); if (h) fdNameField(h, fo.name, (name) => (name ? fdPatch(fo.id, { name }) : renderSidebar())); } },
+    { label: fo.dir ? `Project folder on PC: ${fo.dir.split(/[\\/]/).pop()} (change)` : 'Link a folder on your PC…', run: async () => { const d = await api.pickFolderDir(fo.dir || ''); if (d) { await fdPatch(fo.id, { dir: d }); fdToast(`Chats in ${fo.name} now work in ${d}.`); } } },
+    ...(fo.dir ? [{ label: 'Unlink the PC folder', run: () => fdPatch(fo.id, { dir: '' }) }, { label: 'Open the PC folder', run: () => api.openFolder(fo.dir) }] : []),
+    { label: 'Move up', run: () => { const l = fdFolders().slice(); const i = l.findIndex((f) => f.id === fo.id); if (i > 0) { [l[i - 1], l[i]] = [l[i], l[i - 1]]; fdSave(l); } } },
+    '-',
+    { label: 'Remove folder (keeps its chats)', run: async () => { if (!confirm(`Remove the folder "${fo.name}"? Its chats move back to the main list; nothing is deleted.`)) return; await api.removeFolder(fo.id); for (const c of state.chats) if (c.folderId === fo.id) delete c.folderId; state.settings = await api.getSettings(); renderSidebar(); } },
+  ]);
+}
+async function fdCreate(moveIds = []) {
+  const id = 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  await fdSave([...fdFolders(), { id, name: 'New folder', dir: '', collapsed: false }]);
+  if (moveIds.length) await fdMove(moveIds, id);
+  const el = document.querySelector(`.fd-head[data-folder="${id}"] .fd-name`);
+  if (el) fdNameField(el, 'New folder', (name) => fdPatch(id, { name: name || 'New folder' }));
+}
+$('#newFolder').onclick = () => fdCreate();
+fdDropTarget($('#chatListLabel').parentElement, '');
 
 // ---------- chat filter bar ----------
 const CF_WHEN = [['any', 'Any time'], ['today', 'Today'], ['week', '7 days'], ['month', '30 days'], ['older', 'Older']];
@@ -305,6 +424,7 @@ function renderTitle() { $('#chatTitle').textContent = currentChat()?.title || '
 
 function selectChat(id) {
   state.currentId = id;
+  state.newChatFolder = null;
   renderAll();
   $('#input').focus();
 }
@@ -755,7 +875,8 @@ async function onSendClick() {
   if (!text && !attached.length) return;
   let chat = currentChat();
   if (!chat) {
-    chat = await api.createChat();
+    chat = await api.createChat(state.newChatFolder || null);
+    state.newChatFolder = null;
     state.chats.unshift(chat);
     state.currentId = chat.id;
     renderAll();
@@ -788,7 +909,7 @@ async function onSendClick() {
 }
 $('#send').onclick = onSendClick;
 
-$('#newChat').onclick = () => { state.currentId = null; renderAll(); input.focus(); };
+$('#newChat').onclick = () => { state.currentId = null; state.newChatFolder = null; renderAll(); input.focus(); };
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); $('#newChat').click(); }
 });

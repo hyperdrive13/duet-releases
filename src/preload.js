@@ -5,7 +5,10 @@ ipcRenderer.setMaxListeners(40);
 
 contextBridge.exposeInMainWorld('duet', {
   listChats: () => ipcRenderer.invoke('chats:list'),
-  createChat: () => ipcRenderer.invoke('chats:create'),
+  createChat: (folderId) => ipcRenderer.invoke('chats:create', folderId),
+  moveChats: (ids, folderId) => ipcRenderer.invoke('chats:move', { ids, folderId }),
+  pickFolderDir: (current) => ipcRenderer.invoke('folders:pickDir', current),
+  removeFolder: (id) => ipcRenderer.invoke('folders:remove', id),
   deleteChat: (id) => ipcRenderer.invoke('chats:delete', id),
   deleteChats: (ids) => ipcRenderer.invoke('chats:deleteMany', ids),
   renameChat: (id, title) => ipcRenderer.invoke('chats:rename', { id, title }),
