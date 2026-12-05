@@ -129,6 +129,7 @@ function mxRender() {
     : '<th>Setting</th><th colspan="2">Value</th><th>Takes effect</th>';
   const n = Object.keys(mx.vals).filter((k) => String(mx.vals[k]) !== String(mx.orig[k])).length;
   $('#mxDirty').textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
+  $('#mxCount').textContent = `${rows.length} settings`;
   $('#mxSave').classList.toggle('primary', !!n);
 }
 
