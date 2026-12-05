@@ -335,6 +335,19 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .chat-search input { width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px 0 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--screen); color: var(--text); font: inherit; font-size: 13px; outline: none; }
 .chat-search input:focus { border-color: var(--border-strong); }
 .chat-search input::-webkit-search-cancel-button { filter: invert(0.7); }
+.chat-search input { padding-right: 34px; }
+.chat-search .cf-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.chat-search .cf-btn svg { position: static; transform: none; pointer-events: none; }
+.chat-search .cf-btn:hover { background: var(--surface); color: var(--text); }
+.chat-search .cf-btn.on { color: var(--claude); background: var(--surface); }
+.chat-filter { margin: 4px 12px 2px; display: flex; flex-direction: column; gap: 4px; }
+.cf-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.cf-chip { font: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
+.cf-chip:hover { color: var(--text); border-color: var(--border-strong); }
+.cf-chip.on { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
+.cf-chip.cf-clear { border-style: dashed; }
+.cf-label { display: flex; align-items: center; justify-content: space-between; padding-right: 14px; }
+.cf-label .ghost-link { font-size: 11.5px; }
 .chat-item { flex-wrap: wrap; }
 .chat-item .snip { flex-basis: 100%; order: 3; font-size: 11.5px; color: var(--muted); line-height: 1.4; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .chat-item .snip mark { background: rgba(85, 195, 236, 0.22); color: var(--text); border-radius: 2px; padding: 0 1px; }

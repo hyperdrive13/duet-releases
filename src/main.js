@@ -48,7 +48,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 nativeTheme.themeSource = 'dark';
 
-let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff;
+let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory;
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -338,10 +338,22 @@ function registerIpc() {
 
   ipcMain.handle('chats:delete', (_e, id) => {
     for (const r of running.values()) if (r.chat.id === id) r.stop();
+    let kept = false;
+    try { kept = chatMemory?.enqueue(findChat(id)) || false; } catch (e) { console.error('chat memory', e.message); }
     store.chats = store.chats.filter((c) => c.id !== id);
     store.saveChats();
     attachments.removeChat(id);
-    return true;
+    return { deleted: true, kept };
+  });
+  ipcMain.handle('chats:deleteMany', (_e, ids) => {
+    const set = new Set(Array.isArray(ids) ? ids : []);
+    for (const r of running.values()) if (set.has(r.chat.id)) r.stop();
+    let kept = 0;
+    for (const c of store.chats) if (set.has(c.id)) { try { if (chatMemory?.enqueue(c)) kept++; } catch { /* skip */ } }
+    store.chats = store.chats.filter((c) => !set.has(c.id));
+    store.saveChats();
+    for (const id of set) attachments.removeChat(id);
+    return { deleted: set.size, kept };
   });
 
   // ---- attachments ----
@@ -1030,6 +1042,28 @@ app.whenReady().then(() => {
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
   local.protect = (p) => strand.isProtected(p);
+  // Deleted chats are compressed into a memory of their key points (local model if loaded, else Claude's small model).
+  chatMemory = new (require('./chat-memory').ChatMemory)({
+    dir: app.getPath('userData'), brain, getSettings: () => store.settings,
+    log: (line) => console.log(line),
+    ask: async (prompt) => {
+      if (local?.configured() && (await local.loaded()).length) {
+        return require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+      }
+      const dir = path.join(app.getPath('userData'), 'titles'); // a Duet folder, so history learning skips these calls
+      require('fs').mkdirSync(dir, { recursive: true });
+      const on = require('./providers').enabledModels(store.settings);
+      if (on.includes('claude') && !capacity.check('claude').over) return (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt, model: 'haiku', cwd: dir, timeoutMs: 180000 })).text;
+      if (on.includes('gemini') && !capacity.check('gemini').over) return (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 180000 })).text;
+      throw new Error('no model is available to summarise it (load the local model or switch Claude on)');
+    },
+    onSaved: (mem, snap) => {
+      try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ }
+      strand?.commit(`kept the deleted chat "${snap.title}" as ${mem.name}`).catch(() => {});
+      emit({ type: 'chat-memory-saved', name: mem.name, title: snap.title });
+    },
+  });
+  setTimeout(() => chatMemory.drain(), 60e3); // anything left from before a quit
   artifacts = new Artifacts(app.getPath('userData'));
   protocol.handle(ARTIFACT_SCHEME, (req) => {
     const u = new URL(req.url);

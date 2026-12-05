@@ -90,9 +90,60 @@ scroller.addEventListener('scroll', () => {
 function autoScroll(force) { if (force || stick) scroller.scrollTop = scroller.scrollHeight; }
 
 // ---------- sidebar ----------
+// Search index: each chat's text is lowercased once and reused until the chat changes, so filtering stays instant.
+const chatIndex = new Map(); // id -> { key, hay, models:Set, collab }
+function chatIdx(c) {
+  const key = `${c.updatedAt || c.createdAt}|${(c.turns || []).length}|${c.title}`;
+  let x = chatIndex.get(c.id);
+  if (x && x.key === key) return x;
+  const parts = [c.title || ''];
+  const models = new Set();
+  let collab = false;
+  for (const t of c.turns || []) {
+    parts.push(t.prompt || '');
+    if (t.mode === 'collaborate') collab = true;
+    for (const m of t.participants || [t.mode]) if (m && m !== 'collaborate') models.add(m);
+    for (const e of t.entries || []) { parts.push(e.text || ''); if (e.model) models.add(e.model); }
+    for (const a of t.attachments || []) parts.push(a.name || '');
+  }
+  x = { key, hay: parts.join('\n').toLowerCase(), models, collab };
+  chatIndex.set(c.id, x);
+  return x;
+}
+// "two words" → both must appear (any order); "quoted phrase" must appear as written.
+function searchTerms(q) {
+  const out = [];
+  String(q || '').toLowerCase().replace(/"([^"]+)"|(\S+)/g, (_m, ph, w) => { const t = (ph || w || '').trim(); if (t) out.push(t); return ''; });
+  return out;
+}
+// The filter chips: when it was last active, which model took part, pinned only, hide Duet's own self-evolution chats.
+const CF_DEFAULT = { when: 'any', who: 'all', pinned: false, hideSelf: false };
+const cfState = () => ({ ...CF_DEFAULT, ...(state.chatFilter || state.settings?.chatFilter || {}) });
+const cfActive = (f = cfState()) => f.when !== 'any' || f.who !== 'all' || f.pinned || f.hideSelf;
+function chatPasses(c, f) {
+  if (f.pinned && !c.pinned) return false;
+  if (f.hideSelf && (c.evolution || c.evolutionReview || /^Self-evolution:/.test(c.title || ''))) return false;
+  if (f.when !== 'any') {
+    const age = Date.now() - (c.updatedAt || c.createdAt || 0), day = 864e5;
+    if (f.when === 'today' && new Date(c.updatedAt || c.createdAt).toDateString() !== new Date().toDateString()) return false;
+    if (f.when === 'week' && age > 7 * day) return false;
+    if (f.when === 'month' && age > 30 * day) return false;
+    if (f.when === 'older' && age <= 30 * day) return false;
+  }
+  if (f.who !== 'all') {
+    const x = chatIdx(c);
+    if (f.who === 'collaborate' ? !x.collab : !x.models.has(f.who)) return false;
+  }
+  return true;
+}
+
 // Search: the first place a chat mentions the query (its title, your messages, or any reply), with a snippet.
-function chatMatch(c, q) {
-  if (!q) return {};
+function chatMatch(c, qRaw) {
+  const terms = searchTerms(qRaw);
+  if (!terms.length) return {};
+  const hay = chatIdx(c).hay;
+  if (!terms.every((t) => hay.includes(t))) return null;
+  const q = terms[0];
   const find = (text) => { const i = String(text || '').toLowerCase().indexOf(q); return i < 0 ? null : i; };
   const snip = (text, i) => {
     const t = stripMemoryBlocks(text).replace(/\s+/g, ' ');
@@ -122,13 +173,18 @@ function scrollToTurn(turnId) {
 function renderSidebar() {
   const list = $('#chatList');
   list.innerHTML = '';
-  const q = (state.search || '').trim().toLowerCase();
+  const frag = document.createDocumentFragment();
+  const q = (state.search || '').trim();
+  const f = cfState();
   const sorted = [...state.chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
   let shown = 0;
+  state.shownChats = [];
   for (const c of sorted) {
+    if (!chatPasses(c, f)) continue;
     const m = chatMatch(c, q);
     if (!m) continue;
     shown++;
+    state.shownChats.push(c.id);
     const item = document.createElement('div');
     item.className = 'chat-item' + (c.id === state.currentId ? ' active' : '') + (c.pinned ? ' pinned' : '') + (m.snippet ? ' with-snip' : '');
     item.innerHTML = `<span class="name">${esc(c.title)}</span>${state.busy.has(c.id) ? '<i class="busy"></i>' : ''}` +
@@ -164,22 +220,79 @@ function renderSidebar() {
     };
     $('.del', item).onclick = async (ev) => {
       ev.stopPropagation();
-      if (!confirm(`Delete "${c.title}"?`)) return;
-      await api.deleteChat(c.id);
+      const keep = state.settings?.chatDeleteToMemory !== false;
+      if (!confirm(`Delete "${c.title}"?${keep ? '\n\nIts key points are kept in memory first.' : ''}`)) return;
+      const r = await api.deleteChat(c.id);
       state.chats = state.chats.filter((x) => x.id !== c.id);
       state.busy.delete(c.id);
       if (state.currentId === c.id) state.currentId = null;
       renderAll();
+      if (r?.kept && typeof toast === 'function') toast(`Deleted. Saving the key points of "${c.title}" to memory…`);
     };
-    list.appendChild(item);
+    frag.appendChild(item);
   }
-  $('#chatListLabel').textContent = q ? (shown ? `${shown} matching chat${shown === 1 ? '' : 's'}` : 'No chats match') : 'Chats';
+  list.appendChild(frag);
+  const filtered = q || cfActive(f);
+  $('#chatListLabel').textContent = filtered ? (shown ? `${shown} of ${state.chats.length} chats` : 'No chats match') : 'Chats';
+  $('#chatDelShown').classList.toggle('hidden', !filtered || !shown);
+  $('#chatDelShown').textContent = `Delete ${shown} shown`;
+  $('#chatFilterBtn').classList.toggle('on', cfActive(f));
+  renderChatFilter();
 }
+
+// ---------- chat filter bar ----------
+const CF_WHEN = [['any', 'Any time'], ['today', 'Today'], ['week', '7 days'], ['month', '30 days'], ['older', 'Older']];
+const CF_WHO = [['all', 'All'], ['claude', 'Claude'], ['gemini', 'Gemini'], ['chatgpt', 'ChatGPT'], ['grok', 'Grok'], ['local', 'Local'], ['collaborate', 'Together']];
+function renderChatFilter() {
+  const box = $('#chatFilter');
+  if (box.classList.contains('hidden')) return;
+  const f = cfState();
+  const on = typeof mpEnabled === 'function' ? mpEnabled() : null;
+  const chip = (k, v, label) => `<button type="button" class="cf-chip${f[k] === v ? ' on' : ''}" data-k="${k}" data-v="${v}">${label}</button>`;
+  box.innerHTML = `<div class="cf-row">${CF_WHEN.map(([v, l]) => chip('when', v, l)).join('')}</div>`
+    + `<div class="cf-row">${CF_WHO.filter(([v]) => v === 'all' || v === 'collaborate' || !on || on.includes(v)).map(([v, l]) => chip('who', v, NAMES[v] && v !== 'local' ? NAMES[v] : l)).join('')}</div>`
+    + `<div class="cf-row">${toggle('pinned', 'Pinned only')}${toggle('hideSelf', 'Hide self-evolution')}`
+    + `${cfActive(f) ? '<button type="button" class="cf-chip cf-clear" data-clear="1">Clear</button>' : ''}</div>`;
+  function toggle(k, label) { return `<button type="button" class="cf-chip${f[k] ? ' on' : ''}" data-k="${k}" data-toggle="1">${label}</button>`; }
+}
+function setChatFilter(patch) {
+  state.chatFilter = patch === null ? { ...CF_DEFAULT } : { ...cfState(), ...patch };
+  renderSidebar();
+  clearTimeout(setChatFilter.t);
+  setChatFilter.t = setTimeout(() => api.setSettings({ chatFilter: state.chatFilter }).then((s) => { state.settings = s; }), 400);
+}
+$('#chatFilter').addEventListener('click', (e) => {
+  const b = e.target.closest('.cf-chip');
+  if (!b) return;
+  if (b.dataset.clear) return setChatFilter(null);
+  if (b.dataset.toggle) return setChatFilter({ [b.dataset.k]: !cfState()[b.dataset.k] });
+  setChatFilter({ [b.dataset.k]: b.dataset.v });
+});
+$('#chatFilterBtn').onclick = () => { $('#chatFilter').classList.toggle('hidden'); renderChatFilter(); };
+$('#chatDelShown').onclick = async () => {
+  const ids = (state.shownChats || []).filter((id) => !state.busy.has(id));
+  if (!ids.length) return;
+  const keep = state.settings?.chatDeleteToMemory !== false;
+  if (!confirm(`Delete these ${ids.length} chats?${keep ? '\n\nThe key points of each are kept in memory first.' : ''}`)) return;
+  const r = await api.deleteChats(ids);
+  const gone = new Set(ids);
+  state.chats = state.chats.filter((c) => !gone.has(c.id));
+  if (gone.has(state.currentId)) state.currentId = null;
+  renderAll();
+  if (typeof toast === 'function') toast(`Deleted ${r?.deleted ?? ids.length} chats.${r?.kept ? ` Saving the key points of ${r.kept} to memory…` : ''}`);
+};
+// A deleted chat's key points were saved: say where.
+api.onTurnEvent((ev) => {
+  if (ev.type !== 'chat-memory-saved' || typeof toast !== 'function') return;
+  toast(`Kept the key points of "${ev.title}" in memory as ${ev.name}.`, () => { if (typeof openBrain === 'function') openBrain('all', ev.name); });
+});
 const PIN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5-.5 3-6-6 3-.5L8 4z"/><path d="M5.5 10.5L2.5 13.5"/></svg>';
 
 // Search box: filter as you type; Ctrl+K jumps to it, Escape clears it.
 const searchBox = $('#chatSearch');
-searchBox.addEventListener('input', () => { state.search = searchBox.value; renderSidebar(); });
+// Debounced a little so typing fast in a long list doesn't redraw it on every key.
+let searchTimer = null;
+searchBox.addEventListener('input', () => { state.search = searchBox.value; clearTimeout(searchTimer); searchTimer = setTimeout(renderSidebar, state.chats.length > 150 ? 90 : 0); });
 searchBox.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { searchBox.value = ''; state.search = ''; renderSidebar(); input.focus(); }
   if (e.key === 'Enter') { const first = $('#chatList .chat-item'); if (first) first.click(); }

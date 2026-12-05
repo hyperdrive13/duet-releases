@@ -37,6 +37,7 @@ const MX_ROWS = [
   ['Agent behaviour', 'historyClip', 'Characters kept per message', 'int', 8000, NEXT, ''],
   ['Agent behaviour', 'recapChars', 'Catch-up size in long chats (chars)', 'int', 24000, NEXT, 'How much of a long chat a model gets when it joins it.'],
   ['Memory', 'memoryMode', 'Memory mode', 'select', 'recall', NEXT, 'recall = core memories always, the rest recalled per message; full = every memory every time.', sel('recall', 'full')],
+  ['Memory', 'chatDeleteToMemory', 'Keep key points of deleted chats', 'bool', true, NEXT, 'Deleting a chat first compresses its facts, decisions, preferences and fixes into one memory (local model if loaded, else Claude).'],
   ['Memory', 'memoryRecallK', 'Memories recalled per message', 'int', 6, NEXT, ''],
   ['Memory', 'memoryRecallBytes', 'Recall size (bytes)', 'int', 6000, NEXT, ''],
   ['Memory', 'contextBudgetBig', 'Memory briefing size (bytes)', 'int', 90000, NEXT, 'Local, Claude, ChatGPT and Grok.'],

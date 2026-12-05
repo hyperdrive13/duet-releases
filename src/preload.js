@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('duet', {
   listChats: () => ipcRenderer.invoke('chats:list'),
   createChat: () => ipcRenderer.invoke('chats:create'),
   deleteChat: (id) => ipcRenderer.invoke('chats:delete', id),
+  deleteChats: (ids) => ipcRenderer.invoke('chats:deleteMany', ids),
   renameChat: (id, title) => ipcRenderer.invoke('chats:rename', { id, title }),
   pinChat: (id, pinned) => ipcRenderer.invoke('chats:pin', { id, pinned }),
   chatFolder: (id, mode) => ipcRenderer.invoke('chats:folder', { id, mode }),

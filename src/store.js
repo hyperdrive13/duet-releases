@@ -143,6 +143,8 @@ class Store {
       // The Möbius strand (memory core)
       memoryMode: 'recall',       // 'recall': core memories briefed, the rest recalled per message; 'full': every memory briefed (stock)
       memoryRecallK: 6,           // memories recalled per message
+      chatDeleteToMemory: true,   // deleting a chat first compresses its key points into one memory
+      chatFilter: null,           // the chat list filter you last used (when, who, pinned, hide self-evolution)
       memoryRecallBytes: 6000,    // most bytes of recalled memory per message
       memoryEmbedModel: '',       // GGUF for meaning search (blank = keyword search only)
       memoryEmbedGpuLayers: 0,    // 0 = the embedding model runs on the CPU and leaves the GPU to the head model

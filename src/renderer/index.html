@@ -58,9 +58,11 @@
       </div>
       <div class="chat-search">
         <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>
-        <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats (Ctrl+K)" title="Search chats (Ctrl+K)" spellcheck="false" />
+        <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats (Ctrl+K)" title="Search chats (Ctrl+K). Several words: all must appear. &quot;Quotes&quot;: exact phrase." spellcheck="false" />
+        <button type="button" class="cf-btn" id="chatFilterBtn" title="Filter chats by date, model, pinned" aria-label="Filter chats"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h12l-4.5 5.5V13l-3-1.5v-3z"/></svg></button>
       </div>
-      <div class="section-label" id="chatListLabel">Chats</div>
+      <div class="chat-filter hidden" id="chatFilter"></div>
+      <div class="section-label cf-label"><span id="chatListLabel">Chats</span><button type="button" class="ghost-link hidden" id="chatDelShown">Delete shown</button></div>
       <nav class="chat-list" id="chatList"></nav>
       <div class="sidebar-bottom">
         <button class="limit-strip hidden" id="limitStrip" title="Usage limits (Models → Limits and hand-off)"></button>
