@@ -904,6 +904,7 @@ button.ml-tag { cursor: pointer; }
 .mx-bar button.primary { background: var(--text); border-color: var(--text); color: #15181b; font-weight: 600; }
 .mx-bar .ghost-link { border: 0; background: transparent; color: var(--muted); text-decoration: underline; font-size: 12.5px; }
 .mx-dirty { color: #d29922; font-size: 12.5px; }
+.mx-count { color: var(--muted); font-size: 12.5px; }
 .mx-groups { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .mx-groups button { border: 1px solid var(--border); background: transparent; color: var(--text-2); border-radius: 999px; padding: 3px 11px; font-size: 12.5px; }
 .mx-groups button.active { background: var(--text); color: #15181b; border-color: var(--text); }
