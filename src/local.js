@@ -442,12 +442,41 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     }
     if (name === 'list_dir') {
       const p = abs(args.path);
-      const items = fs.readdirSync(p, { withFileTypes: true }).slice(0, 500).map((d) => {
+      let items;
+      try {
+        items = fs.readdirSync(p, { withFileTypes: true }).slice(0, 500);
+      } catch (e) {
+        if (e.code === 'ENOENT') {
+          const parent = path.dirname(p);
+          const wanted = path.basename(p).toLowerCase();
+          let hint = '';
+          try {
+            if (fs.existsSync(parent) && fs.statSync(parent).isDirectory()) {
+              const all = fs.readdirSync(parent, { withFileTypes: true })
+                .filter((d) => d.isDirectory()).map((d) => d.name);
+              const scored = all.map((n) => {
+                const lower = n.toLowerCase();
+                const fullScore = similar(wanted, lower);
+                const stemA = wanted.replace(/\.[^.]+$/, '');
+                const stemB = lower.replace(/\.[^.]+$/, '');
+                const stemScore = similar(stemA, stemB);
+                return { name: n, score: Math.max(fullScore, stemScore) };
+              }).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
+              if (scored.length) {
+                hint = `\nSimilar directories in ${parent}:\n${scored.map((s) => `  ${s.name}`).join('\n')}`;
+              }
+            }
+          } catch { /* ignore */ }
+          return { output: `Directory not found: ${p}${hint}`, exitCode: 1 };
+        }
+        throw e;
+      }
+      const result = items.map((d) => {
         let size = '';
         try { if (d.isFile()) size = ` (${fs.statSync(path.join(p, d.name)).size} bytes)`; } catch { /* skip */ }
         return `${d.isDirectory() ? '[dir] ' : ''}${d.name}${size}`;
       });
-      return { output: `${p}\n${items.join('\n') || '(empty)'}` };
+      return { output: `${p}\n${result.join('\n') || '(empty)'}` };
     }
     return { output: `Unknown tool: ${name}`, exitCode: -1 };
   } catch (e) {
