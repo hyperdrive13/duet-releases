@@ -23,7 +23,7 @@ function similar(a, b) {
 }
 
 function levenshtein(a, b) {
-  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 0; i < a.length; i++) {
     const curr = new Array(b.length + 1);
     curr[0] = i + 1;
