@@ -21,7 +21,7 @@ let pending = null; // an update is waiting for the current turn to finish befor
 /** Duet closes for the update once the turn that asked for it has finished (at most 3 minutes later). */
 function scheduleQuit() {
   clearTimeout(pending);
-  pending = setTimeout(() => quitApp(), 180000);
+  pending = setTimeout(() => quitApp(), 15 * 60000); // fallback only: normally the end of the answer closes Duet
 }
 function onTurnDone() {
   if (!pending) return;
@@ -124,8 +124,8 @@ function Put($from) {
   for ($i = 0; $i -lt 20; $i++) { try { Copy-Item -LiteralPath $from -Destination $Dst -Force -ErrorAction Stop; if (Test-Path "$from.unpacked") { Copy-Item -LiteralPath "$from.unpacked" -Destination (Split-Path $Dst) -Recurse -Force }; return $true } catch { Start-Sleep -Milliseconds 750 } }
   return $false
 }
-function StartDuet { $a = @(); if ($ArgsJson) { $a = @(ConvertFrom-Json $ArgsJson) }; if ($a.Count) { Start-Process -FilePath $Exe -ArgumentList $a } else { Start-Process -FilePath $Exe } }
-Say "update $Commit: waiting for Duet ($ProcId) to close"
+function StartDuet { $a = @(); if ($ArgsJson) { $a = @((ConvertFrom-Json $ArgsJson) | ForEach-Object { $_ }) }; $q = @($a | ForEach-Object { if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } }); if ($q.Count) { Start-Process -FilePath $Exe -ArgumentList ($q -join ' ') } else { Start-Process -FilePath $Exe } }
+Say "update $($Commit): waiting for Duet ($ProcId) to close"
 try { Wait-Process -Id $ProcId -Timeout 300 -ErrorAction Stop } catch {}
 Start-Sleep -Seconds 2
 Get-Process -Name Duet -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -153,15 +153,29 @@ function launchUpdater(src, commit) {
     '-ProcId', String(process.pid), '-Src', src, '-Dst', installedAsar(), '-Marker', markerFile(), '-Exe', process.execPath,
     '-ArgsJson', args, '-Log', path.join(userData, 'self-update.log'), '-Result', resultFile(), '-Commit', commit], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
+  return child;
+}
+let updaterChild = null;
+/** The updater must still be waiting for Duet to close; a script that fails to start would otherwise go unnoticed. */
+function updaterAlive(child, ms = 2500) {
+  return new Promise((resolve) => {
+    if (child.exitCode != null) return resolve({ ok: false, code: child.exitCode });
+    const t = setTimeout(() => { child.removeAllListeners('exit'); resolve({ ok: true }); }, ms);
+    child.once('exit', (code) => { clearTimeout(t); resolve({ ok: false, code }); });
+  });
 }
 
-function apply() {
+async function apply() {
   if (!require('electron').app.isPackaged) return { output: 'This Duet is running from source (not installed), so there is nothing to replace.', exitCode: -1 };
   const b = readJson(buildInfoFile());
   if (!b || !fs.existsSync(distAsar())) return { output: 'No build yet: call duet_self_update with action "build" first.', exitCode: -1 };
   if (sha(distAsar()) !== b.hash) return { output: 'dist\\app.asar changed since the last build: build again.', exitCode: -1 };
   try { if (git('rev-parse', '--short', 'HEAD') !== b.commit || git('status', '--porcelain')) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
-  launchUpdater(distAsar(), b.commit);
+  // A second apply in the same answer replaces the first (one updater, the newest build).
+  if (updaterChild && updaterChild.exitCode == null) { try { process.kill(updaterChild.pid); } catch { /* gone */ } }
+  updaterChild = launchUpdater(distAsar(), b.commit);
+  const alive = await updaterAlive(updaterChild);
+  if (!alive.ok) { updaterChild = null; return { output: `The updater stopped straight away (exit code ${alive.code}), so nothing will be installed. Duet keeps running; check ${path.join(userData, 'self-update.log')} and tell the user.`, exitCode: 1 }; }
   scheduleQuit();
   return { output: `Applying ${b.commit}: when you finish this reply Duet closes, the new version is installed and Duet starts again. If it doesn't come up healthy within 150 s the previous version is restored automatically. After the restart, call duet_self_update with action "status" to see the result.` };
 }
@@ -193,7 +207,7 @@ const TOOL_DEF = {
 async function run(args = {}) {
   try {
     if (args.action === 'build') return await build(args);
-    if (args.action === 'apply') return apply();
+    if (args.action === 'apply') return await apply();
     if (args.action === 'rollback') return rollback();
     return status();
   } catch (e) {
