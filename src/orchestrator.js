@@ -52,7 +52,7 @@ const AGENT_TOOL_DEFS = [
   { name: 'create_agent', description: 'Create or update a reusable agent (a specialist that runs on this PC with tools).',
     parameters: { type: 'object', properties: { name: { type: 'string' }, role: { type: 'string', description: 'One line: what this agent is for' },
       instructions: { type: 'string', description: 'How the agent should work: its approach, standards and output format' },
-      tools: { type: 'array', items: { type: 'string', enum: ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'] }, description: 'Tools it may use (default: all)' } },
+      tools: { type: 'array', items: { type: 'string', enum: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] }, description: 'Tools it may use (default: all)' } },
     required: ['name', 'instructions'] } },
   { name: 'run_agent', description: 'Give one of your saved agents a task and get its report back.',
     parameters: { type: 'object', properties: { name: { type: 'string' }, task: { type: 'string' } }, required: ['name', 'task'] } },
@@ -74,6 +74,9 @@ const ENGINEER_SECTION = '## How you work: a full engineer\n' +
   'look at what exists first (list_dir, read_file), make a short plan, write the real files with write_file, install what they need, ' +
   'run the program or its tests with run_command, read the errors, fix them, and repeat until it actually works. ' +
   'Make the change in the files instead of showing code for the user to paste, unless they ask for a snippet. ' +
+  'Change existing files with edit_file (exact text replacement); use write_file only for new files. ' +
+  'Never edit files through PowerShell Get-Content/Set-Content or -replace: Windows PowerShell 5.1 breaks UTF-8 text and line endings. ' +
+  'Read only what you need: find the lines first with run_command (Select-String -Path <file> -Pattern <text> | Out-String -Width 400), then read_file with offset and limit. ' +
   'Keep to the existing code style, keep changes focused, and never claim something works that you did not run. ' +
   'For big builds, split the work across your agents (spawn_agent, create_agent) and check what they return. ' +
   'Finish with a short report: what you built or changed, where the files are, how you checked it, and anything still left to do. ' +
@@ -90,6 +93,7 @@ function actionLog(tools = []) {
     const a = t.args || {};
     const failed = t.status === 'error' || (t.exitCode != null && t.exitCode !== 0);
     if (t.name === 'write_file') lines.push(`- wrote ${a.path}${failed ? ' (FAILED)' : ''}`);
+    else if (t.name === 'edit_file') lines.push(`- edited ${a.path}${failed ? ' (FAILED: nothing changed)' : ''}`);
     else if (t.name === 'run_command') lines.push(`- ran \`${String(a.command || '').replace(/\s+/g, ' ').slice(0, 160)}\` → ${failed ? `failed (exit ${t.exitCode ?? '?'})` : 'ok'}`);
     else if (t.name === 'read_file' || t.name === 'list_dir') lines.push(`- looked at ${a.path}`);
     else if (t.name === 'duet_self_update') lines.push(`- duet_self_update ${a.action || ''}${failed ? ' (FAILED)' : ''}`);
@@ -118,7 +122,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
   const elevated = require('./local').isElevated();
   const toolsLine = cfg.tools === 'off'
     ? 'Tools are switched off in Settings, so answer from your own knowledge.'
-    : 'You have full access to this PC through tools: run_command (PowerShell), read_file, write_file and list_dir, and to the internet through web_search and fetch_url. ' +
+    : 'You have full access to this PC through tools: run_command (PowerShell), read_file, write_file, edit_file and list_dir, and to the internet through web_search and fetch_url. ' +
       'Search the web whenever a question depends on current or specific information you are not sure of, and cite the pages you used. ' +
       `Commands run as ${os.userInfo().username} ${elevated ? 'WITH Administrator rights (Duet was started as administrator)' : "with the user's normal rights (not elevated)"}` +
       `${cfg.tools === 'ask' ? '; the user approves each command before it runs' : ''}. ` +
@@ -604,7 +608,7 @@ class TurnRunner {
         this.emit({ type: 'agents-changed' });
         return { output: `Saved agent "${a.name}" (${a.tools.join(', ')}).` };
       }
-      const def = name === 'run_agent' ? this.brain.getAgent(args.name) : { name: 'helper', role: args.role, instructions: args.role, tools: ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'] };
+      const def = name === 'run_agent' ? this.brain.getAgent(args.name) : { name: 'helper', role: args.role, instructions: args.role, tools: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] };
       if (!def) return { output: `No agent named "${args.name}". Create it first with create_agent.`, exitCode: -1 };
       return await this.runSubAgent(def, String(args.task || ''), entry);
     } catch (e) {
@@ -631,7 +635,7 @@ class TurnRunner {
       // Sub-agents get the strand's memory search and mailbox (not agent creation), and see the registry.
       const subTools = strand ? { defs: strand.toolDefs({ head: false }), run: (n, a) => strand.runTool(n, a, label) } : null;
       const prompt = (strand ? strand.registryTable(label) : '') + task;
-      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: Number(this.settings.subAgentSteps) || 25, allowedTools: def.tools, extraTools: subTools });
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: Number(this.settings.subAgentSteps) || 25, allowedTools: def.tools && def.tools.includes('write_file') && !def.tools.includes('edit_file') ? [...def.tools, 'edit_file'] : def.tools, extraTools: subTools });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }

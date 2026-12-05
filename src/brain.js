@@ -710,7 +710,7 @@ class Brain {
     const slug = slugify(name);
     if (!slug || !String(instructions || role || '').trim()) throw new Error('An agent needs a name and instructions.');
     const prev = this.getAgent(slug) || {};
-    const valid = ['run_command', 'read_file', 'write_file', 'list_dir', 'web_search', 'fetch_url'];
+    const valid = ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'];
     const agent = {
       ...prev, name: slug, role: String(role || prev.role || '').slice(0, 200), instructions: String(instructions || prev.instructions || '').slice(0, 6000),
       tools: (Array.isArray(tools) ? tools : prev.tools || valid).filter((t) => valid.includes(t)),

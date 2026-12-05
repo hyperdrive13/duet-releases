@@ -211,7 +211,7 @@ description: How to change Duet itself (new features, fixes, settings, UI) and a
 You can improve the app you run in. Its source is a git repo (duet_self_update "status" shows where: app\\src).
 
 1. **Look first.** duet_self_update status, then read the files you will change. main.js is the main process (IPC, startup), orchestrator.js runs turns and your prompts, local.js runs you and your tools, renderer\\ is the window (index.html, *-ui.js, theme.css), store.js holds settings defaults.
-2. **Change only what the task needs**, in the existing style. New window code goes in its own renderer\\*-ui.js with a <script> tag in index.html.
+2. **Change only what the task needs**, in the existing style, with **edit_file** (exact text replacement; write_file only for new files). Never edit through PowerShell Get-Content/Set-Content or -replace: it breaks UTF-8 and line endings. Don't read whole big files (index.html, main.js, orchestrator.js): find the lines with Select-String -Path <file> -Pattern <text> | Out-String -Width 400, then read_file with offset and limit. New window code goes in its own renderer\\*-ui.js with a <script> tag in index.html.
 3. **Check it before building.** Run the module with node where you can (for example node -e "require('<file>')" for files that don't need Electron), or write a small test script.
 4. **Build:** duet_self_update build with a one-line message. Fix every error it lists and build again.
 5. **Tell the user what will change, then apply:** duet_self_update apply. Duet restarts; your conversation continues afterwards.

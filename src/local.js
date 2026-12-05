@@ -116,6 +116,22 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: 'edit_file',
+    description: 'Change part of an existing text file by replacing an exact piece of text; the rest of the file, its UTF-8 encoding and line endings stay as they are. ' +
+      'old_text must match the file exactly (copy it from read_file without the line numbers) and appear only once, unless replace_all is true. ' +
+      'Use this for every change to an existing file instead of rewriting it or editing it through PowerShell.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        old_text: { type: 'string', description: 'Exact text to replace (include enough surrounding lines to make it unique)' },
+        new_text: { type: 'string', description: 'Text to put in its place' },
+        replace_all: { type: 'boolean', description: 'Replace every occurrence (default false)' },
+      },
+      required: ['path', 'old_text', 'new_text'],
+    },
+  },
+  {
     name: 'web_search',
     description: 'Search the internet (DuckDuckGo). Returns result titles, links and snippets. Use for current information, docs, downloads, prices, news.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, max_results: { type: 'number', description: 'Default 8, max 20' } }, required: ['query'] },
@@ -271,6 +287,31 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, String(args.content ?? ''), 'utf8');
       return { output: `Wrote ${Buffer.byteLength(String(args.content ?? ''))} bytes to ${p}` };
+    }
+    if (name === 'edit_file') {
+      const p = abs(args.path);
+      if (protect && protect(p)) return { output: `Refused: ${p} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
+      const text = fs.readFileSync(p, 'utf8');
+      const crlf = /\r\n/.test(text);
+      // The model sends \n line breaks; match the file's own.
+      const fix = (s) => (crlf ? String(s ?? '').replace(/\r?\n/g, '\r\n') : String(s ?? '').replace(/\r\n/g, '\n'));
+      const oldT = fix(args.old_text);
+      const newT = fix(args.new_text);
+      if (!oldT) return { output: 'old_text is empty: give the exact text to replace. Nothing changed.', exitCode: 1 };
+      const count = text.split(oldT).length - 1;
+      if (!count) {
+        // Point the model at the closest lines so it can retry without re-reading the whole file.
+        const first = (String(args.old_text).split(/\r?\n/).find((x) => x.trim()) || '').trim().slice(0, 40);
+        const near = first ? text.split(/\r?\n/).map((x, i) => ({ i, x })).filter(({ x }) => x.includes(first)).slice(0, 3) : [];
+        return { output: `old_text was not found in ${p}. Nothing changed.` + (near.length ? `\nLines that start the same way:\n${near.map(({ i, x }) => `${i + 1}: ${x}`).join('\n')}` : ' Read that part of the file again and copy the text exactly.'), exitCode: 1 };
+      }
+      if (count > 1 && !args.replace_all) return { output: `old_text appears ${count} times in ${p}. Nothing changed. Include surrounding lines to make it unique, or set replace_all.`, exitCode: 1 };
+      const out = args.replace_all ? text.split(oldT).join(newT) : text.replace(oldT, () => newT);
+      fs.writeFileSync(p, out, 'utf8');
+      const line = out.slice(0, out.indexOf(newT)).split(/\r?\n/).length;
+      const from = Math.max(1, line - 2);
+      const shown = out.split(/\r?\n/).slice(from - 1, line + newT.split(/\r?\n/).length + 1).map((x, i) => `${from + i}: ${x}`).join('\n');
+      return { output: `Edited ${p} (${args.replace_all ? count : 1} replacement${args.replace_all && count > 1 ? 's' : ''}). Around the change:\n${clipOut(shown, 4000)}` };
     }
     if (name === 'web_search') {
       const results = await webSearch(String(args.query || ''), Math.max(1, Math.min(20, Number(args.max_results) || 8)));
@@ -758,8 +799,37 @@ class LocalModel {
     const messages = [{ role: 'system', content: sys() }, ...history.map(withImages), withImages({ role: 'user', content: prompt, ...(images.length ? { images } : {}) })];
     const usage = { input: 0, output: 0, evalMs: 0, promptMs: 0 };
     let text = '';
+    // Long tool sessions: as the conversation nears the context size, older tool output is cut down to a short note
+    // so the turn keeps going instead of failing with "exceeds the available context size".
+    const budget = (Number(c.ctx) || 32768) * 3 * 0.72; // ~3 characters a token, leaving room for tools and the reply
+    const size = () => messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
+    const trimmed = (s) => `[older output trimmed to save context; it began:]\n${s.slice(0, 300)}\n[… run or read it again if you still need it]`;
+    const shrink = () => {
+      if (size() <= budget) return;
+      const results = messages.filter((m) => m.role === 'tool' || (m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<tool_response>')));
+      for (const m of results.slice(0, -2)) {
+        if (size() <= budget * 0.8) return;
+        if (typeof m.content === 'string' && m.content.length > 600 && !m.content.startsWith('[older output trimmed')) m.content = trimmed(m.content);
+      }
+      // Still too big: the long arguments of old calls (file contents written, big edits) go too.
+      for (const m of messages.slice(1, -4)) {
+        if (size() <= budget * 0.8) return;
+        for (const t of m.tool_calls || []) {
+          const f = t.function || {};
+          const len = typeof f.arguments === 'string' ? f.arguments.length : JSON.stringify(f.arguments || {}).length;
+          if (len > 1500) {
+            const short = { note: 'arguments trimmed to save context', path: (typeof f.arguments === 'string' ? (() => { try { return JSON.parse(f.arguments).path; } catch { return undefined; } })() : f.arguments?.path) };
+            f.arguments = typeof f.arguments === 'string' ? JSON.stringify(short) : short;
+          }
+        }
+        if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 4000) m.content = trimmed(m.content);
+      }
+      // Last resort: the newest results too (the model can read them again).
+      for (const m of results.slice(-2)) if (size() > budget && typeof m.content === 'string' && m.content.length > 6000) m.content = m.content.slice(0, 3000) + '\n[… trimmed to fit the context; read a smaller part]';
+    };
     for (let step = 1; step <= maxSteps; step++) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
+      shrink();
       const tools = c.tools === 'off' || textMode ? null : toolDefs;
       const r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
       usage.input += r.usage.input; usage.output += r.usage.output;
