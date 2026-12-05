@@ -134,7 +134,7 @@ async function loadBrainTab() {
   brainState.tab = normTab(brainState.tab);
   document.querySelectorAll('#brainTabs button[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === brainState.tab));
   const pane = isMemTab(brainState.tab) ? 'memories' : brainState.tab;
-  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== pane));
+  brainDlg.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== pane)); // only this dialog's panes
   const [mems, skills, questions, agents] = await Promise.all([api.brain.memories(), api.brain.skills(), api.brain.questions(), api.brain.agents()]);
   Object.assign(brainState, { memories: mems, skills, questions, agents });
   const count = (f) => mems.filter((m) => fromOf(m) === f).length;
