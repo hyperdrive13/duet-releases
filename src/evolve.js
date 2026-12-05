@@ -49,13 +49,15 @@ class Evolution {
   record({ ok, steps = 0, toolCalls = 0, toolErrors = 0, ms = 0, prompt = '', chatId = '', evolution = false, problems = [] }) {
     const recs = this.data.records;
     const prev = [...recs].reverse().find((r) => r.chatId === chatId);
-    if (prev && CORRECTION.test(String(prompt)) && Date.now() - prev.at < 6 * 3600e3) prev.corrected = true;
+    // Self-evolution prompts are Duet's, not the user's: they never count as a correction.
+    if (!evolution && prev && CORRECTION.test(String(prompt)) && Date.now() - prev.at < 6 * 3600e3) prev.corrected = true;
     const probs = (this.data.problems ||= []);
     if (prev?.corrected && !prev.noted) { prev.noted = true; probs.push({ at: Date.now(), text: `The user corrected an answer: "${String(prompt).slice(0, 300)}"` }); }
     for (const p of problems.slice(0, 4)) probs.push({ at: Date.now(), text: String(p).slice(0, 600) });
     if (probs.length > 20) probs.splice(0, probs.length - 20);
-    if (evolution) { this.save(); return; } // its own self-evolution runs don't count towards its score
-    recs.push({ n: (this.data.seq = (this.data.seq || 0) + 1), at: Date.now(), ok: !!ok, steps, toolCalls, toolErrors, ms, chatId });
+    // Its own self-evolution runs (reviews, code changes) count towards its score too, unless switched off.
+    if (evolution && this.s().evolveCountSelf === false) { this.save(); return; }
+    recs.push({ n: (this.data.seq = (this.data.seq || 0) + 1), at: Date.now(), ok: !!ok, steps, toolCalls, toolErrors, ms, chatId, ...(evolution ? { self: true } : {}) });
     if (recs.length > 400) recs.splice(0, recs.length - 400);
     this.evaluate();
     this.save();
@@ -254,7 +256,7 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
       mode: this.mode(), codeMode: s.evolveCode || 'idle', every: Number(s.evolveEvery) || 6, trial: this.trialLength(),
       autonomous: this.autonomous(), reviewMin: this.reviewEveryMs() / 60e3, idleMin: Number(s.evolveIdleMin) || 10,
       reviews: this.data.reviews || 0, lastReview: this.data.lastReview || 0, nextReview: this.nextReviewAt(), lastReviewResult: this.data.lastReviewResult || null, reviewChat: this.data.reviewChat || null,
-      score: this.score(this.recent(20)), answers: recs.length, passes: this.data.passes, lastPass: this.data.lastPass,
+      score: this.score(this.recent(20)), answers: recs.length, selfAnswers: recs.filter((r) => r.self).length, countSelf: s.evolveCountSelf !== false, passes: this.data.passes, lastPass: this.data.lastPass,
       trend: Array.from({ length: 10 }, (_, i) => this.score(recs.slice(Math.max(0, recs.length - (10 - i) * 6), recs.length - (9 - i) * 6))),
       rules: this.data.rules.slice(-60).reverse(), tunes: this.data.tunes.slice(-60).reverse(), code: this.data.code.slice(-30).reverse(),
       active: { rules: live(this.data.rules).length, tunes: live(this.data.tunes).length },
@@ -270,7 +272,7 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
     const r = this.recent(20);
     return [
       `Mode: ${st.mode} (code changes: ${st.codeMode}). Score over the last ${r.length} answers: ${pct(st.score)}/100. ` +
-      `Finished ${r.filter((x) => x.ok).length}/${r.length}, corrected by the user ${r.filter((x) => x.corrected).length}, tool errors ${r.reduce((n, x) => n + x.toolErrors, 0)} of ${r.reduce((n, x) => n + x.toolCalls, 0)} calls, average ${r.length ? Math.round(r.reduce((n, x) => n + x.steps, 0) / r.length) : 0} steps.`,
+      `${r.filter((x) => x.self).length} of them your own self-evolution runs. Finished ${r.filter((x) => x.ok).length}/${r.length}, corrected by the user ${r.filter((x) => x.corrected).length}, tool errors ${r.reduce((n, x) => n + x.toolErrors, 0)} of ${r.reduce((n, x) => n + x.toolCalls, 0)} calls, average ${r.length ? Math.round(r.reduce((n, x) => n + x.steps, 0) / r.length) : 0} steps.`,
       `Rules:\n${this.data.rules.filter((x) => x.status !== 'removed').slice(-25).map(line).join('\n') || '(none)'}`,
       `Tuned settings:\n${this.data.tunes.slice(-20).map(line).join('\n') || '(none)'}`,
       `Code changes:\n${this.data.code.slice(-10).map((c) => `${c.id} [${c.status}] ${c.goal}${c.note ? ` (${c.note.slice(0, 120)})` : ''}`).join('\n') || '(none)'}`,

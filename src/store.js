@@ -128,6 +128,7 @@ class Store {
       evolveReviewMin: 60,        // minutes between autonomous self-reviews
       evolveIdleMin: 10,          // minutes without a message from you before it works on itself
       evolveCodePerDay: 4,        // most code changes it builds and applies by itself per day
+      evolveCountSelf: true,      // its own reviews and code changes count towards its score and trials
       contextBudget: 20000,       // memory briefing bytes for Gemini
       contextBudgetBig: 90000,    // memory briefing bytes for the other models
       // The Möbius strand (memory core)

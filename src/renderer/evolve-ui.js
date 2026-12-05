@@ -33,7 +33,7 @@ function evRender() {
       + `${d.reviews} reviews so far${lr ? ` · last ${evWhen(lr.at)}${lr.ok ? '' : ' (failed)'}` : ''} · next ${d.nextReview <= Date.now() ? 'once you are idle' : evIn(d.nextReview)}.`;
   $('#evScore').innerHTML = `<div class="ev-big">${evPct(d.score)}<small>/100</small></div>
     <div class="ho-muted">Score of its last ${Math.min(20, d.answers)} answers: finished, not corrected by you, few tool errors and steps.<br>
-    ${d.answers} answers measured · ${d.passes} evolution passes${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
+    ${d.answers} answers measured${d.selfAnswers ? ` (${d.selfAnswers} of them its own self-evolution runs)` : ''} ·${d.passes} evolution passes${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
   const live = d.rules.filter((r) => r.status === 'trial' || r.status === 'kept');
   $('#evRules').innerHTML = live.length ? Object.entries(EV_KINDS).map(([k, title]) => {
     const rs = live.filter((r) => r.kind === k);

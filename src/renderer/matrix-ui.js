@@ -64,6 +64,7 @@ const MX_ROWS = [
   ['Evolution', 'evolveReviewMin', 'Minutes between self-reviews', 'int', 60, NEXT, ''],
   ['Evolution', 'evolveIdleMin', 'Idle minutes before it works on itself', 'int', 10, NEXT, 'Code changes and self-reviews wait until you have been idle this long.'],
   ['Evolution', 'evolveCodePerDay', 'Code changes it starts per day', 'int', 4, NEXT, ''],
+  ['Evolution', 'evolveCountSelf', 'Score its self-evolution runs', 'bool', true, NEXT, 'Its own reviews and code changes count towards its score and trials, not only answers to you.'],
   ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
 ];
 
