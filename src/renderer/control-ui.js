@@ -14,6 +14,8 @@ const ctl = { cat: null, flags: {}, req: { head: {}, background: {} }, tune: {},
 const CTL_TUNE = [
   ['agentMaxSteps', 'Tool steps per answer', 50, 'How many tool calls the head model may make for one answer.'],
   ['subAgentSteps', 'Tool steps per sub-agent', 25, 'Limit for each agent run (run_agent / spawn_agent).'],
+  ['nameMinDays', 'Name: at least days together', 7, 'The head model chooses its own name no sooner than this many days after it starts working with you.'],
+  ['nameMinReplies', 'Name: at least replies', 30, 'And not before a random reply between this and this + 20 (it must also have used its tools).'],
   ['selfCheckSteps', 'Self-check steps', 15, 'Tool steps the self-check pass may use.'],
   ['compactRatio', 'Compact at (share of context)', 0.5, 'History is summarised once it fills this share of the context (0.1–0.9).'],
   ['compactKeep', 'Messages kept when compacting', 4, 'The newest messages stay word for word.'],

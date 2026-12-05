@@ -645,7 +645,7 @@ function registerRest() {
   ipcMain.handle('term:resize', (_e, { id, cols, rows }) => { try { terms.get(id)?.resize(cols, rows); } catch { /* exited */ } return true; });
   ipcMain.handle('term:kill', (_e, id) => { try { terms.get(id)?.kill(); } catch { /* exited */ } terms.delete(id); return true; });
   // ---- the local model's self-chosen name ----
-  ipcMain.handle('identity:get', () => brain.getIdentity());
+  ipcMain.handle('identity:get', () => ({ ...brain.getIdentity(), progress: brain.identityProgress() }));
   ipcMain.handle('identity:set', (_e, name) => { const id = brain.setIdentity({ name, model: store.settings.localModel, chosenBy: 'user' }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
   ipcMain.handle('identity:reset', (_e, soon) => { const id = brain.resetIdentity({ soon: !!soon }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
   ipcMain.handle('tool:approve', (_e, { id, ok }) => { const r = pendingApprovals.get(id); pendingApprovals.delete(id); r?.(!!ok); return true; });

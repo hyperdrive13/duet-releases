@@ -627,15 +627,37 @@ class Brain {
 
   // ---------- the local model's self-chosen name ----------
   /** { name, reason, chosenAt, model } once named; counters until then. */
+  /**
+   * When the name may come (modded build): not before nameMinDays days of working together AND a random reply count
+   * from nameMinReplies to nameMinReplies + 20. Stock Duet named it after 6-18 replies, which can be the same day.
+   */
+  nameRules() {
+    const t = this.getSettings?.() || {};
+    const days = Number(t.nameMinDays), replies = Number(t.nameMinReplies);
+    return { days: Number.isFinite(days) && days >= 0 ? days : 7, replies: Number.isFinite(replies) && replies >= 1 ? Math.round(replies) : 30 };
+  }
   getIdentity() {
     const id = this.state.localIdentity ||= {};
-    if (!id.threshold) { id.threshold = 6 + Math.floor(Math.random() * 13); this.saveState(); } // a random point: reply 6-18
+    if (id.name) return id;
+    const rule = this.nameRules();
+    let changed = false;
+    if (!id.since) { id.since = nowIso(); changed = true; } // the clock starts the first time this build sees it
+    if (!id.soon && (!id.threshold || id.threshold < rule.replies)) { id.threshold = rule.replies + Math.floor(Math.random() * 21); changed = true; }
+    if (changed) this.saveState();
     return id;
+  }
+
+  /** How far along the name is: { replies, threshold, days, minDays, ready }. */
+  identityProgress() {
+    const id = this.getIdentity();
+    const rule = this.nameRules();
+    const days = id.since ? (Date.now() - new Date(id.since).getTime()) / 864e5 : 0;
+    return { named: !!id.name, replies: id.replies || 0, threshold: id.threshold || null, days: Math.floor(days * 10) / 10, minDays: id.soon ? 0 : rule.days };
   }
 
   /**
    * Counts a local-model reply. Returns true when it's time for the model to choose its name: after a random
-   * number of replies, once it has also used its tools (so it knows what it can do), and only once.
+   * number of replies and enough days together, once it has also used its tools (so it knows what it can do), and only once.
    */
   noteLocalReply({ usedTools = false, toolsEnabled = true } = {}) {
     const id = this.getIdentity();
@@ -644,7 +666,9 @@ class Brain {
     if (usedTools) id.toolUses = (id.toolUses || 0) + 1;
     this.saveState();
     const knowsAbilities = !toolsEnabled || (id.toolUses || 0) > 0;
-    return id.replies >= id.threshold && knowsAbilities && !!this.listMemories().length;
+    const days = id.since ? (Date.now() - new Date(id.since).getTime()) / 864e5 : 0;
+    const longEnough = id.soon || days >= this.nameRules().days;
+    return id.replies >= id.threshold && longEnough && knowsAbilities && !!this.listMemories().length;
   }
 
   setIdentity({ name, reason = '', model = null, chosenBy = 'model' }) {
@@ -664,7 +688,11 @@ class Brain {
 
   /** Forget the name; the model chooses again at a new random point (or right away with soon=true). */
   resetIdentity({ soon = false } = {}) {
-    this.state.localIdentity = { threshold: soon ? 1 : 6 + Math.floor(Math.random() * 13), replies: 0, toolUses: soon ? 1 : 0 };
+    // soon = "choose now" (you asked for it); otherwise the clock and the count start over.
+    const rule = this.nameRules();
+    this.state.localIdentity = soon
+      ? { threshold: 1, replies: 0, toolUses: 1, soon: true, since: nowIso() }
+      : { threshold: rule.replies + Math.floor(Math.random() * 21), replies: 0, toolUses: 0, since: nowIso() };
     this.saveState();
     this.deleteMemory('local-model-name');
     return this.state.localIdentity;

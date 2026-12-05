@@ -109,6 +109,8 @@ class Store {
       controlPresets: {},         // named snapshots of the whole Control panel
       agentMaxSteps: 50,          // tool steps per local answer
       subAgentSteps: 25,          // tool steps per sub-agent run
+      nameMinDays: 7,             // the head model names itself no sooner than this many days in…
+      nameMinReplies: 30,         // …and a random reply between this and this + 20 (stock Duet: 6-18 replies)
       selfCheckSteps: 15,         // tool steps the self-check may use
       compactRatio: 0.5,          // share of the context the history may fill before it is summarised
       compactKeep: 4,             // newest messages kept word for word when compacting
