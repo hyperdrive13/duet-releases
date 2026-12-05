@@ -499,7 +499,7 @@
           <label>Self-evolution <select id="evMode"><option value="auto">Automatic: reviews itself every few answers</option><option value="tool">Only when it decides to, mid-answer</option><option value="off">Off</option></select></label>
           <label>Code changes <select id="evCodeMode"><option value="idle">Run by themselves when Duet is idle</option><option value="ask">Wait for me to press Run now</option><option value="off">Never</option></select></label>
           <span class="spacer"></span>
-          <button type="button" id="evPassNow">Evolve now</button>
+          <button type="button" id="evPassNow" title="Review recent answers and improve yourself now">Evolve now</button>
           <button type="button" class="ghost-link" id="evOpenLog">Open log</button>
         </div>
         <div class="ho-warn hidden" id="evWarn">No local model is loaded, so it can't evolve right now. Load one in Models.</div>
