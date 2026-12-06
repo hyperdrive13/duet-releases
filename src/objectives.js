@@ -52,7 +52,7 @@ class Objectives {
   }
 
   save() { const tmp = `${this.file}.tmp`; fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1)); fs.renameSync(tmp, this.file); }
-  log(ev) { try { fs.appendFileSync(this.journal, JSON.stringify({ at: iso(), ...ev }) + '\n'); } catch { /* journal only */ } }
+  log(ev) { try { fs.appendFileSync(this.journal, JSON.stringify({ at: iso(), ...ev }) + '\n'); } catch { /* journal only */ } try { this.onEvent?.(ev, this.get(ev.id)); } catch { /* listener only */ } }
   get(id) { return this.data.items.find((o) => o.id === id) || null; }
   must(id) { const o = this.get(id); if (!o) throw new Error(`no objective ${id}`); return o; }
   list({ states } = {}) { return this.data.items.filter((o) => !states || states.includes(o.state)); }

@@ -36,6 +36,9 @@ const FAM = ['arithmetic', 'modpow', 'sorting', 'letters'];
   ok(r.action === 'rollback' && /regressed/.test(r.why), `a regression after the update: roll back (${r.why})`);
   r = await afterUpdate({ evaluator: ev, marker: { commit: 'abc123', baselineId: null }, result: { commit: 'abc123', ok: true }, ask: good, isUp: up, n: 32, families: FAM });
   ok(r.action === 'keep' && /no baseline/.test(r.why), 'no baseline from before the update: keep, and this run becomes the baseline');
+  // the check after an update uses the baseline's test families, so a version that added families compares like with like
+  r = await afterUpdate({ evaluator: ev, marker, result: { commit: 'abc123', ok: true }, ask: good, isUp: up, n: 32 });
+  ok(JSON.stringify(r.run.families.slice().sort()) === JSON.stringify(FAM.slice().sort()) && r.action === 'keep', 'after an update it is measured on the same families as its baseline');
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

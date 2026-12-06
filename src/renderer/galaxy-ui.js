@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null, au = null, pinMode = null, cu = null, exps = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null, au = null, pinMode = null, cu = null, exps = null, idst = null, nt = null, sy = null, syc = null, pairCode = null;
   // With sign-in on, the signed-in owner acts; otherwise the owner chosen here.
   const actor = () => (au?.required ? au.signedIn : null) || localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
@@ -53,6 +53,9 @@
     try { au = await api.auth?.status(); } catch { au = null; }
     try { cu = await api.curiosity?.status(); } catch { cu = null; }
     try { exps = await api.experiments?.list(); } catch { exps = null; }
+    try { idst = await api.identity?.status(); } catch { idst = null; }
+    try { nt = await api.notifications?.recent(); } catch { nt = null; }
+    try { sy = await api.sync?.status(); syc = sy?.conflicts ? await api.sync.conflicts() : []; } catch { sy = null; syc = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -65,7 +68,7 @@
     resize();
     if (!raf) raf = requestAnimationFrame(frame);
     clearInterval(poll);
-    poll = setInterval(() => { if (dlg.open && !pinMode) load(); }, 5000); // not while a PIN is being typed
+    poll = setInterval(() => { if (dlg.open && !pinMode && !pairCode && document.activeElement?.id !== 'gxSyncCode') load(); }, 5000); // not while a PIN is being typed
   }
   function close() { dlg.close(); }
   dlg.addEventListener('close', () => { cancelAnimationFrame(raf); raf = 0; clearInterval(poll); });
@@ -318,12 +321,15 @@
       <p class="ho-muted">Tools: ${snap.mode === 'flat' ? 'flat (every tool declared)' : 'galaxy (core orbit + the galaxy tool)'} · growth check in ${Math.max(0, (state?.settings?.galaxyGrowEvery || 6) - (snap.sinceGrow || 0))} answers · last grew ${escH(when(snap.lastGrow))}</p>
       <div class="gx-actions"><button type="button" data-gx="grow" title="Ask the model now whether one new tool would make it better">Grow now</button><button type="button" data-gx="matrix">Matrix: Tool galaxy</button></div>
       ${govHtml()}
+      ${identityHtml()}
       ${objectivesHtml()}
       ${immuneHtml()}
       ${evalHtml()}
       ${failuresHtml()}
       ${curiosityHtml()}
       ${experimentsHtml()}
+      ${notifyHtml()}
+      ${syncHtml()}
       ${resourcesHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
@@ -394,6 +400,15 @@
         return;
       }
       if (a === 'evstop') { await api.evaluator.stop(); return; }
+      if (a === 'idack' || a === 'iddecline') { await api.identity.act(actor(), a === 'idack' ? 'acknowledge' : 'decline', 'declined by an owner'); if (typeof toast === 'function') toast(a === 'idack' ? 'Name acknowledged.' : 'Declined; it will choose again later.'); await load(); return; }
+      if (a === 'ntdigest') { await api.notifications.digest(); await load(); return; }
+      if (a === 'sypair') { pairCode = await api.sync.pair(actor()); renderSide(); return; }
+      if (a === 'sydone') { pairCode = null; await load(); return; }
+      if (a === 'syjoin') { const code = side.querySelector('#gxSyncCode')?.value || ''; const r = await api.sync.join(actor(), code); if (typeof toast === 'function') toast(`Paired (key ${r.fingerprint}).`); await load(); return; }
+      if (a === 'syunpair') { await api.sync.unpair(actor()); await load(); return; }
+      if (a === 'syexport') { const r = await api.sync.exportBundle(actor()); if (r && typeof toast === 'function') toast(`Saved ${r.items} change(s) for the other computer.`); await load(); return; }
+      if (a === 'syimport') { const r = await api.sync.importBundle(actor()); if (r && typeof toast === 'function') toast(r.duplicate ? 'That bundle was already imported.' : `Applied ${r.applied} change(s)${r.conflicts ? `, ${r.conflicts} to choose` : ''}.`); await load(); return; }
+      if (a === 'syres') { await api.sync.resolve(actor(), b.dataset.id, b.dataset.take); await load(); return; }
       if (a === 'cuinv' || a === 'cudis') { await api.curiosity.act(actor(), b.dataset.id, a === 'cuinv' ? 'investigate' : 'dismiss', 'dismissed by an owner'); if (typeof toast === 'function') toast(a === 'cuinv' ? 'Now an objective.' : 'Dismissed.'); await load(); return; }
       if (a === 'expact') { await api.experiments.act(actor(), b.dataset.id, b.dataset.act, b.dataset.act === 'evaluate' ? true : b.dataset.arg); await load(); return; }
       if (a === 'memscan') { const r = await api.immune.pass(); if (typeof toast === 'function') toast(`Scanned ${r.scanned} memories.`); await load(); return; }
@@ -454,7 +469,7 @@
     const h = evst.history || [];
     const pct = (x) => `${Math.round(x * 100)}%`;
     return `<h4>Independent evaluator</h4>
-      <p class="ho-muted">Fresh tests every run (math, logic, sorting, letters, code with hidden tests), scored by code, never by a model. The model cannot read them. Next level ${evst.nextLevel}. History ${evst.verify?.ok ? '<b class="gx-ok">intact</b>' : '<b class="gx-bad">broken</b>'}.</p>
+      <p class="ho-muted">Fresh tests every run (math, logic, sorting, letters, code with hidden tests, finding facts in long context, picking the right tool, planning in order), scored by code, never by a model. The model cannot read them. Next level ${evst.nextLevel}. History ${evst.verify?.ok ? '<b class="gx-ok">intact</b>' : '<b class="gx-bad">broken</b>'}.</p>
       <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button><button type="button" data-gx="cogrun" title="Same fresh tests answered directly and with the inverted Möbius cycle; shows the score and the cost of each">Compare Möbius cycle vs direct</button>'}</div>
       ${cogLast ? `<p class="ho-muted">Möbius cycle (${escH(when(cogLast.at))}): <b>${escH(cogLast.verdict)}</b>, ${escH(cogLast.why)}. Cost per item: ${cogLast.cost.callsPerItem.direct} vs ${cogLast.cost.callsPerItem.cycle} calls. ${escH(cogLast.advice)} Cycle is ${escH(String(state?.settings?.cognitionCycle === true ? 'on' : state?.settings?.cognitionCycle || 'off'))} (Matrix → Evolution).</p>` : ''}
       ${h.length ? `<ul class="gx-list">${h.slice(0, 6).map((r) => `<li><span class="ho-muted">${escH(when(r.at))}</span> level ${r.level}: <b>${pct(r.rate)}</b> (${r.passed}/${r.n}, 95% ${pct(r.ci[0])}–${pct(r.ci[1])}) <span class="ho-muted">${Object.entries(r.byFamily || {}).map(([f, x]) => `${f} ${x.passed}/${x.n}`).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="ho-muted">No runs yet.</p>'}`;
@@ -468,6 +483,32 @@
       <p class="ho-muted">${rs.active ? 'You are using Duet' : 'Idle'}: background work ran ${pct(rs.duty)} of the last 10 minutes (budget ${pct(rs.target)}).${rs.running.length ? ` Running: ${escH(rs.running.join(', '))}.` : ''} ${Number.isFinite(s.freeRamGB) ? `RAM ${s.freeRamGB.toFixed(1)} of ${s.totalRamGB.toFixed(0)} GB free · CPU ${pct(s.cpu)}` : ''}${Number.isFinite(s.gpuTempC) ? ` · GPU ${Math.round(s.gpuTempC)} °C` : ''}${rs.lastAdmit && !rs.lastAdmit.ok ? `<br>Last background job held back: ${escH(rs.lastAdmit.reason)}.` : ''}</p>
       <p class="ho-muted">Sub-agents: ${w.running.length} running, ${w.queued} waiting (Matrix → Resources sets the limits).${Object.keys(w.stats).length ? ` By role: ${Object.entries(w.stats).slice(0, 5).map(([r, x]) => `${escH(r.slice(0, 30))} ${x.ok}/${x.n}`).join(' · ')}.` : ''}</p>
       ${rs.strategies.length ? `<p class="ho-muted">What has worked:</p><ul class="gx-list">${rs.strategies.map((x) => `<li>${escH(x.slice(0, 220))}</li>`).join('')}</ul>` : ''}`;
+  }
+  function identityHtml() {
+    if (!idst) return '';
+    const nm = idst.name, m = idst.maturity || {};
+    const tr = idst.traits || {};
+    const lvl = (k) => (tr[k] ? `${Math.round(tr[k].value * 100)}%${tr[k].consistency != null ? ` (steady ${Math.round(tr[k].consistency * 100)}%)` : ''}` : '–');
+    return `<h4>Identity</h4>
+      <p class="ho-muted">Measured from its own replies, kept outside any model, so it survives restarts and engine changes. ${nm?.status === 'acknowledged' ? `Name: <b>${escH(nm.name)}</b>${nm.reason ? ` (“${escH(nm.reason.slice(0, 140))}”)` : ''}.` : nm?.status === 'proposed' ? '' : 'No name yet; it chooses one itself and explains why.'} Maturity: ${m.mature ? '<b class="gx-ok">mature</b>' : escH(m.why || '')}${idst.engines?.length ? ` · engines: ${idst.engines.length}` : ''}.</p>
+      ${nm?.status === 'proposed' ? `<p>It proposes the name <b>${escH(nm.name)}</b>: “${escH(nm.reason)}”<br><button type="button" class="ghost-link" data-gx="idack">Acknowledge</button> <button type="button" class="ghost-link" data-gx="iddecline">Decline</button></p>` : ''}
+      <p class="ho-muted">Says when unsure ${lvl('uncertainty')} · disagrees ${lvl('disagreement')} · asks ${lvl('questions')} · humour ${lvl('humor')}${idst.stances?.disagreed ? ` · disagreed with an owner ${idst.stances.disagreed}×` : ''}${idst.stances?.['corrected-self'] ? ` · corrected itself ${idst.stances['corrected-self']}×` : ''}${idst.interests?.length ? `<br>Works on most: ${escH(idst.interests.slice(0, 5).map((x) => x.topic).join(', '))}` : ''}</p>`;
+  }
+  function notifyHtml() {
+    if (!nt) return '';
+    return `<h4>Notifications</h4>
+      <p class="ho-muted">Background news shows right away only if it matters enough (Matrix → Notifications); the rest waits for a digest.${nt.quiet ? ' Quiet hours now.' : ''} ${nt.pending ? `${nt.pending} waiting. <button type="button" class="ghost-link" data-gx="ntdigest">Show digest now</button>` : 'Nothing waiting.'}</p>
+      ${nt.recent?.length ? `<ul class="gx-list">${nt.recent.slice(0, 6).map((x) => `<li><span class="ho-muted">${escH(when(new Date(x.at).toISOString()))} · ${escH(x.decision)}</span> ${escH(x.title)}</li>`).join('')}</ul>` : ''}`;
+  }
+  function syncHtml() {
+    if (!sy) return '';
+    return `<h4>Sync with the other creator's computer</h4>
+      <p class="ho-muted">Shared memories travel as an encrypted file (USB stick, shared folder): no server, no network. Private memories never leave. If both computers changed the same memory, this one keeps its version and the other waits for you to choose.</p>
+      ${pairCode ? `<p>Type this code on the other computer (Galaxy → Sync → Join), then close this: <b><code>${escH(pairCode)}</code></b> <button type="button" class="ghost-link" data-gx="sydone">Done</button></p>` : ''}
+      ${sy.paired ? `<p class="ho-muted">Paired (key ${escH(sy.fingerprint || '')}).${sy.log?.length ? ` Last: ${escH(sy.log[0].kind)} ${sy.log[0].n} item(s) ${escH(when(new Date(sy.log[0].at).toISOString()))}.` : ''}</p>
+        <div class="gx-actions"><button type="button" data-gx="syexport">Save a bundle</button><button type="button" data-gx="syimport">Open a bundle</button><button type="button" data-gx="syunpair">Unpair</button></div>`
+      : `<div class="gx-actions"><button type="button" data-gx="sypair">Pair: make a code</button><input type="text" id="gxSyncCode" autocomplete="off" spellcheck="false" placeholder="or type the other computer's code"><button type="button" data-gx="syjoin">Join</button></div>`}
+      ${syc?.length ? `<p class="ho-muted">Both computers changed these; choose a version:</p><ul class="gx-list">${syc.map((c) => `<li><code>${escH(c.key)}</code> here: ${escH(c.local.slice(0, 80))} · other: ${escH(c.remote.slice(0, 80))}<br><button type="button" class="ghost-link" data-gx="syres" data-id="${escH(c.id)}" data-take="local">keep this one</button> <button type="button" class="ghost-link" data-gx="syres" data-id="${escH(c.id)}" data-take="remote">take the other</button></li>`).join('')}</ul>` : ''}`;
   }
   function curiosityHtml() {
     if (!cu) return '';

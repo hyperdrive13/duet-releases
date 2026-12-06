@@ -133,6 +133,30 @@ const throws = (fn, re) => { try { fn(); return false; } catch (e) { return re ?
   const nb = await noBox.run('experiment', { action: 'measure', id: 'exp-x', command: 'x' }, {});
   ok(nb.exitCode === -1 && /sandbox/i.test(nb.output), 'without a sandbox nothing is measured');
 
+  // ---- the evaluator scores experiments by itself (paired: same fresh items without and with the change) ----
+  {
+    const { Evaluator } = require(S + 'evaluator.js');
+    const ev = new Evaluator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'ex-ev-')), minSamples: 30 });
+    const solve = (p) => { const m = /Compute exactly: (.+)/.exec(p); return m ? `ANSWER: ${Function(`return (${m[1]})`)()}` : 'ANSWER: ?'; };
+    const exE = new Experiments({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'ex-')), isOwner });
+    ok(throws(() => exE.create({ ...spec, flag: 'v0', variant: { kind: 'shell', cmd: 'x' } }), /variant/), 'a variant is a setting or a prompt rule');
+    const good = exE.create({ ...spec, flag: 'v1', variant: { kind: 'setting', key: 'llamaRequest.head.temperature', value: 0.4 } });
+    ok(exE.get(good.id).variant.kind === 'setting', 'an experiment can carry the change itself (a setting or a prompt rule), so it can be measured');
+    let calls = 0;
+    const askFor = (on) => async (p) => { calls++; return on ? solve(p) : (Math.random() < 0.5 ? solve(p) : 'ANSWER: 0'); };
+    const r1 = await exE.autoEvaluate(good.id, { evaluator: ev, askFor, n: 40, families: ['arithmetic'] });
+    ok(r1.pass && exE.get(good.id).evaluation?.by === 'evaluator' && exE.get(good.id).evaluation.runs.length === 2 && calls === 80, 'a clear improvement is recorded as a passing evaluation by the evaluator');
+    const worse = exE.create({ ...spec, flag: 'v2', variant: { kind: 'prompt', text: 'Answer in one word.' } });
+    const r2 = await exE.autoEvaluate(worse.id, { evaluator: ev, askFor: (on) => askFor(!on), n: 40, families: ['arithmetic'] });
+    ok(!r2.pass && exE.get(worse.id).evaluation?.pass === false && /regress/.test(exE.get(worse.id).evaluation.detail), 'a regression is recorded as a failing evaluation');
+    const few = exE.create({ ...spec, flag: 'v3', variant: { kind: 'prompt', text: 'Be brief.' } });
+    const r3 = await exE.autoEvaluate(few.id, { evaluator: ev, askFor, n: 10, families: ['arithmetic'] });
+    ok(r3.pending && !exE.get(few.id).evaluation, 'too few items: nothing is recorded (not measured well enough)');
+    const novar = exE.create({ ...spec, flag: 'v4' });
+    ok((await exE.autoEvaluate(novar.id, { evaluator: ev, askFor, n: 40 })).pending, 'without a variant the evaluator cannot measure it (an owner records the evaluation)');
+    ok(exE.dueForEvaluation().map((e) => e.id).includes(novar.id) === false && exE.dueForEvaluation().map((e) => e.id).includes(few.id), 'due for evaluation: open experiments with a variant and no evaluation yet');
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

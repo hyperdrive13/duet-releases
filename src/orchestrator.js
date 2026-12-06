@@ -33,6 +33,7 @@ const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|mjs|cjs
 
 /** The local model's own name, once it has chosen one. */
 function identityLine(brain) {
+  try { const block = brain ? sharedOf(brain).identity.promptBlock() : ''; if (block) return block; } catch { /* identity unavailable: the name only */ }
   const id = brain?.state?.localIdentity;
   if (!id?.name) return '';
   return id.chosenBy === 'model'
@@ -1066,6 +1067,12 @@ class TurnRunner {
     if (this.participants.has('local') && this.useBrain && this.brain?.evolve) { try { this.evolveAfterTurn(); } catch (e) { console.error('evolution failed', e); } }
     if (this.turn.status === 'done' && this.participants.has('local') && this.useBrain) {
       const usedTools = this.turn.entries.some((e) => e.model === 'local' && e.tools?.some((t) => t.status === 'done'));
+      try {
+        const reply = this.turn.entries.filter((e) => e.model === 'local' && e.text).map((e) => e.text).join('\n');
+        const tools = this.turn.entries.flatMap((e) => (e.model === 'local' ? (e.tools || []).map((t) => t.name) : [])).filter(Boolean);
+        const topics = [...new Set(String(this.turn.prompt || '').toLowerCase().match(/[a-z][a-z0-9-]{4,}/g) || [])].filter((w) => !/^(about|after|again|there|their|these|those|which|would|could|should|please|thanks|where|while|what|when|with|from|have|this|that|your)$/.test(w)).slice(0, 3);
+        if (reply) sharedOf(this.brain).identity.observeReply(reply, { tools, topics, model: this.local.cfg().model });
+      } catch { /* identity unavailable */ }
       if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
       else if (this.settings.localReflect !== false && this.brain.noteReflect(Number(this.settings.localReflectEvery) || 5)) this.reflect().catch((e) => console.error('reflection failed', e));
       // The strand's loop pass (distill skills, fold, commit), in the background on the background profile.
@@ -1178,6 +1185,7 @@ class TurnRunner {
 
   /** The local model picks its own name, based on what it knows about the user and what it can do. */
   async chooseName() {
+    try { if (sharedOf(this.brain).identity.status().name?.status === 'proposed') return null; } catch { /* identity unavailable */ }
     const act = this.activity('The local model is choosing a name for itself', { model: 'local' });
     try {
       const system = localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: true });
@@ -1194,8 +1202,11 @@ class TurnRunner {
         try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
         const name = String(j?.name || '').replace(/["'`*_]/g, '').trim();
         if (name && name.length <= 32 && !/^(claude|gemini|chatgpt|grok|local|assistant)$/i.test(name) && !/qwen|huihui|gguf|heretic|abliterat|uncensor|hermes/i.test(name)) {
-          const id = this.brain.setIdentity({ name, reason: j.reason || '', model: this.local.cfg().model });
-          try { this.brain.writeContext(this.workspace); } catch { /* next turn */ }
+          // The name is proposed to the creators; it becomes its name once one of them acknowledges it (Galaxy → Identity).
+          const sh = sharedOf(this.brain);
+          let id;
+          try { id = sh.identity.proposeName({ name, reason: j.reason || '', model: this.local.cfg().model }); } catch { continue; }
+          try { sh.notifier.notify({ kind: 'identity', importance: 'high', title: `The local model chose a name: ${name}`, body: `${j.reason || ''} Acknowledge or decline it in Galaxy → Identity.`, key: `name-${name}` }); } catch { /* no notifier */ }
           this.emit({ type: 'identity-changed', identity: id });
           this.emit({ type: 'brain-changed' });
           return id;
@@ -1392,7 +1403,7 @@ function sharedOf(brain) {
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null, srcRoot = null;
     try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
-    const governance = make('governance', () => new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), path.join(dir, 'private'), path.join(dir, 'curiosity'), path.join(dir, 'experiments'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir, path.join(dir, 'private'), path.join(data, 'governance', 'owner-auth.json')] }), governanceDown);
+    const governance = make('governance', () => new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), path.join(dir, 'private'), path.join(dir, 'curiosity'), path.join(dir, 'experiments'), path.join(dir, 'identity'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir, path.join(dir, 'private'), path.join(data, 'governance', 'owner-auth.json'), path.join(data, 'sync')] }), governanceDown);
     const ownerAuth = make('ownerAuth', () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(data, 'governance'), isOwner: (id) => governance.isOwner(id) }), () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(os.tmpdir(), 'duet-auth-fallback'), isOwner: () => false }));
     const evaluator = make('evaluator', () => new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandboxOk : null }));
     shared.set(dir, { health, ownerAuth, jobs: make('jobs', () => new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') })), plans: make('plans', () => new (require('./plan').Plans)({ dir: path.join(dir, 'plans') })),
@@ -1411,6 +1422,10 @@ function sharedOf(brain) {
       // Each owner's private memories: secret to every file tool, reached only through private_memory for the acting owner.
       privateMemory: make('privateMemory', () => new (require('./privatemem').PrivateMemory)({ dir: path.join(dir, 'private'), isOwner: (id) => governance.isOwner(id), nameOf: (id) => governance.owners().find((o) => o.id === id)?.name || id })),
       strategies: make('strategies', () => new (require('./strategies').Strategies)({ dir: path.join(dir, 'strategies') })),
+      // Identity: measured behaviour and a name the creators acknowledge (outside any model: survives engine changes).
+      identity: make('identity', () => new (require('./identity').Identity)({ dir: path.join(dir, 'identity'), isOwner: (id) => governance.isOwner(id), maturityDays: Number((brain?.strand?.s?.() || {}).identityMaturityDays) || 30, legacy: brain?.state?.localIdentity?.name ? brain.state.localIdentity : null })),
+      // Notifications (delivery is set by main: the Windows notification).
+      notifier: make('notifier', () => new (require('./notify').Notifier)({ dir: path.join(data, 'notifications'), getSettings: () => brain?.strand?.s?.() || {} })),
       // Experiments with release stages; promotion gates are enforced by the store, not by whoever asks.
       experiments: make('experiments', () => new (require('./experiments').Experiments)({ dir: path.join(dir, 'experiments'), isOwner: (id) => governance.isOwner(id), sandbox: process.platform === 'win32' ? sandboxOk : null, threshold: (Number((brain?.strand?.s?.() || {}).experimentThreshold) || 97) / 100, remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) })),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
@@ -1424,6 +1439,14 @@ function sharedOf(brain) {
     sh.curiosity = make('curiosity', () => new (require('./curiosity').Curiosity)({ dir: path.join(dir, 'curiosity'), sources: require('./curiosity').defaultSources({ sh, brain }),
       creatorFocus: () => sh.objectives.list().filter((o) => governance.isOwner(o.by)).map((o) => `${o.title} ${o.purpose || ''}`),
       createObjective: (o) => sh.objectives.create({ ...o, approved: (brain?.strand?.s?.() || {}).objectivesModelStart !== false }) }));
+    // Sync of shared memories between the creators' computers (private and quarantined memories never leave).
+    const memData = (m) => ({ description: m.description, body: m.body, type: m.type, tags: m.tags, aliases: m.aliases, scope: m.scope });
+    sh.sync = make('sync', () => new (require('./sync').Sync)({ dir: path.join(data, 'sync'), appVersion: (() => { try { return require('../package.json').version; } catch { return '0.0.0'; } })(), adapters: [{
+      id: 'memories',
+      items: () => (brain?.listMemories?.() || []).filter((m) => !brain.isQuarantined?.(m.name)).map((m) => ({ key: m.name, data: memData(m) })),
+      get: (k) => { const m = brain?.getMemory?.(k); return m && !brain.isQuarantined?.(m.name) ? memData(m) : null; },
+      apply: (k, d) => { if (d) brain.saveMemory({ name: k, ...d }, { by: 'sync', how: 'synced from the other computer' }); },
+    }] }));
     sh.galaxy.onEvent = (e, spec) => {
       const c = sh.creations;
       const rec = c.byName('tool', e.tool);

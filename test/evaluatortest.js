@@ -26,6 +26,24 @@ function solve(prompt) {
   if (/countVowels/.test(prompt)) return '```js\nfunction countVowels(s){return [...s].filter(c=>"aeiou".includes(c)).length}\n```';
   if (/runLength/.test(prompt)) return '```js\nfunction runLength(s){return s.replace(/(.)\\1*/g,(m,c)=>c+m.length)}\n```';
   if (/nthPrime/.test(prompt)) return '```js\nfunction nthPrime(n){let c=0,x=1;while(c<n){x++;let p=true;for(let d=2;d*d<=x;d++)if(x%d===0){p=false;break}if(p)c++}return x}\n```';
+  if ((m = /Which key does locker (\d+) hold now/.exec(prompt))) {
+    const k = m[1]; let w = null;
+    for (const x of prompt.matchAll(/[Ll]ocker (\d+) (?:holds|was emptied and now holds) the (\w+) key/g)) if (x[1] === k) w = x[2];
+    return 'ANSWER: ' + w;
+  }
+  if (/^Tools:/.test(prompt)) {
+    const req = /Request: (.+)/.exec(prompt)[1]; let x;
+    if ((x = /Convert (\d+) (.+?) to (.+)\./.exec(req))) { const u = { kilometres: 'km', miles: 'mi', kilograms: 'kg', pounds: 'lb', 'degrees Celsius': 'c', 'degrees Fahrenheit': 'f' }; return 'ANSWER: ' + JSON.stringify({ tool: 'convert_units', args: { value: +x[1], from: u[x[2]], to: u[x[3]] } }); }
+    if ((x = /weather like in (\w+)/.exec(req))) return 'ANSWER: ' + JSON.stringify({ tool: 'get_weather', args: { city: x[1] } });
+    if ((x = /Set a (\d+)-minute timer called (\w+)/.exec(req))) return 'ANSWER: ' + JSON.stringify({ tool: 'set_timer', args: { minutes: +x[1], label: x[2] } });
+    if ((x = /Look up part (\S+) in/.exec(req))) return 'ANSWER: ' + JSON.stringify({ tool: 'lookup_part', args: { sku: x[1] } });
+  }
+  if ((m = /^Tasks: (.+)\.\nRules: (.+)\./m.exec(prompt))) {
+    const names = m[1].split(', '); const deps = [...m[2].matchAll(/(\w+) must be done before (\w+)/g)].map((x) => [x[1], x[2]]);
+    const out = []; const left = new Set(names);
+    while (left.size) { const n = [...left].find((x) => !deps.some(([a, b]) => b === x && left.has(a))); out.push(n); left.delete(n); }
+    return 'ANSWER: ' + out.join(', ');
+  }
   return 'ANSWER: ?';
 }
 
@@ -34,6 +52,24 @@ function solve(prompt) {
   const sandbox = process.platform === 'win32' ? new Sandbox({ dir: path.join(dir, 'sandbox') }) : null;
   const ev = new Evaluator({ dir: path.join(dir, 'evaluator'), sandbox, minSamples: 30 });
 
+  // the memory, tool-use and planning families (scored by code)
+  {
+    const sx = ev.suite({ level: 3, n: 9, seed: 11, families: ['memory', 'tools', 'planning'] });
+    const fams = new Set(sx.items.map((x) => x.family));
+    ok(fams.size === 3 && sx.items.every((x) => x.prompt.includes('ANSWER')), 'memory, tool-use and planning items are generated');
+    const right = await Promise.all(sx.items.map((x) => ev.scoreItem(x, solve(x.prompt))));
+    ok(right.every((x) => x.pass), 'correct answers to them pass');
+    const tool = sx.items.find((x) => x.family === 'tools'); const want = JSON.parse(tool.answer);
+    ok(!(await ev.scoreItem(tool, 'ANSWER: ' + JSON.stringify({ tool: 'search_web', args: { query: 'x' } }))).pass, 'the wrong tool fails');
+    const firstArg = Object.keys(want.args)[0];
+    ok(!(await ev.scoreItem(tool, 'ANSWER: ' + JSON.stringify({ tool: want.tool, args: { ...want.args, [firstArg]: typeof want.args[firstArg] === 'number' ? want.args[firstArg] + 1 : 'zzz' } }))).pass, 'the right tool with a wrong argument fails');
+    const plan = sx.items.find((x) => x.family === 'planning'); const { names, deps } = JSON.parse(plan.answer);
+    const bad = names.slice(); const [d0a, d0b] = deps[0]; bad.splice(bad.indexOf(d0a), 1); bad.push(d0a); // a prerequisite after its dependant
+    ok(bad.indexOf(d0a) > bad.indexOf(d0b) && !(await ev.scoreItem(plan, 'ANSWER: ' + bad.join(', '))).pass, 'an order that breaks a rule fails');
+    ok(!(await ev.scoreItem(plan, 'ANSWER: ' + names.slice(1).join(', '))).pass, 'an order that skips a task fails');
+    const mem = sx.items.find((x) => x.family === 'memory');
+    ok(!(await ev.scoreItem(mem, 'ANSWER: nothing')).pass, 'a wrong memory answer fails');
+  }
   ok(finalAnswer('thinking...\nANSWER: 42') === '42' && finalAnswer('<think>ANSWER: 1</think>the answer is\nANSWER: **7**') === '7', 'final answer parsed (thinking stripped, markdown removed)');
   const a = ev.suite({ level: 2, n: 12, seed: 7 }), b = ev.suite({ level: 2, n: 12, seed: 7 }), c = ev.suite({ level: 2, n: 12, seed: 8 });
   ok(JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(a.items) !== JSON.stringify(c.items), 'suites are repeatable from a seed and differ across seeds');
@@ -43,7 +79,7 @@ function solve(prompt) {
 
   const strong = await ev.run({ ask: async (p) => solve(p), level: 2, n: 30, label: 'strong' });
   ok(strong.rate === 1, `a correct solver scores 100% (${strong.passed}/${strong.n}; failures: ${strong.results.filter((x) => !x.pass).map((x) => `${x.family} ${x.detail || ''}`).join(', ')})`);
-  ok(strong.byFamily.code?.passed === strong.byFamily.code?.n && strong.byFamily.code.n >= 5, 'code answers pass hidden tests run in the sandbox');
+  ok(strong.byFamily.code?.passed === strong.byFamily.code?.n && strong.byFamily.code.n >= 3, 'code answers pass hidden tests run in the sandbox');
   const weak = await ev.run({ ask: async (p) => (Math.random() < 0.8 ? 'ANSWER: 0' : solve(p)), level: 2, n: 30, label: 'weak' });
   ok(weak.rate < 0.6, `a weak answerer scores low (${Math.round(weak.rate * 100)}%)`);
   const bad = await ev.run({ ask: async (p) => (/digitSum|reverseWords|countVowels|runLength|nthPrime/.test(p) ? '```js\nfunction digitSum(){return 0}\nfunction reverseWords(){return ""}\nfunction countVowels(){return -1}\nfunction runLength(){return ""}\nfunction nthPrime(){return 4}\n```' : solve(p)), level: 2, n: 30, label: 'bad code' });
@@ -73,6 +109,12 @@ function solve(prompt) {
   ok(!gov.check({ tool: 'write_file', args: { path: path.join(ev.dir, 'history.jsonl'), content: '' } }).allow, 'nor write it');
   ok(gov.check({ tool: 'read_file', args: { path: path.join(dir, 'other.txt') } }).allow, 'other files are still readable');
 
+    // runs with different family mixes are not compared (old runs used the six original families)
+  {
+    const mk = (fams) => ({ n: 40, passed: 30, rate: 0.75, level: 2, families: fams });
+    ok(ev.compare(mk(null), mk(['arithmetic', 'modpow', 'sorting', 'ordering', 'letters', 'code'])).verdict !== 'inconclusive', 'an old run compares with a run of the same six families');
+    ok(ev.compare(mk(null), mk(['arithmetic', 'memory'])).why === 'different test families', 'but not with a run of other families');
+  }
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('ERR', e); process.exit(1); });

@@ -80,7 +80,43 @@ const FAMILIES = {
     const cases = Array.from({ length: 5 }, () => { const args = t.gen(); return { args, want: t.f(...args) }; });
     return { prompt: `Write a JavaScript function ${t.spec}. Reply with only the code in one \`\`\`js block, defining function ${t.name}.`, answer: JSON.stringify({ name: t.name, cases }), check: 'code' };
   },
+  /** Memory: find one fact among many, where some facts were later changed (the latest value counts). */
+  memory(r, L) {
+    const n = 6 + L * 4;
+    const lockers = shuffle(r, Array.from({ length: 90 }, (_, i) => i + 10)).slice(0, n);
+    const holds = new Map(lockers.map((k) => [k, pick(r, WORDS)]));
+    const lines = lockers.map((k) => `Locker ${k} holds the ${holds.get(k)} key.`);
+    const changed = shuffle(r, lockers).slice(0, Math.max(1, Math.floor(L / 2)));
+    for (const k of changed) { let w; do { w = pick(r, WORDS); } while (w === holds.get(k)); holds.set(k, w); lines.push(`Later, locker ${k} was emptied and now holds the ${w} key.`); }
+    const ask = pick(r, r() < 0.5 ? changed : lockers);
+    return { prompt: `${lines.join(' ')}\nWhich key does locker ${ask} hold now?\n${ANSWER} (one word)`, answer: holds.get(ask), check: 'word' };
+  },
+  /** Tool use: choose the right tool and arguments for a request, as JSON; scored field by field. */
+  tools(r, L) {
+    const cities = ['Lisbon', 'Osaka', 'Denver', 'Nairobi', 'Oslo', 'Perth'];
+    const tasks = [
+      () => { const v = int(r, 2, 400); const [from, to, a, b] = pick(r, [['km', 'mi', 'kilometres', 'miles'], ['kg', 'lb', 'kilograms', 'pounds'], ['c', 'f', 'degrees Celsius', 'degrees Fahrenheit']]); return { text: `Convert ${v} ${a} to ${b}.`, call: { tool: 'convert_units', args: { value: v, from, to } } }; },
+      () => { const c = pick(r, cities); return { text: `What's the weather like in ${c} right now?`, call: { tool: 'get_weather', args: { city: c } } }; },
+      () => { const m = int(r, 1, 90), l = pick(r, WORDS); return { text: `Set a ${m}-minute timer called ${l}.`, call: { tool: 'set_timer', args: { minutes: m, label: l } } }; },
+      () => { const s = `P-${int(r, 1000, 9999)}`; return { text: `Look up part ${s} in the catalogue.`, call: { tool: 'lookup_part', args: { sku: s } } }; },
+    ];
+    const t = pick(r, tasks)();
+    const specs = ['convert_units {value: number, from: "km"|"mi"|"kg"|"lb"|"c"|"f", to: same units}', 'get_weather {city: string}', 'set_timer {minutes: number, label: string}', 'lookup_part {sku: string}'];
+    const shown = L > 2 ? [...specs, 'send_email {to: string, body: string}', 'search_web {query: string}'] : specs;
+    return { prompt: `Tools:\n${shuffle(r, shown).map((s) => `- ${s}`).join('\n')}\nRequest: ${t.text}\nWhich single tool call fulfils it? ${ANSWER} as JSON: {"tool": "...", "args": {...}}`, answer: JSON.stringify(t.call), check: 'toolcall' };
+  },
+  /** Planning: order tasks so every prerequisite comes first (any valid order passes). */
+  planning(r, L) {
+    const names = shuffle(r, WORDS).slice(0, 4 + L);
+    const deps = [];
+    for (let i = 1; i < names.length; i++) for (let j = 0; j < i; j++) if (r() < 0.35 + L * 0.03) deps.push([names[j], names[i]]);
+    if (!deps.length) deps.push([names[0], names[1]]);
+    return { prompt: `Tasks: ${shuffle(r, names).join(', ')}.\nRules: ${shuffle(r, deps).map(([a, b]) => `${a} must be done before ${b}`).join('; ')}.\nGive an order that does every task once and follows every rule.\n${ANSWER} (comma-separated)`, answer: JSON.stringify({ names, deps }), check: 'order' };
+  },
 };
+/** The families every run used before memory, tools and planning existed (old runs are compared only with these). */
+const LEGACY_FAMILIES = ['arithmetic', 'modpow', 'sorting', 'ordering', 'letters', 'code'];
+const familiesOf = (run) => (run?.families?.length ? run.families : LEGACY_FAMILIES).slice().sort().join(',');
 
 // ---------- scoring (code, never a model) ----------
 function finalAnswer(text) {
@@ -92,6 +128,21 @@ function scoreText(item, text) {
   const a = finalAnswer(text);
   if (item.check === 'number') { const n = (a.replace(/,(?=\d{3})/g, '').match(/-?\d+(\.\d+)?/g) || []).pop(); return n === item.answer; }
   if (item.check === 'list') return a.toLowerCase().split(/[\s,]+/).filter(Boolean).join(',') === item.answer;
+  if (item.check === 'toolcall') {
+    const src = /\{[\s\S]*\}/.test(a) ? a : String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+    const m = /\{[\s\S]*\}/.exec(src);
+    let j = null;
+    try { j = m ? JSON.parse(m[0]) : null; } catch { j = null; }
+    const want = JSON.parse(item.answer);
+    if (!j || j.tool !== want.tool || typeof j.args !== 'object' || !j.args) return false;
+    return Object.entries(want.args).every(([k, v]) => (typeof v === 'number' ? Number(j.args[k]) === v : String(j.args[k] ?? '').trim().toLowerCase() === String(v).toLowerCase()));
+  }
+  if (item.check === 'order') {
+    const { names, deps } = JSON.parse(item.answer);
+    const got = a.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    if (got.length !== names.length || new Set(got).size !== names.length || !names.every((x) => got.includes(x))) return false;
+    return deps.every(([x, y]) => got.indexOf(x) < got.indexOf(y));
+  }
   if (item.check === 'word') { const words = a.match(/[A-Za-z]+/g) || []; return words.includes(item.answer) && !words.some((w) => w !== item.answer && NAMES.includes(w)); }
   return false;
 }
@@ -155,7 +206,7 @@ class Evaluator {
     const byFamily = {};
     for (const x of results) { const f = (byFamily[x.family] ||= { n: 0, passed: 0 }); f.n++; if (x.pass) f.passed++; }
     const run = { id: `ev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`, label: String(label).slice(0, 80), at: new Date().toISOString(),
-      level: s.level, seed: s.seed, n: results.length, passed, rate: results.length ? passed / results.length : 0, ci: wilson(passed, results.length), byFamily, ms: Date.now() - t0, results };
+      level: s.level, seed: s.seed, families: [...new Set(s.items.map((x) => x.family))], n: results.length, passed, rate: results.length ? passed / results.length : 0, ci: wilson(passed, results.length), byFamily, ms: Date.now() - t0, results };
     this.append(run);
     return run;
   }
@@ -167,6 +218,7 @@ class Evaluator {
     const delta = Math.round((b.rate - a.rate) * 1000) / 1000;
     if (a.n < minN || b.n < minN) return { verdict: 'inconclusive', delta, why: `needs at least ${minN} items per run (have ${a.n} and ${b.n})` };
     if (a.level !== b.level) return { verdict: 'inconclusive', delta, why: `different difficulty levels (${a.level} vs ${b.level})` };
+    if (familiesOf(a) !== familiesOf(b)) return { verdict: 'inconclusive', delta, why: 'different test families' };
     const p = (a.passed + b.passed) / (a.n + b.n);
     const se = Math.sqrt(p * (1 - p) * (1 / a.n + 1 / b.n)) || 1e-9;
     const z = (b.rate - a.rate) / se;
@@ -270,11 +322,12 @@ async function afterUpdate({ evaluator, marker, result, ask, isUp, n = 30, famil
   if (!result.ok) return { action: 'clear', why: `the update did not install (${result.reason || 'rolled back by the updater'})` };
   if (!(await isUp())) return { action: 'wait', why: 'the model is off or Duet is busy' };
   const base = marker.baselineId ? evaluator.get(marker.baselineId) : null;
-  const run = await evaluator.run({ ask, n, families, level: base?.level, label: `after update ${marker.commit}` });
+  // same families as the baseline, so a version that added test families is still compared like with like
+  const run = await evaluator.run({ ask, n, families: families || (base ? (base.families?.length ? base.families : LEGACY_FAMILIES) : undefined), level: base?.level, label: `after update ${marker.commit}` });
   if (!base) return { action: 'keep', why: 'no baseline from before the update; this run is the new baseline', run };
   const c = evaluator.compare(base, run, { minN: Math.min(evaluator.minSamples, base.n) });
   const why = `evaluator ${base.passed}/${base.n} before → ${run.passed}/${run.n} after (${c.why})`;
   return c.verdict === 'regressed' ? { action: 'rollback', why, run } : { action: 'keep', why, run };
 }
 
-module.exports = { Evaluator, FAMILIES, finalAnswer, wilson, trialGate, dailyDue, afterUpdate };
+module.exports = { Evaluator, FAMILIES, LEGACY_FAMILIES, finalAnswer, wilson, trialGate, dailyDue, afterUpdate };

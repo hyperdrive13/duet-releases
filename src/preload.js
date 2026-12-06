@@ -55,6 +55,20 @@ contextBridge.exposeInMainWorld('duet', {
   resources: {
     status: () => ipcRenderer.invoke('resources:status'),
   },
+  notifications: {
+    recent: () => ipcRenderer.invoke('notify:recent'),
+    digest: () => ipcRenderer.invoke('notify:digest'),
+  },
+  sync: {
+    status: () => ipcRenderer.invoke('sync:status'),
+    pair: (by) => ipcRenderer.invoke('sync:pair', by),
+    join: (by, code) => ipcRenderer.invoke('sync:join', by, code),
+    unpair: (by) => ipcRenderer.invoke('sync:unpair', by),
+    exportBundle: (by) => ipcRenderer.invoke('sync:export', by),
+    importBundle: (by) => ipcRenderer.invoke('sync:import', by),
+    conflicts: () => ipcRenderer.invoke('sync:conflicts'),
+    resolve: (by, id, take) => ipcRenderer.invoke('sync:resolve', by, id, take),
+  },
   curiosity: {
     status: () => ipcRenderer.invoke('curiosity:status'),
     act: (by, key, action, why) => ipcRenderer.invoke('curiosity:act', by, key, action, why),
@@ -278,6 +292,8 @@ contextBridge.exposeInMainWorld('duet', {
     get: () => ipcRenderer.invoke('identity:get'),
     set: (name) => ipcRenderer.invoke('identity:set', name),
     reset: (soon) => ipcRenderer.invoke('identity:reset', soon),
+    status: () => ipcRenderer.invoke('identity:status'),
+    act: (by, action, why) => ipcRenderer.invoke('identity:act', by, action, why),
   },
   approveTool: (id, ok, always) => ipcRenderer.invoke('tool:approve', { id, ok, always: !!always }),
   onTurnEvent: (fn) => {

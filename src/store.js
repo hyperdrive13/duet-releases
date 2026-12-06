@@ -159,6 +159,12 @@ class Store {
       curiosityAuto: 'propose',   // 'propose': at most one investigation objective a day from the gaps it finds | 'off'
       experimentThreshold: 97,    // % measured success an experiment needs before promotion (plus every mandatory check)
       releaseChannel: 'stable',   // which experiment stages are switched on: 'stable' | 'beta' | 'experimental'
+      identityMaturityDays: 30,   // meaningful days (3+ replies) before its identity counts as mature, if its behaviour is consistent
+      notifyLevel: 'normal',      // least important news that interrupts: 'low' | 'normal' | 'high' | 'off' (critical always does)
+      notifyQuietStart: '22:00',  // quiet hours (only critical interrupts); news waits for the digest
+      notifyQuietEnd: '07:00',
+      notifyMaxPerHour: 3,        // interruptions per hour; more wait for the digest
+      notifyDigestMin: 120,       // how often waiting news is summed up in one notification
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews

@@ -49,11 +49,12 @@ class Experiments {
     const flag = spec.flag ? String(spec.flag).trim().slice(0, 80) : null;
     if (flag && this.active(flag)) throw new Error(`Flag ${flag} already belongs to open experiment ${this.active(flag).id}.`);
     const by = String(spec.by || 'model');
+    const variant = spec.variant ? normVariant(spec.variant) : null;
     const e = {
       id: `exp-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
       ...Object.fromEntries(REQUIRED.map((k) => [k, clip(spec[k])])),
       memory: (spec.memory || []).map(String).slice(0, 20), budget: { ...(spec.budget || {}) },
-      flag, reversible: spec.reversible !== false,
+      flag, variant, reversible: spec.reversible !== false,
       // only an owner can preauthorize; the model asking for it does not count
       preauthorized: !!spec.preauthorized && by !== 'model',
       impact: spec.impact === 'high' ? 'high' : 'low', protected: !!spec.protected,
@@ -101,6 +102,29 @@ class Experiments {
     return e.evaluation;
   }
 
+  /** Open experiments the evaluator can measure by itself: they carry a variant and have no evaluation yet. */
+  dueForEvaluation() { return this.data.items.filter((e) => e.state === 'open' && e.variant && !e.evaluation); }
+
+  /**
+   * The independent evaluation, by the evaluator: the same fresh items answered without and with the change
+   * (askFor(false) / askFor(true) return ask(prompt)), scored by code. A regression fails it; a measured
+   * non-regression passes it; too few items or an evaluator error records nothing ({ pending }).
+   */
+  async autoEvaluate(id, { evaluator, askFor, n = 30, families } = {}) {
+    const e = this.must(id);
+    if (!e.variant) return { pending: true, why: 'no variant to measure; an owner records the evaluation' };
+    try {
+      const seed = require('crypto').randomInt(2 ** 31), level = evaluator.nextLevel();
+      const a = await evaluator.run({ ask: askFor(false), seed, level, n, families, label: `experiment ${e.id} without` });
+      const b = await evaluator.run({ ask: askFor(true), seed, level, n, families, label: `experiment ${e.id} with` });
+      const g = evaluator.gate(a, b);
+      const detail = `evaluator ${a.passed}/${a.n} without → ${b.passed}/${b.n} with (${g.why})`;
+      if (!g.allow && g.verdict !== 'regressed') return { pending: true, why: detail };
+      e.evaluation = { pass: !!g.allow, by: 'evaluator', detail, runs: [a.id, b.id], at: this.now() }; this.save();
+      return { pass: !!g.allow, why: detail };
+    } catch (err) { return { pending: true, why: `evaluator failed: ${err.message}` }; }
+  }
+
   /** An owner lets it promote by itself once every gate passes (still only if reversible and not high-impact). */
   preauthorize(id, { by } = {}) {
     const e = this.must(id);
@@ -145,6 +169,7 @@ class Experiments {
     if (!g.ok) throw new Error(`Not promoted: ${g.why}.`);
     e.promotions.push({ from: e.stage, to, by, why: g.why, at: this.now() });
     e.stage = to; this.save();
+    try { this.onEvent?.({ kind: 'promoted', id, to, by }, e); } catch { /* listener only */ }
     return e;
   }
 
@@ -154,6 +179,7 @@ class Experiments {
     if (i <= 0) throw new Error('Already experimental; conclude it to turn it off.');
     e.rollbacks.push({ from: e.stage, to: STAGES[i - 1], by, why: clip(why, 300), at: this.now() });
     e.stage = STAGES[i - 1]; this.save();
+    try { this.onEvent?.({ kind: 'rolled back', id, to: e.stage, by, why }, e); } catch { /* listener only */ }
     return e;
   }
 
@@ -205,7 +231,7 @@ class Experiments {
       parameters: { type: 'object', properties: {
         action: { type: 'string', enum: ['create', 'step', 'measure', 'check', 'promote', 'rollback', 'conclude', 'list', 'get'] },
         id: { type: 'string' }, problem: { type: 'string' }, hypothesis: { type: 'string' }, method: { type: 'string' }, expected: { type: 'string' }, termination: { type: 'string' }, recovery: { type: 'string' },
-        flag: { type: 'string' }, memory: { type: 'array', items: { type: 'string' } }, budget: { type: 'object' }, reversible: { type: 'boolean' },
+        flag: { type: 'string' }, variant: { type: 'object', description: 'what the change is, so the evaluator can measure it by itself: {kind: "setting", key: "llamaRequest.head.<field>", value} or {kind: "prompt", text}' }, memory: { type: 'array', items: { type: 'string' } }, budget: { type: 'object' }, reversible: { type: 'boolean' },
         step: { type: 'string' }, ok: { type: 'boolean' }, note: { type: 'string' },
         command: { type: 'string' }, files: { type: 'object' }, runs: { type: 'number' }, kind: { type: 'string', enum: CHECKS },
         to: { type: 'string', enum: STAGES }, why: { type: 'string' }, outcome: { type: 'string', enum: OUTCOMES }, lesson: { type: 'string' },
@@ -236,6 +262,13 @@ class Experiments {
       },
     };
   }
+}
+
+/** What an experiment changes, in a form the evaluator can apply: a setting (llamaRequest.*) or a prompt rule. */
+function normVariant(v) {
+  if (v.kind === 'setting' && /^llamaRequest.(head|background).[A-Za-z_]+$/.test(String(v.key || '')) && v.value !== undefined) return { kind: 'setting', key: String(v.key), value: v.value };
+  if (v.kind === 'prompt' && String(v.text || '').trim()) return { kind: 'prompt', text: String(v.text).trim().slice(0, 600) };
+  throw new Error('A variant is {kind: "setting", key: "llamaRequest.head.<field>", value} or {kind: "prompt", text}.');
 }
 
 module.exports = { Experiments, STAGES, STEPS, CHECKS };

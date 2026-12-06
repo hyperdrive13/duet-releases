@@ -158,6 +158,7 @@ async function evaluatorTick() {
       emit({ type: 'galaxy-changed' });
       if (r.action === 'rollback' && store.settings.updateEvalRollback !== false) {
         emit({ type: 'toast', text: `The update ${marker.commit} made answers worse (${r.why}). Rolling back to the previous version.` });
+        try { sh.notifier.notify({ kind: 'update', importance: 'critical', title: `Rolled back update ${marker.commit}`, body: r.why, key: `rb-${marker.commit}` }); } catch { /* no notifier */ }
         const rb = await selfupdate.run({ action: 'rollback' });
         if (!rb.exitCode) selfupdate.onTurnDone();
       }
@@ -200,9 +201,35 @@ async function curiosityTick() {
     const sh = sharedOf(brain);
     const open = () => sh.curiosity.openKeys((id) => sh.objectives.get(id)?.state).length;
     const r = sh.curiosity.auto({ mode: store.settings.curiosityAuto || 'off', openCount: open });
-    if (r.objective) { emit({ type: 'objectives-changed' }); console.log(`curiosity: proposed ${r.objective} for ${r.key}`); }
+    if (r.objective) { emit({ type: 'objectives-changed' }); sh.notifier.notify({ kind: 'curiosity', importance: 'low', title: `Investigating: ${r.title}`.slice(0, 120), key: `cu-${r.key}` }); }
     else sh.curiosity.scan();
   } catch (e) { console.error('curiosity tick failed', e.message); } finally { curiosityBusy = false; }
+}
+// Experiments that carry their change are measured by the evaluator itself (paired, same fresh items), while idle.
+let expEvalBusy = false;
+async function experimentEvalTick() {
+  if (expEvalBusy || !brain) return;
+  const sh = sharedOf(brain);
+  const due = sh.experiments.dueForEvaluation();
+  if (!due.length) return;
+  expEvalBusy = true;
+  try {
+    if (!(await idleUp(10, 'experiment evaluation')())) return;
+    const e = due[0];
+    const ask = (on) => async (prompt) => {
+      const v = on ? e.variant : null;
+      let llamaRequest;
+      if (v?.kind === 'setting') { const [, role, field] = v.key.split('.'); llamaRequest = JSON.parse(JSON.stringify(store.settings.llamaRequest || {})); (llamaRequest[role] ||= {})[field] = v.value; }
+      const system = v?.kind === 'prompt' ? v.text : null;
+      return require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role: 'background', ...(llamaRequest ? { llamaRequest } : {}) })).content);
+    };
+    const end = resources.track('experiment evaluation');
+    let r;
+    try { r = await sh.experiments.autoEvaluate(e.id, { evaluator: sh.evaluator, askFor: ask, n: Number(store.settings.evolveEvalN) || 30 }); } finally { end(); }
+    sh.governance.audit({ actor: 'evaluator', action: 'experiment-evaluate', detail: `${e.id}: ${r.why}`.slice(0, 600) });
+    if (!r.pending) sh.notifier.notify({ kind: 'experiment', importance: r.pass ? 'low' : 'normal', title: `Experiment ${r.pass ? 'passed' : 'failed'} its evaluation: ${e.problem.slice(0, 60)}`, body: r.why, key: `exp-eval-${e.id}` });
+    emit({ type: 'galaxy-changed' });
+  } catch (err) { console.error('experiment evaluation failed', err.message); } finally { expEvalBusy = false; }
 }
 async function objectiveTick() {
   if (objectiveBusy || store?.settings?.objectivesAuto === false) return;
@@ -980,6 +1007,7 @@ function registerRest() {
     for (const r of running.values()) { try { r.stop(); } catch { /* already ending */ } }
     try { const jobs = sharedOf(brain).jobs; for (const j of jobs.list()) if (j.running) jobs.stop(j.id); } catch { /* no jobs */ }
     emit({ type: 'governance-changed', stopped: s });
+    try { sharedOf(brain).notifier.notify({ kind: 'governance', importance: 'critical', title: 'Emergency stop', body: `by ${by}${reason ? `: ${reason}` : ''}`, key: `stop-${Date.now()}` }); } catch { /* no notifier */ }
     return s;
   });
   ipcMain.handle('governance:resume', (_e, by) => { ownerGate(by); gov().resume(String(by)); emit({ type: 'governance-changed', stopped: null }); return true; });
@@ -1076,6 +1104,49 @@ function registerRest() {
     gov().audit({ actor: by, action: `experiment-${action}`, detail: `${id} ${arg ?? ''}`.trim() });
     return true;
   });
+  // ---- Identity: measured behaviour; the name it proposes becomes its name once a creator acknowledges it ----
+  ipcMain.handle('identity:status', () => sharedOf(brain).identity.status());
+  ipcMain.handle('identity:act', (_e, by, action, why) => {
+    ownerGate(by);
+    const id = sharedOf(brain).identity;
+    if (action === 'acknowledge') {
+      const nm = id.acknowledge({ by: String(by) });
+      brain.setIdentity({ name: nm.name, reason: nm.reason, model: nm.model || null, chosenBy: 'model' });
+    } else if (action === 'decline') { id.decline({ by: String(by), why: String(why || '') }); brain.resetIdentity({ soon: false }); }
+    else throw new Error('unknown action');
+    gov().audit({ actor: String(by), action: `identity-${action}`, detail: String(id.status().name?.name || '') });
+    emit({ type: 'identity-changed' }); emit({ type: 'brain-changed' });
+    return id.status();
+  });
+  // ---- Notifications ----
+  ipcMain.handle('notify:recent', () => { const n = sharedOf(brain).notifier; return { recent: n.recent(15), pending: n.pending().length, quiet: n.inQuiet() }; });
+  ipcMain.handle('notify:digest', () => sharedOf(brain).notifier.digest());
+  // ---- Sync between the creators' computers (owners only; bundles are files the owners carry over) ----
+  ipcMain.handle('sync:status', () => sharedOf(brain).sync.status());
+  ipcMain.handle('sync:pair', (_e, by) => { ownerGate(by); const code = sharedOf(brain).sync.createPairing(); gov().audit({ actor: String(by), action: 'sync-pair', detail: 'new pairing code' }); return code; });
+  ipcMain.handle('sync:join', (_e, by, code) => { ownerGate(by); const r = sharedOf(brain).sync.joinPairing(String(code || '')); gov().audit({ actor: String(by), action: 'sync-join', detail: r.fingerprint }); return r; });
+  ipcMain.handle('sync:unpair', (_e, by) => { ownerGate(by); sharedOf(brain).sync.unpair(); gov().audit({ actor: String(by), action: 'sync-unpair', detail: '' }); return true; });
+  ipcMain.handle('sync:export', async (_e, by) => {
+    ownerGate(by);
+    const r = await dialog.showSaveDialog(win, { title: 'Save a sync bundle for the other computer', defaultPath: path.join(app.getPath('documents'), `Duet sync ${new Date().toISOString().slice(0, 10)}.duetsync`), filters: [{ name: 'Duet sync bundle', extensions: ['duetsync'] }] });
+    if (r.canceled || !r.filePath) return null;
+    const sy = sharedOf(brain).sync;
+    const buf = sy.exportBundle();
+    require('fs').writeFileSync(r.filePath, buf);
+    gov().audit({ actor: String(by), action: 'sync-export', detail: `${sy.inspect(buf).items} items` });
+    return { file: r.filePath, items: sy.inspect(buf).items };
+  });
+  ipcMain.handle('sync:import', async (_e, by) => {
+    ownerGate(by);
+    const r = await dialog.showOpenDialog(win, { title: 'Open a sync bundle from the other computer', filters: [{ name: 'Duet sync bundle', extensions: ['duetsync'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths?.[0]) return null;
+    const res = sharedOf(brain).sync.importBundle(require('fs').readFileSync(r.filePaths[0]));
+    gov().audit({ actor: String(by), action: 'sync-import', detail: `applied ${res.applied}, conflicts ${res.conflicts}${res.duplicate ? ' (already imported)' : ''}` });
+    emit({ type: 'brain-changed' });
+    return res;
+  });
+  ipcMain.handle('sync:conflicts', () => sharedOf(brain).sync.conflicts().map((c) => ({ id: c.id, key: c.key, local: c.local?.description || '', remote: c.remote?.description || '', at: c.at })));
+  ipcMain.handle('sync:resolve', (_e, by, id, take) => { ownerGate(by); const c = sharedOf(brain).sync.resolve(String(id), take === 'remote' ? 'remote' : 'local'); gov().audit({ actor: String(by), action: 'sync-resolve', detail: `${c.key} → ${take}` }); emit({ type: 'brain-changed' }); return true; });
   // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
   const objs = () => sharedOf(brain).objectives;
   ipcMain.handle('objectives:list', () => objs().list().map(({ calls, effects, ...o }) => ({ ...o, checkpoints: o.checkpoints.slice(-5) })));
@@ -1205,8 +1276,8 @@ function registerRest() {
   ipcMain.handle('term:kill', (_e, id) => { try { terms.get(id)?.kill(); } catch { /* exited */ } terms.delete(id); return true; });
   // ---- the local model's self-chosen name ----
   ipcMain.handle('identity:get', () => ({ ...brain.getIdentity(), progress: brain.identityProgress() }));
-  ipcMain.handle('identity:set', (_e, name) => { const id = brain.setIdentity({ name, model: store.settings.localModel, chosenBy: 'user' }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
-  ipcMain.handle('identity:reset', (_e, soon) => { const id = brain.resetIdentity({ soon: !!soon }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
+  ipcMain.handle('identity:set', (_e, name) => { const id = brain.setIdentity({ name, model: store.settings.localModel, chosenBy: 'user' }); try { sharedOf(brain).identity.nameByCreator({ name: id.name }); } catch { /* identity store unavailable */ } brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
+  ipcMain.handle('identity:reset', (_e, soon) => { const id = brain.resetIdentity({ soon: !!soon }); try { sharedOf(brain).identity.clearName(); } catch { /* identity store unavailable */ } brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
   ipcMain.handle('tool:approve', (_e, { id, ok, always }) => {
     const p = pendingApprovals.get(id);
     pendingApprovals.delete(id);
@@ -1537,6 +1608,21 @@ app.whenReady().then(async () => {
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
   sharedOf(brain).galaxy.emit = (ev) => emit(ev);
+  // Background news (objectives, curiosity, experiments, identity, updates) goes through the notification policy;
+  // what passes it becomes a Windows notification, and Duet's own window shows it as a toast.
+  { const sh = sharedOf(brain);
+    sh.notifier.deliver = (x) => {
+      emit({ type: 'toast', text: `${x.title}${x.body && x.kind !== 'digest' ? ` — ${x.body.slice(0, 160)}` : ''}` });
+      if (!win || win.isDestroyed() || (win.isFocused() && !win.isMinimized())) return;
+      const NotificationClass = process.env.DUET_TEST_NOTIFY ? global.__DuetTestNotification : Notification;
+      const n = new NotificationClass({ title: x.title, body: x.body || '', icon: path.join(__dirname, '..', 'build', 'icon.png') });
+      n.on?.('click', () => { if (win.isMinimized()) win.restore(); win.show(); win.focus(); });
+      n.show(); lastNotification = n;
+    };
+    sh.objectives.onEvent = (ev, o) => { if (ev.event === 'state' && o && ['done', 'failed', 'blocked'].includes(ev.to)) sh.notifier.notify({ kind: 'objective', importance: ev.to === 'done' ? 'normal' : 'high', title: `Objective ${ev.to}: ${o.title}`.slice(0, 120), body: ev.why || '', key: `obj-${o.id}-${ev.to}` }); };
+    sh.experiments.onEvent = (ev, e) => sh.notifier.notify({ kind: 'experiment', importance: 'normal', title: `Experiment ${ev.kind} (${ev.to}): ${e.problem}`.slice(0, 120), body: ev.why || '', key: `exp-${e.id}-${ev.kind}-${ev.to}` });
+    try { const r = sh.sync.recover(); if (r.rolledBack) console.log(`sync: rolled back an interrupted import (${r.rolledBack} changes)`); } catch (e) { console.error('sync recovery', e.message); }
+  }
   // Duet's private data becomes unreadable for sandboxed code (Windows mandatory labels; reversible with unprotect).
   if (process.platform === 'win32') setTimeout(() => {
     try {
@@ -1651,6 +1737,8 @@ app.whenReady().then(async () => {
   setInterval(() => { evaluatorTick(); }, 5 * 60e3);
   setInterval(() => { objectiveTick(); }, 2 * 60e3);
   setInterval(() => { curiosityTick(); }, 30 * 60e3);
+  setInterval(() => { experimentEvalTick(); }, 15 * 60e3);
+  setInterval(() => { try { const n = brain && sharedOf(brain).notifier; if (n?.digestDue()) n.digest(); } catch (e) { console.error('notification digest', e.message); } }, 10 * 60e3);
   // Recurring failures become memory notes (no model needed).
   setInterval(() => { try { if (brain) sharedOf(brain).failures.consolidate(); } catch (e) { console.error('failure consolidation', e.message); } }, 10 * 60e3);
   // Trials waiting for the evaluator are measured once Duet is idle (the gate itself checks the model is on).
