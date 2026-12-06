@@ -120,6 +120,7 @@ async function autonomyTick() {
   try {
     if (!(await local.loaded()).length) return; // only while the model is on; never loads it by itself
     if (running.size) return;
+    if (!(await admitBackground('evolution'))) return;
     if (runEvolutionCode()) return;
     if (runEvolutionReview()) return;
     if (evolution.teachersDue({ idleMs: Date.now() - lastUserTurnAt })) await runTeachers();
@@ -129,7 +130,16 @@ async function autonomyTick() {
 // ---- Independent evaluator in the background: daily runs, and the check after an installed self-update ----
 const updateEvalFile = () => path.join(app.getPath('userData'), 'update-eval.json');
 /** The model counts as available only when it is already on and Duet has been idle `min` minutes (never loads it). */
-const idleUp = (min) => async () => !running.size && Date.now() - lastUserTurnAt > min * 60e3 && !!local?.configured() && (await local.loaded()).length > 0;
+const idleUp = (min, kind = null) => async () => !running.size && Date.now() - lastUserTurnAt > min * 60e3 && !!local?.configured() && (await local.loaded()).length > 0 && (!kind || (await admitBackground(kind)));
+// Resource economics: background work stays within its budget (about 10% while you use Duet, up to 100% idle) and
+// backs off on low memory, a hot GPU or a saturated CPU.
+const isBackgroundChat = (c) => !!(c && (c.evolution || c.evolutionReview || c.objective));
+const resources = new (require('./resources').Resources)({
+  getSettings: () => store?.settings || {},
+  isActive: () => Date.now() - lastUserTurnAt < (Number(store?.settings?.bgActiveMin) || 5) * 60e3 || [...running.values()].some((r) => !isBackgroundChat(r.chat)),
+});
+let lastAdmit = null;
+async function admitBackground(kind) { const a = await resources.admit(kind); lastAdmit = { ...a, kind, at: Date.now() }; return a.ok; }
 const evalAsk = (signal) => async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal })).content);
 let evalTickBusy = false;
 async function evaluatorTick() {
@@ -141,7 +151,7 @@ async function evaluatorTick() {
     let marker = null;
     try { marker = JSON.parse(require('fs').readFileSync(updateEvalFile(), 'utf8')); } catch { /* no update to check */ }
     if (marker) {
-      const r = await afterUpdate({ evaluator: ev, marker, result: selfupdate.readResult(), ask: evalAsk(), isUp: idleUp(5), n: Number(store.settings.evolveEvalN) || 30 });
+      const r = await afterUpdate({ evaluator: ev, marker, result: selfupdate.readResult(), ask: evalAsk(), isUp: idleUp(5, 'update check'), n: Number(store.settings.evolveEvalN) || 30 });
       if (r.action === 'wait' || r.action === 'none') return;
       require('fs').rmSync(updateEvalFile(), { force: true });
       sh.governance.audit({ actor: 'duet', action: 'update-eval', detail: `${marker.commit} ${r.action}: ${r.why}`.slice(0, 800) });
@@ -153,8 +163,10 @@ async function evaluatorTick() {
       }
       return;
     }
-    if (store.settings.evaluatorDaily !== false && dailyDue(ev) && (await idleUp(10)())) {
-      const run = await ev.run({ ask: evalAsk(), n: Number(store.settings.evolveEvalN) || 30, label: 'daily' });
+    if (store.settings.evaluatorDaily !== false && dailyDue(ev) && (await idleUp(10, 'evaluator')())) {
+      const end = resources.track('evaluator');
+      let run;
+      try { run = await ev.run({ ask: evalAsk(), n: Number(store.settings.evolveEvalN) || 30, label: 'daily' }); } finally { end(); }
       sh.governance.audit({ actor: 'duet', action: 'evaluate', detail: `daily: ${run.passed}/${run.n} at level ${run.level}` });
       emit({ type: 'galaxy-changed' });
     }
@@ -181,7 +193,7 @@ let objectiveBusy = false;
 async function objectiveTick() {
   if (objectiveBusy || store?.settings?.objectivesAuto === false) return;
   objectiveBusy = true;
-  try { if (await idleUp(Number(store.settings.evolveIdleMin) || 10)()) runObjectiveSession(); }
+  try { if (await idleUp(Number(store.settings.evolveIdleMin) || 10, 'objective')()) runObjectiveSession(); }
   catch (e) { console.error('objective tick failed', e.message); } finally { objectiveBusy = false; }
 }
 
@@ -714,8 +726,10 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       retry,
     });
     running.set(runner.turn.id, runner);
-    if (!chat.evolution && !chat.evolutionReview) lastUserTurnAt = Date.now();
+    if (!isBackgroundChat(chat)) lastUserTurnAt = Date.now();
+    const bgEnd = isBackgroundChat(chat) ? resources.track(chat.objective ? 'objective' : 'evolution') : null;
     (retry ? runner.runRetry() : runner.run()).finally(() => {
+      bgEnd?.();
       running.delete(runner.turn.id);
       refreshLocalBriefing();
       const last = runner.turn.entries.filter((e) => e.model === 'local').at(-1);
@@ -974,11 +988,22 @@ function registerRest() {
       const ask = async (system, user) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: user }], tools: null, role: 'head', signal: ctl.signal })).content);
       const m = await require('./cognition').measure({ evaluator: sharedOf(brain).evaluator, ask, n: Number(store.settings.evolveEvalN) || 30 });
       require('fs').writeFileSync(cogFile(), JSON.stringify(m, null, 1));
+      try {
+        const st = sharedOf(brain).strategies;
+        st.recordMany('answer', 'direct', { n: m.direct.n, ok: m.direct.passed, ms: m.cost.msPerItem.direct * m.direct.n, calls: m.cost.callsPerItem.direct * m.direct.n, unseen: true });
+        st.recordMany('answer', 'cycle', { n: m.cycle.n, ok: m.cycle.passed, ms: m.cost.msPerItem.cycle * m.cycle.n, calls: m.cost.callsPerItem.cycle * m.cycle.n, unseen: true });
+      } catch (e) { console.error('strategy record', e.message); }
       gov().audit({ actor: String(by), action: 'cognition-measure', detail: `${m.verdict}: ${m.why}` });
       return m;
     } finally { evalRun = null; }
   });
   ipcMain.handle('evaluator:compare', (_e, a, b) => sharedOf(brain).evaluator.compare(String(a), String(b)));
+  // ---- Resources, workers and strategies (read-only views for owners) ----
+  ipcMain.handle('resources:status', async () => {
+    await resources.sample();
+    const sh = sharedOf(brain);
+    return { ...resources.status(), lastAdmit, workers: { running: sh.workers.running(), queued: sh.workers.queued(), recent: sh.workers.history(6).reverse(), stats: sh.workers.stats() }, strategies: sh.strategies.domains().slice(0, 8).map((d) => sh.strategies.advice(d)) };
+  });
   // ---- Failure intelligence and the world model (read-only views for owners) ----
   ipcMain.handle('failures:summary', () => {
     const sh = sharedOf(brain);

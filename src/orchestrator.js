@@ -571,7 +571,14 @@ class TurnRunner {
     // pass first (facts, unknowns, plan, a prediction and how to verify it), and an inverted pass instead of the plain
     // self-check after the draft. Depth is decided by code; fast requests go straight through.
     const cog = require('./cognition');
-    const depth = this.settings.cognitionCycle === true || this.settings.cognitionCycle === 'auto' ? cog.classify(body) : 'off';
+    const cc = this.settings.cognitionCycle;
+    let depth = cc === true || cc === 'on' || cc === 'auto' ? cog.classify(body) : 'off';
+    // auto: the cycle runs only where measurements say it helps (critical requests get it until there is evidence).
+    if (cc === 'auto' && (depth === 'deep' || depth === 'critical') && this.brain) {
+      const pick = sharedOf(this.brain).strategies.choose('answer', ['direct', 'cycle'], { fallback: depth === 'critical' ? 'cycle' : 'direct' });
+      entry.strategy = pick;
+      if (pick.pick !== 'cycle') depth = 'fast';
+    }
     let forward = null;
     if ((depth === 'deep' || depth === 'critical') && entry.kind !== 'debate' && !this.abort.signal.aborted) {
       const act = this.activity(`${this.localLabel()} is thinking it through (forward pass)`, { model: 'local', chatId: this.chat.id });
@@ -776,6 +783,15 @@ class TurnRunner {
   /** One agent run: the same local model with the agent's own instructions and tools. Agents can't spawn agents. */
   async runSubAgent(def, task, entry) {
     const label = def.name === 'helper' ? `helper (${String(def.role).slice(0, 40)})` : def.name;
+    // A worker lease: shared concurrency, a per-answer limit, a time budget, and the parent's stop.
+    const sh = this.brain ? sharedOf(this.brain) : null;
+    const workers = sh?.workers;
+    workers?.setLimits({ maxConcurrent: Number(this.settings.workerMaxConcurrent) || 2, maxPerTurn: Number(this.settings.workerMaxPerTurn) || 6 });
+    const budget = { steps: stepsSetting(this.settings.subAgentSteps, 0) || null, minutes: Number(this.settings.workerMinutes) || 20 };
+    const lease = workers ? await workers.acquire({ label, role: def.role || def.name, task, turnId: this.turn.id, parent: localName(this.brain), tools: def.name === 'helper' ? null : def.tools, budget, signal: this.abort.signal }) : null;
+    if (lease?.refused) return { output: `Worker not started: ${lease.reason}.`, exitCode: -1 };
+    const strategy = def.name === 'helper' ? 'spawn_agent' : `run_agent:${def.name}`;
+    const t0 = Date.now();
     const act = this.activity(`Agent ${label} is working`, { model: 'local', chatId: this.chat.id });
     const strand = this.useBrain ? this.brain?.strand : null;
     if (strand) { try { strand.setAgent(label, { role: def.role || 'agent', status: 'working', task: task.slice(0, 160), parent: localName(this.brain) }); } catch { /* registry busy */ } }
@@ -792,14 +808,22 @@ class TurnRunner {
       // Sub-agents get the strand's memory search and mailbox (not agent creation), and see the registry.
 
       const prompt = (strand ? strand.registryTable(label) : '') + task;
-      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: stepsSetting(this.settings.subAgentSteps, 0),
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), ...(lease ? { signal: lease.signal } : {}), system, prompt, maxSteps: stepsSetting(this.settings.subAgentSteps, 0),
         toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: def.tools && def.name !== 'helper' ? (def.tools.includes('write_file') && !def.tools.includes('edit_file') ? [...def.tools, 'edit_file'] : def.tools) : null }) });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }
-      return { output: `Report from agent ${label}:\n${r.text || '(no report)'}` };
+      const timedOut = lease && workers.get(lease.id)?.state === 'timed-out';
+      lease?.end({ ok: !!r.text, report: r.text, steps: r.steps ?? null });
+      try { sh?.strategies.record('workers', strategy, { ok: !!r.text && !timedOut, ms: Date.now() - t0 }); } catch { /* stats only */ }
+      return { output: workers ? workers.reportText(label, r.text) : `Report from agent ${label}:\n${r.text || '(no report)'}` };
     } catch (e) {
       if (strand) { try { strand.setAgent(label, { status: 'failed', lastResult: e.message }); } catch { /* registry busy */ } }
+      const state = lease ? workers.get(lease.id)?.state : null;
+      lease?.end({ ok: false, report: e.message });
+      try { sh?.strategies.record('workers', strategy, { ok: false, ms: Date.now() - t0 }); } catch { /* stats only */ }
+      // A worker stopped by its own time budget reports that; the parent's stop still ends the whole answer.
+      if (state === 'timed-out' && !this.abort.signal.aborted) return { output: `Worker ${label} ran out of its ${budget.minutes}-minute budget and was stopped.`, exitCode: -1 };
       throw e;
     } finally { act.end(); }
   }
@@ -1316,7 +1340,7 @@ function sharedOf(brain) {
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null, srcRoot = null;
     try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
     const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
       sandbox, governance, evaluator,
@@ -1329,6 +1353,9 @@ function sharedOf(brain) {
       // its failure and world tools, never by writing the files.
       failures: new (require('./failures').Failures)({ dir: path.join(dir, 'failures'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
       world: new (require('./world').World)({ dir: path.join(dir, 'world') }),
+      // Sub-agents run as leased workers (shared by every chat: they share one engine); strategies learn what works.
+      workers: new (require('./workers').Workers)({ dir: path.join(data, 'workers') }),
+      strategies: new (require('./strategies').Strategies)({ dir: path.join(dir, 'strategies') }),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
     // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
@@ -1358,7 +1385,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world, strategies } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1373,6 +1400,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(objectives.provider({ canStart: () => (brain?.strand?.s?.() || {}).objectivesModelStart !== false }));
   box.add(failures.provider());
   box.add(world.provider());
+  box.add(strategies.provider());
   // What the system tool sees becomes observations in the world model.
   box.add(require('./sysinfo').sysProvider((r) => { try { world.ingestSystem(r); } catch { /* report only */ } }));
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity

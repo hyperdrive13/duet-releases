@@ -147,6 +147,14 @@ class Store {
       updateEvalRollback: true,   // roll back a self-update the evaluator measures as a regression
       objectivesAuto: true,       // objectives run by themselves while the model is on and Duet is idle
       objectivesModelStart: true, // objectives the model creates start without an owner's approval
+      bgTargetActive: 10,         // % of time background work may run while you are using Duet (last 10 minutes)
+      bgTargetIdle: 100,          // % when you are not
+      bgActiveMin: 5,             // minutes after your last message that still count as using Duet
+      bgMinFreeRamGB: 4,          // no new background work below this much free RAM
+      bgMaxGpuTempC: 85,          // or at this GPU temperature (where a sensor exists)
+      workerMaxConcurrent: 2,     // sub-agents running at once, across all chats
+      workerMaxPerTurn: 6,        // sub-agents one answer may start
+      workerMinutes: 20,          // time budget of one sub-agent
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews

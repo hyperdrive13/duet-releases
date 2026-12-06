@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null;
   const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
@@ -48,6 +48,7 @@
     try { objs = await api.objectives?.list(); } catch { objs = null; }
     try { cogLast = await api.evaluator?.cognitionLast(); } catch { cogLast = null; }
     try { fx = await api.failures?.summary(); } catch { fx = null; }
+    try { rs = await api.resources?.status(); } catch { rs = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -317,6 +318,7 @@
       ${immuneHtml()}
       ${evalHtml()}
       ${failuresHtml()}
+      ${resourcesHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
       <h4>How the galaxy changed</h4>
@@ -429,8 +431,18 @@
     return `<h4>Independent evaluator</h4>
       <p class="ho-muted">Fresh tests every run (math, logic, sorting, letters, code with hidden tests), scored by code, never by a model. The model cannot read them. Next level ${evst.nextLevel}. History ${evst.verify?.ok ? '<b class="gx-ok">intact</b>' : '<b class="gx-bad">broken</b>'}.</p>
       <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button><button type="button" data-gx="cogrun" title="Same fresh tests answered directly and with the inverted Möbius cycle; shows the score and the cost of each">Compare Möbius cycle vs direct</button>'}</div>
-      ${cogLast ? `<p class="ho-muted">Möbius cycle (${escH(when(cogLast.at))}): <b>${escH(cogLast.verdict)}</b>, ${escH(cogLast.why)}. Cost per item: ${cogLast.cost.callsPerItem.direct} vs ${cogLast.cost.callsPerItem.cycle} calls. ${escH(cogLast.advice)} Cycle is ${state?.settings?.cognitionCycle ? 'on' : 'off'} (Matrix → Evolution).</p>` : ''}
+      ${cogLast ? `<p class="ho-muted">Möbius cycle (${escH(when(cogLast.at))}): <b>${escH(cogLast.verdict)}</b>, ${escH(cogLast.why)}. Cost per item: ${cogLast.cost.callsPerItem.direct} vs ${cogLast.cost.callsPerItem.cycle} calls. ${escH(cogLast.advice)} Cycle is ${escH(String(state?.settings?.cognitionCycle === true ? 'on' : state?.settings?.cognitionCycle || 'off'))} (Matrix → Evolution).</p>` : ''}
       ${h.length ? `<ul class="gx-list">${h.slice(0, 6).map((r) => `<li><span class="ho-muted">${escH(when(r.at))}</span> level ${r.level}: <b>${pct(r.rate)}</b> (${r.passed}/${r.n}, 95% ${pct(r.ci[0])}–${pct(r.ci[1])}) <span class="ho-muted">${Object.entries(r.byFamily || {}).map(([f, x]) => `${f} ${x.passed}/${x.n}`).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="ho-muted">No runs yet.</p>'}`;
+  }
+  function resourcesHtml() {
+    if (!rs) return '';
+    const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+    const s = rs.sample || {};
+    const w = rs.workers;
+    return `<h4>Resources and workers</h4>
+      <p class="ho-muted">${rs.active ? 'You are using Duet' : 'Idle'}: background work ran ${pct(rs.duty)} of the last 10 minutes (budget ${pct(rs.target)}).${rs.running.length ? ` Running: ${escH(rs.running.join(', '))}.` : ''} ${Number.isFinite(s.freeRamGB) ? `RAM ${s.freeRamGB.toFixed(1)} of ${s.totalRamGB.toFixed(0)} GB free · CPU ${pct(s.cpu)}` : ''}${Number.isFinite(s.gpuTempC) ? ` · GPU ${Math.round(s.gpuTempC)} °C` : ''}${rs.lastAdmit && !rs.lastAdmit.ok ? `<br>Last background job held back: ${escH(rs.lastAdmit.reason)}.` : ''}</p>
+      <p class="ho-muted">Sub-agents: ${w.running.length} running, ${w.queued} waiting (Matrix → Resources sets the limits).${Object.keys(w.stats).length ? ` By role: ${Object.entries(w.stats).slice(0, 5).map(([r, x]) => `${escH(r.slice(0, 30))} ${x.ok}/${x.n}`).join(' · ')}.` : ''}</p>
+      ${rs.strategies.length ? `<p class="ho-muted">What has worked:</p><ul class="gx-list">${rs.strategies.map((x) => `<li>${escH(x.slice(0, 220))}</li>`).join('')}</ul>` : ''}`;
   }
   function failuresHtml() {
     if (!fx) return '';

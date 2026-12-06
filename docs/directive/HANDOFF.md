@@ -3,7 +3,7 @@
 **Branch** `directive` · **Base** master `11d1a95` · nothing pushed · see `LEDGER.md` for status of every item.
 
 ## Last verified (2026-12-06)
-- Every suite in `test/` passes: govtest 32, galaxytest 35, toolboxtest 27, contracttest 23, immunetest 22, recalltest 7, evaluatortest 22, evolvegatetest 11, selfupdategatetest 8, evalschedtest 10, objectivestest 29, cognitiontest 17, creationstest 22, blueprinttest 17, failurestest 28, worldtest 23, backuptest 11 (self-update builds run all of them first)
+- Every suite in `test/` passes: govtest 32, galaxytest 35, toolboxtest 27, contracttest 23, immunetest 22, recalltest 7, evaluatortest 22, evolvegatetest 11, selfupdategatetest 8, evalschedtest 10, objectivestest 29, cognitiontest 17, creationstest 22, blueprinttest 17, failurestest 28, worldtest 23, backuptest 11, workerstest 24, resourcestest 14, strategiestest 13 (self-update builds run all of them first)
 - Older suites (kept outside the repo during this round): 106/106
 - UI: every rail panel opens with 0 console errors at 1280x860 and 900x700, in an isolated test copy (`DUET_USER_DATA=<test folder>`)
 
@@ -19,4 +19,4 @@
 
 ## Next actions
 1. With the engine on: TTFT / prompt / generation tok/s / VRAM baseline, evaluator baseline, cognition cycle vs direct, a first objective run end to end, then Duet-vs-direct parity at equal settings.
-2. Per-owner private memory and authentication; sandbox network isolation (needs an owner decision on a Windows feature); more evaluator families (memory, tools, planning); strategy learning; resource budgets and backpressure; worker limits.
+2. Per-owner private memory and authentication; sandbox network isolation (needs an owner decision on a Windows feature); more evaluator families (memory, tools, planning); learning from profiles, context sizes and tools; endurance (R) and graceful degradation (S) tests.
