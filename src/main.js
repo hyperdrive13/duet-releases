@@ -855,9 +855,19 @@ function registerRest() {
     if (llama.installed()) { try { const f = await llama.flags(); flags = f.catalog; version = f.version; } catch { /* not runnable */ } }
     return { flags, version, request: REQUEST_FIELDS, models: CATALOG, installed: llama.installed() };
   });
-  ipcMain.handle('control:preview', async () => { try { return await llama.commandLine(store.settings.localModel); } catch (e) { return 'Error: ' + e.message; } });
-  ipcMain.handle('control:live', () => llama.live());
-  ipcMain.handle('control:restart', async () => { const was = llama.running(); await llama.stop(); if (store.settings.localModel && (was || !llama.manual())) { llama.arm(); await local.ensureServer(); } emit({ type: 'local-changed' }); return llama.live(); });
+  const psOn = () => store.settings.localKind === 'polystrata' && polystrata;
+  ipcMain.handle('control:preview', async () => { try { return psOn() ? polystrata.preview() : await llama.commandLine(store.settings.localModel); } catch (e) { return 'Error: ' + e.message; } });
+  ipcMain.handle('control:live', () => (psOn() ? polystrata.live() : llama.live()));
+  ipcMain.handle('control:restart', async () => {
+    if (psOn()) {
+      // PolyStrata: restart only a server Duet started (another one on the port is used, never killed).
+      const was = await polystrata.health();
+      if (was && !polystrata.ours()) return { ...(await polystrata.live()), note: 'This PolyStrata server was not started by Duet, so it was left running. Stop it, then Apply again to start it with these settings.' };
+      polystrata.stop();
+      if (was || !llama.manual()) await polystrata.ensure();
+      emit({ type: 'local-changed' });
+      return polystrata.live();
+    } const was = llama.running(); await llama.stop(); if (store.settings.localModel && (was || !llama.manual())) { llama.arm(); await local.ensureServer(); } emit({ type: 'local-changed' }); return llama.live(); });
   ipcMain.handle('control:testTools', async () => {
     // One call with a probe tool: a model whose template and tool parser work answers with a clean tool call.
     const probe = { name: 'probe_tool', description: 'Diagnostic tool. Call it exactly once.', parameters: { type: 'object', properties: { word: { type: 'string' }, number: { type: 'integer' } }, required: ['word', 'number'] } };

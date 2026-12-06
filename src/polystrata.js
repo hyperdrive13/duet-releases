@@ -66,7 +66,7 @@ class PolyStrata {
    * Writes the Matrix into the engine config before a start: context, KV cache type, slots and mlock (shared with
    * llama.cpp), and PolyStrata's own threads and prompt batch. Returns the args it wrote (or null).
    */
-  syncMatrix() {
+  syncMatrix(write = true) {
     const f = this.configFile();
     if (!f) return null;
     const s = this.s();
@@ -81,9 +81,38 @@ class PolyStrata {
     set('--prompt-batch', Number(s.polystrataPromptBatch) > 0 ? Number(s.polystrataPromptBatch) : null);
     flag('--lock-experts', s.localMlock !== false);
     j.parallel = Math.max(1, Math.min(4, Number(s.llamaSlots) || 1));
+    if (!write) return j;
     const out = JSON.stringify(j, null, 1);
     if (out !== fs.readFileSync(f, 'utf8')) { fs.writeFileSync(f + '.tmp', out); fs.renameSync(f + '.tmp', f); }
     return j.args;
+  }
+
+  /** What the next start runs, with the Matrix applied (nothing written): for Models → Control. */
+  preview() {
+    const script = this.script();
+    if (!script) return this.dir() ? `No run script in ${path.join(this.dir(), 'terminal')}.` : 'Set the PolyStrata folder in Matrix → Local engine.';
+    const j = this.syncMatrix(false);
+    const q = (a) => (/[\s"]/.test(a) ? `"${a}"` : a);
+    return [`${path.basename(script)}  (PolyStrata server on port ${this.port()}, ${j?.parallel || 1} slot${(j?.parallel || 1) === 1 ? '' : 's'})`,
+      j ? `engine ${(j.args || []).map((a) => q(String(a))).join(' ')}` : '(engine config not found)'].join('\n');
+  }
+
+  /** The running engine as Models → Control shows it: model, speeds, cache reuse, slots, GPU, RAM. */
+  async live() {
+    const get = async (p) => { try { const r = await fetch(`${this.url}${p}`, { signal: AbortSignal.timeout(3000) }); return r.ok ? r.json() : null; } catch { return null; } };
+    const [health, m] = await Promise.all([get('/health'), get('/metrics')]);
+    if (!health) return { running: false, kind: 'polystrata', starting: !!this.starting };
+    const e = m?.engine || {}, t = m?.totals || {}, hw = m?.hardware || {}, lv = m?.live || {}, cc = m?.conversation_cache || {};
+    return {
+      running: true, kind: 'polystrata', ours: this.ours(), url: this.url, model: this.displayName(), version: e.version || null,
+      ctx: health.max_context || e.context || null, images: !!health.images, slots: lv.parallel || e.batch_slots || null,
+      busy: (lv.slots || []).filter((s) => s.state && s.state !== 'idle').length, phase: lv.phase || lv.state || 'idle',
+      tokS: hw.tok_s ?? lv.tok_s ?? null, tokSMean: hw.tok_s_mean ?? lv.tok_s_mean ?? null, prefillMean: lv.prefill_tok_s_mean ?? hw.prefill_tok_s_mean ?? null,
+      reuse: t.prompt_tokens ? t.reused / t.prompt_tokens : null, requests: t.requests || 0, drafts: t.drafts_offered ? t.drafts_accepted / t.drafts_offered : null,
+      cacheMiB: cc.bytes ? cc.bytes / 2 ** 20 : 0, cacheBudgetMiB: cc.budget_mib || e.conversation_cache_mib || 0, expertCacheMiB: e.expert_cache_mib || 0,
+      gpu: { name: m?.hardware_static?.gpu_name || null, util: hw.gpu_util ?? null, used: hw.gpu_mem_used || 0, total: hw.gpu_mem_total || 0, temp: hw.gpu_temp ?? null, power: hw.gpu_power ?? null },
+      cpu: hw.cpu ?? null, ram: { used: hw.ram_used || 0, total: hw.ram_total || 0 },
+    };
   }
 
   async health(ms = 2000) {
