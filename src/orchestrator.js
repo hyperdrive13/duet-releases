@@ -1007,7 +1007,7 @@ class TurnRunner {
   /** The finished turn onto the episodic strand, base-paired with the memories it recalled, drew on and wrote. */
   helixRecord() {
     const strand = this.brain.strand;
-    const entries = this.turn.entries.filter((e) => e.status === 'done' && e.kind !== 'activity' && !e.handoff);
+    const entries = this.turn.entries.filter((e) => e.status === 'done' && e.kind !== 'activity');
     if (!entries.length) return;
     const mems = [];
     for (const n of new Set([...strand.recalledFor(this.prompt), ...strand.recalledSince(this.turn.createdAt || Date.now() - 10 * 60e3)])) mems.push({ name: n, kind: 'recalled' });
@@ -1016,7 +1016,7 @@ class TurnRunner {
       for (const w of e.memories || []) if (w?.name && w.op !== 'skill' && w.op !== 'forget' && w.op !== 'delete') mems.push({ name: w.name, kind: 'wrote' });
     }
     strand.recordEpisode({ chatId: this.chat.id, chatTitle: this.chat.title, turnId: this.turn.id, prompt: this.prompt,
-      answers: entries.map((e) => ({ model: e.model, text: e.text })), memories: mems.filter((m) => this.brain.getMemory(m.name)) });
+      answers: entries.map((e) => ({ model: e.handoff ? `local for ${e.handoff.from}` : e.model, text: e.text })), memories: mems.filter((m) => this.brain.getMemory(m.name)) });
   }
 
   /** Scores the local model's answer for self-evolution, and every few answers runs an evolution pass in the background. */

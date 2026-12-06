@@ -192,8 +192,9 @@ async function ctlSave(restart) {
   ctlMarkDirty(false);
   await ctlPreview();
   if (restart) {
-    ctlEl('#ctlLive').innerHTML = '<small>Restarting llama-server with the new options…</small>';
-    try { await api.control.restart(); toast('llama-server restarted with your options.'); } catch (e) { toast(cleanErr(e)); }
+    const eng = ctlEngine();
+    ctlEl('#ctlLive').innerHTML = `<small>Restarting ${eng} with the new options…</small>`;
+    try { const r = await api.control.restart(); toast(r?.note || `${eng} restarted with your options.`); } catch (e) { toast(cleanErr(e)); }
     ctlLive();
   } else toast('Saved. Request profiles apply to the next reply; server options when the model next loads (or Apply and restart).');
 }
@@ -263,9 +264,31 @@ async function ctlPreview() {
   const line = await api.control.preview().catch(() => null);
   ctlEl('#ctlCmd').textContent = line || 'Pick a local model to see the command line.';
 }
+const ctlEngine = () => ((state.settings || {}).localKind === 'polystrata' ? 'PolyStrata' : 'llama-server');
+const ctlPct = (x) => (x == null ? '?' : `${Math.round(x * 100)}%`);
+const ctlBar = (x) => `<i class="ctl-meter"><i style="width:${Math.max(0, Math.min(100, Math.round((x || 0) * 100)))}%"></i></i>`;
+/** PolyStrata's live view: what it is running, how fast, how much of each prompt comes from its cache, the hardware. */
+function ctlLivePs(box, r) {
+  if (!r?.running) { box.innerHTML = `<small>${r?.starting ? 'PolyStrata is loading the model…' : 'PolyStrata is not running. Turn the local model on (power button), or Apply and restart.'}</small>`; return; }
+  const g = r.gpu || {};
+  box.innerHTML = `<div class="ctl-live-grid">
+    <span>Engine</span><b>PolyStrata ${esc(r.version || '')}${r.ours ? '' : ' <small class="muted">(started outside Duet)</small>'}</b>
+    <span>Model</span><b>${esc(shortModel(r.model || ''))}${r.images ? ' · vision' : ''}</b>
+    <span>Context</span><b>${r.ctx ? r.ctx.toLocaleString() : '?'} tokens · ${r.slots || '?'} slots (${r.busy} busy)</b>
+    <span>Now</span><b>${esc(r.phase || 'idle')}</b>
+    <span>Writing</span><b>${r.tokS != null ? `${r.tokS.toFixed(0)} tok/s` : '–'}${r.tokSMean != null ? ` <small class="muted">avg ${r.tokSMean.toFixed(0)}</small>` : ''}</b>
+    <span>Reading</span><b>${r.prefillMean != null ? `${Math.round(r.prefillMean).toLocaleString()} tok/s` : '–'}</b>
+    <span>Prompt cache reuse</span><b>${ctlBar(r.reuse)} ${ctlPct(r.reuse)} <small class="muted">of ${r.requests} requests' prompt tokens</small></b>
+    <span>MTP drafts kept</span><b>${r.drafts == null ? '–' : `${ctlBar(r.drafts)} ${ctlPct(r.drafts)}`}</b>
+    <span>Conversation cache</span><b>${fmtBytes(r.cacheMiB * 2 ** 20)} of ${fmtBytes(r.cacheBudgetMiB * 2 ** 20)}</b>
+    <span>GPU</span><b>${ctlBar(g.total ? g.used / g.total : 0)} ${fmtBytes(g.used)} / ${fmtBytes(g.total)}${g.util != null ? ` · ${g.util}% busy` : ''}${g.temp != null ? ` · ${g.temp}°C` : ''}</b>
+    <span>System RAM</span><b>${ctlBar(r.ram?.total ? r.ram.used / r.ram.total : 0)} ${fmtBytes(r.ram?.used || 0)} / ${fmtBytes(r.ram?.total || 0)}${r.cpu != null ? ` · CPU ${Math.round(r.cpu)}%` : ''}</b>
+  </div>${r.note ? `<small>${esc(r.note)}</small>` : ''}`;
+}
 async function ctlLive() {
   const box = ctlEl('#ctlLive');
   const r = await api.control.live().catch(() => null);
+  if (r?.kind === 'polystrata') return ctlLivePs(box, r);
   if (!r?.running) { box.innerHTML = '<small>llama-server is not running. It starts with the next local reply, or with Apply and restart.</small>'; return; }
   const p = r.props || {};
   const slots = Array.isArray(r.slots) ? r.slots : [];
@@ -282,6 +305,8 @@ async function ctlLive() {
   </div>${m ? '' : '<small class="muted">Speeds need --metrics (set it under Server below).</small>'}`;
 }
 ctlEl('#ctlRefresh').onclick = () => { ctlPreview(); ctlLive(); };
+// Live while you look at it: every 3 s while the Control pane is on screen and the window is visible.
+setInterval(() => { if (!document.hidden && ctlPane.offsetParent && ctl.loaded && !ctlLive.busy) { ctlLive.busy = true; ctlLive().finally(() => { ctlLive.busy = false; }); } }, 3000);
 ctlEl('#ctlTest').onclick = async () => {
   const out = ctlEl('#ctlTestOut');
   out.textContent = 'Asking the model to call a test tool…';
@@ -316,6 +341,12 @@ const STRAND_FIELDS = [
   ['memoryDistill', 'Distill skills', 'bool', 'Repeated procedures that worked become skills.'],
   ['memoryGit', 'Git history of the brain', 'bool', 'Every change is a commit (needs git).'],
   ['memoryCap', 'Memory cap', 'number', 'Above this, the weakest non-core memories are tagged #fading.'],
+  ['memoryMobius', 'Inverted Möbius fold', 'bool', 'Each finished local task folds into one compact entry at the end of the cached prefix, so the next message only reads the new fold.'],
+  ['memoryFoldChars', 'Fold size (characters)', 'number', 'Most characters of an answer a fold keeps.'],
+  ['memoryHelix', 'Double helix (episodes)', 'bool', 'Every turn becomes an episode, base-paired with the memories it recalled, used or wrote.'],
+  ['memoryHelixEpisodesK', 'Episodes recalled per message', 'number', ''],
+  ['memoryHelixConsolidate', 'Consolidate episodes', 'bool', 'The loop pass turns unpaired episodes into memories.'],
+  ['memoryHelixCap', 'Episode cap', 'number', 'Oldest episodes past this are pruned.'],
 ];
 async function strandRender() {
   const s = state.settings || {};
@@ -336,7 +367,9 @@ async function strandRender() {
     <span>Memories</span><b>${st.memories} (${st.core} core)</b>
     <span>Meaning index</span><b>${st.embedModel ? `${st.vectors} vectors · ${st.embedRunning ? 'server running' : 'starts on first recall'}` : 'off (keywords only)'}${st.embedError ? ` · <span class="err">${esc(st.embedError)}</span>` : ''}</b>
     <span>Agents known</span><b>${st.agents} · ${st.messages} messages in the mailbox</b>
-    <span>Loop passes</span><b>${st.passes}${st.lastPass ? ` · last ${esc(st.lastPass.slice(0, 16).replace('T', ' '))}` : ''}</b></div>`;
+    <span>Loop passes</span><b>${st.passes}${st.lastPass ? ` · last ${esc(st.lastPass.slice(0, 16).replace('T', ' '))}` : ''}</b>
+    <span>Double helix</span><b>${st.helix?.on === false ? 'off' : `${st.helix?.episodes || 0} episodes · ${st.helix?.pairs || 0} base pairs${st.helix?.episodes ? ` · ${Math.round(100 * (st.helix.pairedEpisodes || 0) / st.helix.episodes)}% paired` : ''}`}</b>
+    <span>Möbius fold</span><b>${s.memoryMobius === false ? 'off (raw history)' : `on · up to ${(Number(s.memoryFoldChars) || 3000).toLocaleString()} characters a fold`}</b></div>`;
   if (document.activeElement !== ctlEl('#strandCreator')) ctlEl('#strandCreator').value = st.creator;
   ctlEl('#strandRegistry').innerHTML = st.registry.length ? st.registry.map((a) => `<div class="ctl-file"><span><b>${esc(a.name)}</b> · ${esc(a.role || '')}${a.parent ? ` · by ${esc(a.parent)}` : ''}</span><small>${esc(a.status || '')}${a.task ? ` · ${esc(String(a.task).slice(0, 80))}` : ''}</small></div>`).join('') : '<small>No agents have run yet.</small>';
   const h = await api.strand.history().catch(() => []);
