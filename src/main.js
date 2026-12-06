@@ -129,6 +129,7 @@ async function autonomyTick() {
 
 // ---- Independent evaluator in the background: daily runs, and the check after an installed self-update ----
 const updateEvalFile = () => path.join(app.getPath('userData'), 'update-eval.json');
+const modelOnFile = () => path.join(app.getPath('userData'), 'update-model-on.json');
 /** The model counts as available only when it is already on and Duet has been idle `min` minutes (never loads it). */
 const idleUp = (min, kind = null) => async () => !running.size && Date.now() - lastUserTurnAt > min * 60e3 && !!local?.configured() && (await local.loaded()).length > 0 && (!kind || (await admitBackground(kind)));
 // Resource economics: background work stays within its budget (about 10% while you use Duet, up to 100% idle) and
@@ -1583,7 +1584,10 @@ app.whenReady().then(async () => {
     // The evaluator's newest run is the baseline the new version is measured against after the restart.
     // Each build is a new version of the "duet" creation; its install result is recorded as a deployment at start-up.
     onBuild: (info) => sharedOf(brain).creations.register({ name: 'duet', kind: 'duet-update', objective: info.message || 'Duet update', source: `app @ ${info.commit}`, status: 'tested', tests: selfupdate.testsGate(info).why, by: 'duet', recovery: 'duet_self_update rollback (restores app.asar.prev)' }),
-    onBeforeApply: (b) => require('fs').writeFileSync(updateEvalFile(), JSON.stringify({ commit: b.commit, baselineId: sharedOf(brain).evaluator.history(1)[0]?.id || null, at: new Date().toISOString() })) });
+    onBeforeApply: (b) => {
+      require('fs').writeFileSync(updateEvalFile(), JSON.stringify({ commit: b.commit, baselineId: sharedOf(brain).evaluator.history(1)[0]?.id || null, at: new Date().toISOString() }));
+      llama?.rememberArmed(modelOnFile()); // the new version comes back with the model on if it was on
+    } });
   selfupdate.installSkill(brain.dir);
   require('./build-skill').installSkill(brain.dir);
   // Self-evolution: rules, own settings and code changes, each a scored trial (kept only if it helps).
@@ -1604,6 +1608,7 @@ app.whenReady().then(async () => {
     n: Number(store.settings.evolveEvalN) || 30,
   });
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
+  if (llama.restoreArmed(modelOnFile())) console.log('model switched on again after the update restart (it was on before)');
   // Turned off: the memory-search (embedding) server goes too, and the window shows the model as off.
   llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } emit({ type: 'local-state' }); };
   polystrata = new (require('./polystrata').PolyStrata)({ getSettings: () => store.settings, logDir: app.getPath('userData') });

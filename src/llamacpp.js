@@ -494,6 +494,17 @@ class LlamaCpp {
   arm() { this.armed = true; }
   /** You turned it off (or it unloaded after the keep-loaded time): background work can't start it again. */
   disarm() { if (!this.armed) return; this.armed = false; try { this.onOff(); } catch { /* listener */ } }
+  /** Just before a self-update restart: notes whether the model is on, so the new version comes back the same. */
+  rememberArmed(file) { try { fs.writeFileSync(file, JSON.stringify({ armed: !!this.armed, at: Date.now() })); } catch { /* best-effort */ } }
+  /** At startup: restores a creator's on switch from just before an update restart (once, within 30 minutes: Duet may wait up to 15 for the end of an answer). */
+  restoreArmed(file, { now = Date.now(), maxAgeMs = 30 * 60e3 } = {}) {
+    let note = null;
+    try { note = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none or damaged */ }
+    try { fs.rmSync(file, { force: true }); } catch { /* gone */ }
+    if (!note?.armed || !(now - Number(note.at) <= maxAgeMs)) return false;
+    this.arm();
+    return true;
+  }
   /** Calls take turns: two at once could start two servers. */
   ensure(name) {
     const run = (this.ensureChain || Promise.resolve()).catch(() => {}).then(() => this.ensureNow(name));
