@@ -12,8 +12,8 @@
 const ctlPane = document.querySelector('[data-mpane="control"]');
 const ctl = { cat: null, flags: {}, req: { head: {}, background: {} }, tune: {}, role: 'head', filter: '', changedOnly: false, dirty: false, loaded: false };
 const CTL_TUNE = [
-  ['agentMaxSteps', 'Tool steps per answer', 50, 'How many tool calls the head model may make for one answer.'],
-  ['subAgentSteps', 'Tool steps per sub-agent', 25, 'Limit for each agent run (run_agent / spawn_agent).'],
+  ['agentMaxSteps', 'Tool steps per answer', 0, 'How many tool calls the head model may make for one answer. 0 = unlimited.'],
+  ['subAgentSteps', 'Tool steps per sub-agent', 0, 'Limit for each agent run (run_agent / spawn_agent). 0 = unlimited.'],
   ['nameMinDays', 'Name: at least days together', 7, 'The head model chooses its own name no sooner than this many days after it starts working with you.'],
   ['nameMinReplies', 'Name: at least replies', 30, 'And not before a random reply between this and this + 20 (it must also have used its tools).'],
   ['selfCheckSteps', 'Self-check steps', 15, 'Tool steps the self-check pass may use.'],

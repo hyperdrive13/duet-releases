@@ -118,8 +118,13 @@ class Store {
       llamaFlags: {},             // any llama-server option → value; replaces Duet's own value for it
       llamaRequest: { head: {}, background: {} }, // per-request sampling profiles by role
       controlPresets: {},         // named snapshots of the whole Control panel
-      agentMaxSteps: 50,          // tool steps per local answer
-      subAgentSteps: 25,          // tool steps per sub-agent run
+      agentMaxSteps: 0,           // tool steps per local answer (0 = unlimited)
+      subAgentSteps: 0,
+  galaxyMode: 'galaxy',        // tools: small declared core orbit + everything else through the galaxy tool
+  galaxyGrow: true,           // forge new tools by itself when tools fail or steps repeat
+  galaxyGrowEvery: 6,
+  galaxyPinMax: 6,
+  galaxyHalfLifeDays: 7,           // tool steps per sub-agent run (0 = unlimited)
       nameMinDays: 7,             // the head model names itself no sooner than this many days in…
       nameMinReplies: 30,         // …and a random reply between this and this + 20 (stock Duet: 6-18 replies)
       selfCheckSteps: 15,         // tool steps the self-check may use

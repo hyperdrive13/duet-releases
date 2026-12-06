@@ -27,8 +27,13 @@ const MX_ROWS = [
   ['Model & server', 'localManualStart', 'Only start it myself', 'bool', true, NEXT, 'On: the model starts only when you press Power (or Load / speed test). Titles, suggestions, the memory loop and recall never start it, and after you turn it off (or the keep-loaded time ends) it stays off. Off: anything that needs it starts it.'],
   ['Model & server', 'releaseOnQuit', 'Unload when Duet closes', 'bool', true, NEXT, 'Frees the GPU when Duet closes.'],
   ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
-  ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 50, NEXT, 'Tool calls the head model may make for one answer.'],
-  ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 25, NEXT, 'Limit for each agent run.'],
+  ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 0, NEXT, 'Tool calls the head model may make for one answer. 0 = unlimited (it stops by itself after 15 failures in a row).'],
+  ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 0, NEXT, 'Limit for each agent run. 0 = unlimited.'],
+  ['Tool galaxy', 'galaxyMode', 'How tools are reached', 'select', 'galaxy', NEXT, 'galaxy = a small core orbit is declared and every other tool (and every tool the model forges) is reached through the galaxy tool, so the toolset grows without limit. flat = every tool declared on every request.', sel('galaxy', 'flat')],
+  ['Tool galaxy', 'galaxyGrow', 'Grow by itself', 'bool', true, NEXT, 'Every few answers, if tools kept failing or the same steps keep repeating, the model forges a new tool in the background. Self-grown tools nobody uses retire after two weeks.'],
+  ['Tool galaxy', 'galaxyGrowEvery', 'Growth check every N answers', 'int', 6, NEXT, 'How often it considers growing a new tool.'],
+  ['Tool galaxy', 'galaxyPinMax', 'Stars gravity may pull in', 'int', 6, NEXT, 'How many often-used outer tools are moved into the declared core orbit automatically.'],
+  ['Tool galaxy', 'galaxyHalfLifeDays', 'Gravity half-life (days)', 'int', 7, NEXT, 'How fast the pull of a tool fades when it is not used.'],
   ['Agent behaviour', 'localAutoContinue', 'Never run out of tokens', 'bool', true, NEXT, 'A reply that reaches the length limit continues where it stopped, as one answer. With the Möbius fold, compaction and trimming, a conversation never runs out of context either.'],
   ['Agent behaviour', 'localMaxContinues', 'Continuations per answer', 'int', 1000, NEXT, ''],
   ['Agent behaviour', 'localStallSec', 'Stall timeout (seconds)', 'int', 300, NEXT, 'A local reply that produces nothing for this long is stopped, the server restarted and the step retried once (at least 15 minutes for the first token). 0 = off.'],
@@ -238,6 +243,8 @@ async function openMatrix() {
 }
 
 $('#openMatrix').onclick = openMatrix;
+/** Opens the Matrix at one group (the Galaxy view links here). */
+window.openMatrixAt = async (group) => { await openMatrix(); if (group) { mx.group = group; mxRender(); } };
 $('#closeMatrix').onclick = () => mxDlg.close();
 $('#mxSearch').oninput = (e) => { mx.q = e.target.value.trim(); mxRender(); };
 $('#mxChanged').onchange = (e) => { mx.changedOnly = e.target.checked; mxRender(); };

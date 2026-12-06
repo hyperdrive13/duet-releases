@@ -16,7 +16,7 @@ const path = require('path');
 const SAMPLING = { temperature: [0, 2], top_p: [0.05, 1], top_k: [0, 200], min_p: [0, 0.5], repeat_penalty: [0.8, 1.5], presence_penalty: [-1, 2], frequency_penalty: [-1, 2] };
 const TUNABLE = {
   ...Object.fromEntries(Object.entries(SAMPLING).flatMap(([k, r]) => [[`llamaRequest.head.${k}`, r], [`llamaRequest.background.${k}`, r]])),
-  agentMaxSteps: [10, 150], subAgentSteps: [5, 80], selfCheckSteps: [3, 40], localSelfCheck: 'bool',
+  selfCheckSteps: [3, 40], localSelfCheck: 'bool',
   localReflect: 'bool', localReflectEvery: [1, 30],
   compactRatio: [0.2, 0.8], compactKeep: [2, 12], historyClip: [2000, 30000], recapChars: [4000, 60000],
   memoryRecallK: [2, 20], memoryRecallBytes: [1000, 20000], memoryHalfLifeDays: [3, 365], memoryFollowLinks: 'bool',

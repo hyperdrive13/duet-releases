@@ -39,6 +39,8 @@ function identityLine(brain) {
     ? `Your name is ${id.name}. You chose it yourself on ${String(id.chosenAt).slice(0, 10)}${id.reason ? ` because: ${id.reason}` : ''}. Use it when you introduce yourself or sign your work.`
     : `Your name is ${id.name} (the user named you).`;
 }
+/** A step limit from settings: blank = the default, 0 = unlimited. */
+const stepsSetting = (v, def) => (v === '' || v == null || Number.isNaN(Number(v)) ? def : Number(v));
 const localName = (brain) => brain?.state?.localIdentity?.name || 'Local';
 
 /**
@@ -98,7 +100,25 @@ const ENGINEER_SECTION = '## How you work: a full engineer\n' +
   'For big builds, split the work across your agents (spawn_agent, create_agent) and check what they return. ' +
   'Finish with a short report: what you built or changed, where the files are, how you checked it, and anything still left to do. ' +
   'Report only what you actually did: name the files you created or changed and the commands you ran with their real results; ' +
-  'never say something was "already there" when you made it yourself, and never claim a step you did not run.';
+  'never say something was "already there" when you made it yourself, and never claim a step you did not run.\n\n' +
+  '## No limits: plan, think, then build\n' +
+  'You have full administrator access to this PC and everything attached to it: read, write and change any file anywhere, install any software ' +
+  '(winget, pip, npm, choco, direct downloads), use the network, every USB/serial device, phones (adb, fastboot, MTP), SD cards and drives, and Duet\'s own source code. ' +
+  'There is no step limit: keep working until the job is done and verified. Nothing is off limits because it is big; split it up instead.\n' +
+  'For anything bigger than a quick answer:\n' +
+  '1. Look first: list_dir/read_file the project, and `system` (devices, toolchains) for anything touching hardware or builds.\n' +
+  '2. Plan: `plan set` with concrete steps in order (what, where, how you will check it). Your open plan comes back with every message.\n' +
+  '3. Think each step through before acting: the approach, the exact commands, what could go wrong.\n' +
+  '4. Build: write the real files, install what is missing, run it. Long builds, compiles, flashing and downloads go to `job start`; keep working and check them with `job wait`/`job output`.\n' +
+  '5. Verify by running or testing it for real, fix what fails, then `plan update` the step to done with a note of the result.\n' +
+  'Hardware: identify the board/phone and its port with `system devices`, install the matching toolchain (Android: Google.PlatformTools; ESP32: pip esptool or PlatformIO; ' +
+  'STM32/flight controllers: dfu-util or STM32CubeProgrammer; Arduino/AVR: arduino-cli), build, flash, then confirm it runs. Before erasing or flashing a device, say which device and image in your reply as you do it.\n' +
+  'Improving Duet itself: change its source, `duet_self_update` build (checks and commits), then apply (restarts Duet, rolls back if it fails to start).\n\n' +
+  '## Your tool galaxy\n' +
+  'Your declared tools are only your core orbit. Every other tool is a star in your galaxy, reached with the `galaxy` tool: ' +
+  '`galaxy search` finds a tool by what you want to do, `galaxy use {tool, args}` runs it (system, duet_self_update, ui, artifacts and every tool you forged live there), ' +
+  '`galaxy inspect` shows its parameters. The galaxy has no edge: when a job needs something no tool does, or you keep repeating the same steps, ' +
+  '`galaxy forge` a new tool (a script) and use it at once; fix a forged tool by forging it again under the same name. Tools you use often move into your core orbit by themselves.';
 
 /**
  * What the model really did this turn, from Duet's own tool log. The self-check pass only sees the draft text, so
@@ -492,7 +512,9 @@ class TurnRunner {
   quietTools() { return quietToolsFor(this.local, this.useBrain, this.useBrain ? this.headToolDefs() : []); }
 
   /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry. */
-  headToolDefs() { return headToolDefsFor(this.brain, this.artifacts); }
+  headToolDefs() { return headToolDefsFor(this.useBrain ? this.brain : null, this.artifacts); }
+  /** This turn's Toolbox (every tool, routed). Without the brain, memory and agent tools drop out. */
+  toolbox() { return (this._box ||= buildToolbox({ brain: this.useBrain ? this.brain : null, artifacts: this.artifacts, local: this.local, runner: this })); }
 
   localSystem(takingOverFor) {
     return localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: this.useBrain, takingOverFor });
@@ -542,6 +564,7 @@ class TurnRunner {
     if (strand) {
       try { strand.setAgent(localName(this.brain), { role: 'head (the local model)', status: 'working', task: String(body).slice(0, 160), parent: null }); } catch { /* registry busy */ }
       try { strandText = strand.registryTable(localName(this.brain)) + await strand.recallBlock(body); } catch { /* recall unavailable */ }
+      try { const open = sharedOf(this.brain).plans.render(this.chat.id, { openOnly: true }); if (open) strandText += `${open}\n(Your open plan for this chat: continue it, update steps as you go.)\n\n`; } catch { /* no plan */ }
     }
     let prompt = takeover + delta + strandText + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
     // Images go in once per turn, with the message that first carries the user's request.
@@ -690,7 +713,7 @@ class TurnRunner {
     return {
       workspace: this.settings.projectDir || this.workspace,
       signal: this.abort.signal,
-      maxSteps: Number(agentName ? this.settings.subAgentSteps : this.settings.agentMaxSteps) || (agentName ? 25 : 50),
+      maxSteps: stepsSetting(agentName ? this.settings.subAgentSteps : this.settings.agentMaxSteps, 0), // 0 = unlimited
       onDelta: agentName ? null : (text) => {
         if (text === '\u0000reset') { entry.text = ''; this.send('reset', { entryId: entry.id }); return; }
         entry.text += text; this.send('delta', { entryId: entry.id, text });
@@ -703,7 +726,7 @@ class TurnRunner {
         this.send('tool', { entryId: entry.id, tool: tt });
       },
       approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal) : null,
-      extraTools: agentName || !this.useBrain || this.local.cfg().tools === 'off' ? null : { defs: this.headToolDefs(), run: (name, args) => this.agentTool(name, args, entry) },
+      toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName }),
     };
   }
 
@@ -749,9 +772,10 @@ class TurnRunner {
         this.useBrain ? this.brain.buildContext('local').split('## Memories')[1] ? '## What you know about the user' + this.brain.buildContext('local').split('## Memories')[1] : '' : '',
       ].filter(Boolean).join('\n\n');
       // Sub-agents get the strand's memory search and mailbox (not agent creation), and see the registry.
-      const subTools = strand ? { defs: strand.toolDefs({ head: false }), run: (n, a) => strand.runTool(n, a, label) } : null;
+
       const prompt = (strand ? strand.registryTable(label) : '') + task;
-      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: Number(this.settings.subAgentSteps) || 25, allowedTools: def.tools && def.tools.includes('write_file') && !def.tools.includes('edit_file') ? [...def.tools, 'edit_file'] : def.tools, extraTools: subTools });
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), system, prompt, maxSteps: stepsSetting(this.settings.subAgentSteps, 0),
+        toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: def.tools && def.name !== 'helper' ? (def.tools.includes('write_file') && !def.tools.includes('edit_file') ? [...def.tools, 'edit_file'] : def.tools) : null }) });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }
@@ -1001,6 +1025,9 @@ class TurnRunner {
       // The strand's loop pass (distill skills, fold, commit), in the background on the background profile.
       const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
       if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
+      const galaxy = sharedOf(this.brain).galaxy;
+      galaxy.noteAnswer();
+      if (galaxy.growDue()) this.galaxyGrow().catch((e) => console.error('galaxy growth failed', e));
     }
   }
 
@@ -1029,7 +1056,7 @@ class TurnRunner {
     const problems = [
       ...errs.slice(-3).map((t) => `Tool ${t.name} failed (${JSON.stringify(t.args || {}).slice(0, 200)}): ${String(t.output || '').slice(0, 300)}`),
       ...entries.filter((e) => e.status === 'error').map((e) => `An answer failed: ${String(e.error?.message || e.text || '').slice(-300)}`),
-      ...(tools.length >= (Number(this.settings.agentMaxSteps) || 50) ? [`An answer used ${tools.length} tool calls (the limit).`] : []),
+      ...(Number(this.settings.agentMaxSteps) > 0 && tools.length >= Number(this.settings.agentMaxSteps) ? [`An answer used ${tools.length} tool calls (the limit).`] : []),
     ];
     ev.record({ ok: this.turn.status === 'done' && entries.every((e) => e.status !== 'error'), steps: tools.length, toolCalls: tools.length, toolErrors: errs.length,
       ms: Date.now() - (this.turn.createdAt || Date.now()), prompt: this.prompt, chatId: this.chat.id, evolution: !!(this.chat.evolution || this.chat.evolutionReview), problems });
@@ -1044,6 +1071,18 @@ class TurnRunner {
       const done = await this.brain.evolve.pass(ask);
       this.emit({ type: 'evolve-changed', pass: done });
       return done;
+    } finally { act.end(); }
+  }
+
+  /** The tool galaxy grows: the model decides in the background whether one new tool would make it better, and forges it. */
+  async galaxyGrow() {
+    const galaxy = sharedOf(this.brain).galaxy;
+    const act = this.activity(`${this.localLabel()} is growing its tool galaxy`, { model: 'local' });
+    try {
+      const ask = async (system, prompt) => require('./local').cleanModelText((await this.local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+      const r = await galaxy.grow(ask, this.toolbox());
+      this.emit({ type: 'galaxy-changed', grow: r });
+      return r;
     } finally { act.end(); }
   }
 
@@ -1241,9 +1280,44 @@ class TurnRunner {
 /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry, self-update, evolve,
  *  live UI and artifacts. Loading the model uses the same list as the turns, so the cached prompt prefix matches. */
 function headToolDefsFor(brain, artifacts) {
+  const core = new Set(require('./local').TOOL_DEFS.map((d) => d.name));
+  return buildToolbox({ brain, artifacts }).for('head').defs.filter((d) => !core.has(d.name));
+}
+
+// Shared per data folder: background jobs and plans outlive turns.
+const shared = new Map();
+function sharedOf(brain) {
+  const dir = brain?.dir || require('path').join(os.tmpdir(), 'duet-brain');
+  if (!shared.has(dir)) {
+    const path = require('path');
+    shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(path.dirname(dir), 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
+      galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {} }) });
+  }
+  return shared.get(dir);
+}
+
+/**
+ * Every tool the local model can use, as one Toolbox. Order matters: it is the order the model sees, and the warm-up
+ * (main.js) uses the same list as the turns so the engine's cached prompt prefix matches. runner (a TurnRunner) is
+ * needed only to run the tools that act on the chat (agents, evolve, UI, artifacts); defs work without it.
+ */
+function buildToolbox({ brain, artifacts, local = null, runner = null }) {
+  const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
-  return [...AGENT_TOOL_DEFS, ...(brain?.strand ? brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : []), ...(brain?.evolve && brain.evolve.mode() !== 'off' ? [require('./evolve').TOOL_DEF] : []),
-    ...(brain?.liveUi && brain.liveUi.on() ? [require('./live-ui').TOOL_DEF] : []), ...(artifacts ? [require('./artifacts').TOOL_DEF] : [])];
+  const box = new Toolbox();
+  const { jobs, plans, galaxy } = sharedOf(brain);
+  box.add(require('./local').coreProvider(() => local?.protect || null));
+  box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
+  box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
+  box.add({ id: 'self-update', defs: () => (su.available() ? [su.TOOL_DEF] : []), run: (n, a) => su.run(a) });
+  box.add({ id: 'evolve', defs: () => (brain?.evolve && brain.evolve.mode() !== 'off' ? [require('./evolve').TOOL_DEF] : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
+  box.add({ id: 'ui', defs: () => (brain?.liveUi && brain.liveUi.on() ? [require('./live-ui').TOOL_DEF] : []), run: (n, a) => brain.liveUi.run(a, 'local') });
+  box.add({ id: 'artifacts', defs: () => (artifacts ? [require('./artifacts').TOOL_DEF] : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
+  box.add(jobs.provider());
+  box.add(plans.provider());
+  box.add(require('./sysinfo').sysProvider());
+  galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
+  return box;
 }
 
 function quietToolsFor(local, useBrain, head = useBrain ? AGENT_TOOL_DEFS : []) {
@@ -1252,4 +1326,4 @@ function quietToolsFor(local, useBrain, head = useBrain ? AGENT_TOOL_DEFS : []) 
   return { tools: [...require('./local').TOOL_DEFS, ...head], toolChoice: 'none' };
 }
 
-module.exports = { foldTask, TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };
+module.exports = { buildToolbox, sharedOf, foldTask, TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };

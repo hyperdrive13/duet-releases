@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { Store } = require('./store');
 const logins = require('./logins');
 const selfupdate = require('./selfupdate');
-const { TurnRunner, localSystemPrompt, quietToolsFor, headToolDefsFor } = require('./orchestrator');
+const { TurnRunner, localSystemPrompt, quietToolsFor, headToolDefsFor, buildToolbox, sharedOf } = require('./orchestrator');
 const { resolveExe, checkClis, runAgy, runClaude, cleanEnv } = require('./cli');
 const providers = require('./providers');
 const { Keys } = require('./keys');
@@ -844,6 +844,29 @@ function registerRest() {
   }));
   // ---- Models → Control (modded build) ----
   ipcMain.handle("strand:stats", () => strand.stats());
+  // ---- Galaxy: the tool galaxy, with the memory helix and the chat's Möbius folds at its heart ----
+  const galaxyBox = () => buildToolbox({ brain, artifacts });
+  ipcMain.handle('galaxy:snapshot', (_e, chatId) => {
+    const g = sharedOf(brain).galaxy;
+    const snap = g.snapshot(galaxyBox());
+    const helix = strand?.helix;
+    const mems = brain.listMemories().slice(0, 160).map((m) => ({ name: m.name, type: m.type, description: String(m.description || '').slice(0, 160), links: (m.outlinks || []).length }));
+    const eps = helix ? helix.episodes().slice(-60).map((e) => ({ id: e.id, at: e.at, chat: e.chatTitle, prompt: String(e.prompt || '').slice(0, 160) })) : [];
+    const epIds = new Set(eps.map((e) => e.id));
+    const pairs = helix ? Object.entries(helix.pairs).map(([k, p]) => { const i = k.indexOf('|'); return { ep: k.slice(0, i), mem: k.slice(i + 1), w: p.w }; }).filter((p) => epIds.has(p.ep)).slice(-400) : [];
+    const chat = chatId ? findChat(chatId) : null;
+    const folds = (chat?.sessions?.local?.messages || []).filter((m) => m.role === 'user' && /^\[Folded task \d+\]/.test(String(m.content || ''))).map((m) => String(m.content).replace(/^\[Folded task (\d+)\]\s*/, '#$1 ').slice(0, 140));
+    return { ...snap, model: brain.state?.localIdentity?.name || 'Local', helix: { memories: mems, episodes: eps, pairs, stats: helix?.stats() || null }, folds, chatTitle: chat?.title || null };
+  });
+  ipcMain.handle('galaxy:pin', (_e, name, on) => { const g = sharedOf(brain).galaxy; if (on) g.pin(String(name), 'you'); else g.unpin(String(name), 'you'); return true; });
+  ipcMain.handle('galaxy:retire', (_e, name) => sharedOf(brain).galaxy.unforge(String(name), 'you'));
+  ipcMain.handle('galaxy:growNow', async () => {
+    if (!local?.configured()) throw new Error('Load the local model first.');
+    const ask = async (system, prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], tools: null, role: 'background' })).content);
+    const r = await sharedOf(brain).galaxy.grow(ask, galaxyBox());
+    emit({ type: 'galaxy-changed', grow: r });
+    return r;
+  });
   ipcMain.handle("strand:setCreator", (_e, text) => strand.setCreator(text));
   ipcMain.handle("strand:history", () => strand.history(40));
   ipcMain.handle("strand:recall", async (_e, q) => (await strand.recall(String(q || ""))).map((h) => ({ name: h.m.name, description: h.m.description, score: h.score, via: h.via || null })));
@@ -1229,6 +1252,7 @@ app.whenReady().then(async () => {
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
   selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings });
   selfupdate.installSkill(brain.dir);
+  require('./build-skill').installSkill(brain.dir);
   // Self-evolution: rules, own settings and code changes, each a scored trial (kept only if it helps).
   evolution = new (require('./evolve').Evolution)({ dir: path.join(brain.dir, 'evolution'), getSettings: () => store.settings,
     saveSettings: (p) => { const s = store.saveSettings(p); emit({ type: 'settings-changed' }); return s; }, emit });
@@ -1245,6 +1269,7 @@ app.whenReady().then(async () => {
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
+  sharedOf(brain).galaxy.emit = (ev) => emit(ev);
   local.protect = (p) => strand.isProtected(p);
   // Deleted chats are compressed into a memory of their key points (local model if loaded, else Claude's small model).
   chatMemory = new (require('./chat-memory').ChatMemory)({

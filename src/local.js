@@ -139,7 +139,7 @@ const TOOL_DEFS = [
       properties: {
         command: { type: 'string', description: 'PowerShell command or script to run' },
         cwd: { type: 'string', description: 'Working directory (optional; defaults to the workspace)' },
-        timeout_sec: { type: 'number', description: 'Timeout in seconds (default 120, max 1800)' },
+        timeout_sec: { type: 'number', description: 'Timeout in seconds (default 120; 0 = no timeout; up to 86400). For builds, flashing or anything long, prefer the job tool so you can keep working while it runs.' },
       },
       required: ['command'],
     },
@@ -234,7 +234,7 @@ const clipOut = (s, max = 16000) => (s.length <= max ? s : s.slice(0, 4000) + `\
 
 function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
   return new Promise((resolve) => {
-    const t = Math.max(1, Math.min(1800, Number(timeoutSec) || 120));
+    const t = Number(timeoutSec) === 0 ? 0 : Math.max(1, Math.min(86400, Number(timeoutSec) || 120)); // 0 = no timeout
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
       `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true });
     let out = '';
@@ -242,7 +242,7 @@ function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); }, t * 1000);
+    const timer = t ? setTimeout(() => { timedOut = true; spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); }, t * 1000) : null;
     const abort = () => spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
     signal?.addEventListener('abort', abort);
     if (signal?.aborted) abort(); // already stopped: an abort event won't fire again
@@ -1041,9 +1041,12 @@ class LocalModel {
    * Agent loop: the model may call tools until it gives a final answer.
    * @returns {Promise<{text: string, usage: object, steps: number}>}
    */
-  async runAgent({ system, history = [], prompt, workspace, onDelta, onThinking, onUsage, onTool, onOutput, approve, signal, maxSteps = 50, extraTools = null, allowedTools = null, images = [], role = null }) {
-    // extraTools: { defs, run(name, args, { id }) } for things like agents; allowedTools restricts the built-in tools.
-    const toolDefs = [...TOOL_DEFS.filter((t) => !allowedTools || allowedTools.includes(t.name)), ...(extraTools?.defs || [])];
+  async runAgent({ system, history = [], prompt, workspace, onDelta, onThinking, onUsage, onTool, onOutput, approve, signal, maxSteps = 50, extraTools = null, allowedTools = null, toolset = null, images = [], role = null }) {
+    // toolset: a Toolbox set ({ defs, run }) with every tool this run may use. Without one (older callers), the
+    // built-in tools (optionally limited by allowedTools) plus extraTools ({ defs, run(name, args, { id }) }).
+    const toolDefs = toolset ? toolset.defs : [...TOOL_DEFS.filter((t) => !allowedTools || allowedTools.includes(t.name)), ...(extraTools?.defs || [])];
+    // 0 (or less) = no step limit: the anti-stuck guards below still stop loops.
+    if (!(Number(maxSteps) > 0)) maxSteps = Infinity;
     const c = this.cfg();
     this.textTools ||= new Set(); // models known to lack native tool support
     let textMode = c.tools !== 'off' && this.textTools.has(c.model);
@@ -1069,7 +1072,7 @@ class LocalModel {
       const results = messages.filter((m) => m.role === 'tool' || (m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<tool_response>')));
       for (const m of results.slice(0, -2)) {
         if (size() <= budget * 0.8) return;
-        if (typeof m.content === 'string' && m.content.length > 600 && !m.content.startsWith('[older output trimmed')) m.content = trimmed(m.content);
+        if (typeof m.content === 'string' && m.content.length > 600 && !m.content.startsWith('[older output trimmed') && !m.content.startsWith('[Plan]')) m.content = trimmed(m.content);
       }
       // Still too big: the long arguments of old calls (file contents written, big edits) go too.
       for (const m of messages.slice(1, -4)) {
@@ -1107,7 +1110,7 @@ class LocalModel {
     // A call that changes things (writes, edits, commands, UI patches...) resets the count for every other call, so
     // "run the tests, fix, run the tests again" or "check, wait, check again" is never blocked.
     const seen = new Map(); // call key -> { n, output }
-    let failStreak = 0, continues = 0, overflows = 0;
+    let failStreak = 0, continues = 0, overflows = 0, stuck = false;
     const NO_GUARD = new Set(['read_messages', 'list_registry', 'list_agents']);
     const READ_ONLY = new Set(['read_file', 'list_dir', 'web_search', 'fetch_url', 'search_memory', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
     const changes = (call) => !READ_ONLY.has(call.name) && !(call.name === 'duet_ui' && ['list', 'read', 'eval'].includes(call.args?.action)) && !(call.name === 'artifact' && call.args?.action !== 'save');
@@ -1175,9 +1178,12 @@ class LocalModel {
           onTool?.({ id, name: call.name, args: call.args, status: 'denied', output: result.output });
         } else {
           if (call.name === 'run_command') onOutput?.({ id, start: true, command: call.args?.command, cwd: call.args?.cwd || workspace });
-          const extra = extraTools?.defs?.some((d) => d.name === call.name);
-          if (!extra && !toolDefs.some((d) => d.name === call.name)) result = { output: `Tool ${call.name} is not available here.`, exitCode: -1 };
-          else result = extra ? await extraTools.run(call.name, call.args || {}, { id }) : await executeTool(call.name, call.args || {}, { workspace, signal, protect: this.protect || null, onOutput: (t) => onOutput?.({ id, text: t }) });
+          if (toolset) result = await toolset.run(call.name, call.args || {}, { id, workspace, signal, onOutput: (t) => onOutput?.({ id, text: t }) });
+          else {
+            const extra = extraTools?.defs?.some((d) => d.name === call.name);
+            if (!extra && !toolDefs.some((d) => d.name === call.name)) result = { output: `Tool ${call.name} is not available here.`, exitCode: -1 };
+            else result = extra ? await extraTools.run(call.name, call.args || {}, { id }) : await executeTool(call.name, call.args || {}, { workspace, signal, protect: this.protect || null, onOutput: (t) => onOutput?.({ id, text: t }) });
+          }
           if (call.name === 'run_command') onOutput?.({ id, end: true, exitCode: result.exitCode });
           onTool?.({ id, name: call.name, args: call.args, status: result.exitCode && result.exitCode !== 0 ? 'error' : 'done', output: result.output, exitCode: result.exitCode });
         }
@@ -1191,11 +1197,12 @@ class LocalModel {
         else messages.push(isOllama ? { role: 'tool', content, tool_name: call.name } : { role: 'tool', tool_call_id: call.id, content });
       }
       if (viaText) messages.push({ role: 'user', content: textResults.join('\n') });
+      if (failStreak >= 15) { stuck = true; break; } // unlimited steps, but not endless failure
     }
     // Out of steps: instead of stopping mid-work, one more call without tools writes the best answer it can.
     try {
       shrink();
-      messages.push({ role: 'user', content: `[Duet: the tool budget for this answer (${maxSteps} steps) is used up.] Write your best final answer now from what you found, without calling tools. Say clearly what is done, what is not, and the next step to finish it.` });
+      messages.push({ role: 'user', content: `${stuck ? '[Duet: the last 15 tool calls all failed, so this answer stops here.]' : `[Duet: the tool budget for this answer (${maxSteps} steps) is used up.]`} Write your best final answer now from what you found, without calling tools. Say clearly what is done, what is not, and the next step to finish it.` });
       if (text && !text.endsWith('\n')) { text += '\n\n'; onDelta?.('\n\n'); }
       const r = await this.chatOnce({ messages, tools: null, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
       usage.input += r.usage.input; usage.output += r.usage.output;
@@ -1226,4 +1233,16 @@ class LocalModel {
 
 function safeJson(s) { try { return JSON.parse(s || '{}'); } catch { return { _raw: s }; } }
 
-module.exports = { LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };
+/**
+ * The built-in tools as a Toolbox provider: commands, files, web. ctx.allow (a sub-agent's own tool list) narrows
+ * them; ctx.protect refuses writes to protected paths (the creator anchor, the registry).
+ */
+function coreProvider(getProtect = () => null) {
+  return {
+    id: 'core',
+    defs: (scope, ctx = {}) => TOOL_DEFS.filter((t) => !ctx.allow || ctx.allow.includes(t.name)),
+    run: (name, args, ctx = {}) => executeTool(name, args, { workspace: ctx.workspace, signal: ctx.signal, protect: getProtect() || null, onOutput: ctx.onOutput }),
+  };
+}
+
+module.exports = { coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };

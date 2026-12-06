@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld('duet', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   checkClis: (over) => ipcRenderer.invoke('cli:check', over),
+  galaxy: {
+    snapshot: (chatId) => ipcRenderer.invoke('galaxy:snapshot', chatId),
+    pin: (name, on) => ipcRenderer.invoke('galaxy:pin', name, on),
+    retire: (name) => ipcRenderer.invoke('galaxy:retire', name),
+    growNow: () => ipcRenderer.invoke('galaxy:growNow'),
+  },
   evolve: {
     status: () => ipcRenderer.invoke('evolve:status'),
     revert: (id) => ipcRenderer.invoke('evolve:revert', id),
