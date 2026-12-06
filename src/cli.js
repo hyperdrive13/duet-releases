@@ -81,10 +81,17 @@ function watchdog(name, idleMs, onFire) {
   let idle = null;
   const fire = (msg) => { clear(); onFire(new CliError(msg, { hint: 'stalled' })); };
   const bump = () => { clearTimeout(idle); idle = setTimeout(() => fire(`${name} stopped responding: nothing from it for ${min(idleMs)} min.`), idleMs); };
-  const cap = setTimeout(() => fire(`${name} was still going after ${min(capMs)} min, so Duet stopped it.`), capMs);
+  const onCap = () => fire(`${name} was still going after ${min(capMs)} min, so Duet stopped it.`);
+  let capLeft = capMs, capFrom = Date.now();
+  let cap = setTimeout(onCap, capLeft);
   function clear() { clearTimeout(idle); clearTimeout(cap); }
+  // While it waits for you (a permission question in the chat), silence is not a stall, and the wait doesn't count
+  // toward the cap: the cap's clock pauses until you answer.
+  let held = 0;
+  const hold = () => { if (!held++) { clearTimeout(idle); clearTimeout(cap); capLeft -= Date.now() - capFrom; } };
+  const release = () => { if (!held) return; if (!--held) { capFrom = Date.now(); cap = setTimeout(onCap, Math.max(0, capLeft)); bump(); } };
   bump();
-  return { bump, clear };
+  return { bump: () => { if (!held) bump(); }, clear, hold, release };
 }
 
 // Usage-limit / rate-limit messages from either CLI. These trigger the hand-off to the local model.
@@ -109,13 +116,14 @@ function friendlyClaudeError(text) {
  * Run one `claude -p` turn.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, onLimits, onPhase, signal }) {
+function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs = [], idle = null, timeoutMs, onDelta, onLimits, onPhase, signal }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Claude CLI not found.', { hint: 'Set its path in Settings.' }));
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
     for (const d of addDirs) if (d) args.push('--add-dir', d);
+    args.push(...extraArgs); // permission mode (Settings → Claude permissions)
 
     const isScript = /\.(cmd|bat)$/i.test(exe);
     // A .cmd runs through cmd.exe, which splits on spaces, so paths like a project folder need quotes.
@@ -127,6 +135,7 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs
     const finish = (fn) => { if (!finished) { finished = true; dog.clear(); fn(); } };
     const kill = () => killTree(child);
     const dog = watchdog('Claude', timeoutMs, (err) => { kill(); finish(() => reject(err)); });
+    if (idle) Object.assign(idle, { hold: dog.hold, release: dog.release });
     signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); });
     // What Claude is doing while no text shows yet: thinking, or a tool step (reading, writing a file, ...).
     let phase = null;
@@ -177,7 +186,11 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs
         }
         const text = (result?.result || '') + '\n' + stderr + '\n' + (lastAssistant || streamed);
         if (!result && code === 0 && (lastAssistant || streamed)) return resolve({ text: lastAssistant || streamed, sessionId: sid });
-        reject(friendlyClaudeError(text.trim() || `claude exited with code ${code}`));
+        // Judge the error by what the CLI reported, not by the answer text (an answer about "rate limits" isn't a limit).
+        const errText = ((result?.result || '') + '\n' + stderr).trim();
+        const e = friendlyClaudeError(errText || `claude exited with code ${code}`);
+        e.detail = text.trim() || e.detail;
+        reject(e);
       });
     });
 
@@ -311,8 +324,10 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
           return reject(new CliError('agy returned no output.', { hint: 'Check that agy is signed in: run `agy` once in a terminal.' }));
         }
         const msg = result?.error || result?.message || result?.status || `agy exited with code ${exitCode}`;
-        const notFound = /conversation/i.test(tail) && /not found|invalid|unknown/i.test(tail);
-        if (CAPACITY.test(tail + ' ' + msg)) {
+        // The error, not the streamed answer: drop agy's JSON event lines (they carry the reply and conversation ids).
+        const errText = `${msg}\n${tail.split(/\r?\n/).filter((l) => !l.trim().startsWith('{')).join('\n')}`;
+        const notFound = /conversation[^\n]{0,60}(not found|invalid|unknown)|(not found|invalid|unknown)[^\n]{0,40}conversation/i.test(errText);
+        if (CAPACITY.test(errText)) {
           return reject(new CliError('Gemini has hit a usage or rate limit.', { detail: tail, hint: 'capacity' }));
         }
         reject(new CliError(`Gemini (agy) failed: ${msg}`, { detail: tail, hint: notFound ? 'session-missing' : undefined }));
@@ -324,6 +339,11 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
 /** Quick health check: finds both executables, reads versions and Claude's auth status. */
 async function checkClis(settings) {
   const env = cleanEnv();
+  // stdout and stderr together, whatever the exit code.
+  const runBoth = (exe, args) => {
+    const r = require('child_process').spawnSync(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) });
+    return `${r.stdout || ''}\n${r.stderr || ''}`.trim();
+  };
   const run = (exe, args) => {
     try {
       return execFileSync(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }).trim();
@@ -358,7 +378,8 @@ async function checkClis(settings) {
     out.codex = { path: exe, ok: false };
     if (exe) {
       out.codex.version = run(exe, ['--version']);
-      const st = run(exe, ['login', 'status']) || '';
+      // Codex prints its sign-in status on stderr.
+      const st = runBoth(exe, ['login', 'status']);
       out.codex.loggedIn = /logged in/i.test(st) && !/not logged in/i.test(st);
       out.codex.ok = !!out.codex.version && out.codex.loggedIn;
       if (!out.codex.loggedIn) out.codex.problem = 'Not signed in. Run `codex login` in a terminal.';

@@ -15,12 +15,17 @@ const { runApi, listModels, pickDefault } = require('./api-model');
 const { extractMemoryOps } = require('./brain');
 const { attachmentNote } = require('./attachments');
 const providers = require('./providers');
+const claudePerm = require('./claude-perm');
 
 // Display order; in Collaborate the first one still answering writes the combined answer.
 const ORDER = providers.IDS;
 const CLI_RUNNERS = { claude: runClaude, gemini: runAgy, chatgpt: runCodex, grok: runGrok };
 const uid = () => crypto.randomUUID();
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + '\n…[truncated]' : s);
+/** A model's session started over: it has seen none of the chat's turns any more. */
+const forgetSeen = (chat, m) => { for (const t of chat.turns) if (Array.isArray(t.seenBy)) t.seenBy = t.seenBy.filter((x) => x !== m); };
+/** For a message saved to history: keeps its start and (mostly) its end, where the user's own words are. */
+const clipEnds = (s, n) => (s.length > n ? `${s.slice(0, Math.floor(n * 0.25))}\n…[shortened]…\n${s.slice(-Math.floor(n * 0.75))}` : s);
 const listNames = (arr) => (arr.length <= 1 ? arr.join('') : arr.slice(0, -1).join(', ') + ' and ' + arr[arr.length - 1]);
 
 const NAME = Object.fromEntries(providers.PROVIDERS.map((p) => [p.id, p.name]));
@@ -67,6 +72,22 @@ const SELF_CHECK_PROMPT =
   'verify anything you can check on this PC. Then write the final answer, improved where the questions showed a problem.\n\n' +
   'Use exactly this format:\n<self_check>\nQ: ...\nA: ...\n</self_check>\n<final>\nthe complete final answer for the user\n</final>';
 
+/**
+ * The self-check message, naming the request and the draft it is about. Without them, a model that just answered something
+ * else in the chat (or read a memory update) could question that earlier answer and replace a correct draft with it.
+ */
+// Servers that can't take pictures: llama.cpp without an mmproj ("image input is not supported"), Ollama models with
+// no vision, LM Studio and others ("does not support image", "vision").
+const isNoVisionError = (err) => /image input is not supported|mmproj|does not support (image|vision)|not a (vision|multimodal) model|image.{0,40}not supported/i
+  .test(`${err?.message || ''} ${err?.detail || ''}`);
+const NO_VISION_NOTE = 'The user attached an image, but you cannot view images with the model loaded now, so it was not included. Say so if the request depends on it.';
+const NO_VISION_HINT = 'To fix it, pick a model with vision (llama.cpp needs its mmproj file in the same folder) in Models.';
+
+function selfCheckPrompt(request, draft) {
+  return `${SELF_CHECK_PROMPT}\n\nThe request you are answering now:\n"""\n${clipEnds(String(request || ''), 3000)}\n"""\n` +
+    `Your draft answer to it (question this draft only, not earlier answers in the chat):\n"""\n${clipEnds(String(draft || ''), 6000)}\n"""`;
+}
+
 /** System prompt for the local model: who it is, its tools and access, the workspace, the shared brain and skills. */
 /** A readable model name: a GGUF file's name without folders or ".gguf" (llama.cpp), else the name as given. */
 function modelLabel(name) {
@@ -91,7 +112,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
       'Only stop to ask first before an irreversible step the user did not ask for (for example deleting data or wiping a drive as a side effect). ' +
       "Every command you run is shown live in Duet's terminal.";
   const skills = useBrain && brain ? brain.listSkills().filter((x) => x.source === 'duet' || x.claude === 'native' || x.gemini === 'native') : [];
-  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
+  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/\s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
   return [
     `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
     identityLine(brain),
@@ -124,7 +145,12 @@ class TurnRunner {
     let parts = (Array.isArray(participants) && participants.length ? participants : ['claude', 'gemini'])
       .filter((m) => ORDER.includes(m) && (m !== 'local' || localOk));
     parts = ORDER.filter((m) => parts.includes(m));
-    if (mode === 'collaborate' && parts.length < 2) parts = ['claude', 'gemini'];
+    if (mode === 'collaborate' && parts.length < 2) {
+      // Not enough of the chosen models are ready: use the ones that are switched on, never ones you switched off.
+      const on = providers.enabledModels ? providers.enabledModels(settings) : ['claude', 'gemini'];
+      parts = ORDER.filter((m) => on.includes(m) && (m !== 'local' || localOk));
+      if (parts.length < 2) throw new Error('Collaborate needs at least two models that are switched on and ready.');
+    }
     // A retry re-runs failed parts of an existing turn in place; otherwise this is a new turn.
     this.retryIds = retry ? retry.entryIds : null;
     this.turn = retry ? retry.turn : {
@@ -139,7 +165,7 @@ class TurnRunner {
       chat.sessions[m] ||= { id: null, seen: 0 };
       // ChatGPT or Grok switched between subscription and API key: the old session can't carry over.
       const via = providers.viaOf(m, settings);
-      if (chat.sessions[m].via && chat.sessions[m].via !== via) chat.sessions[m] = { id: null, seen: 0 };
+      if (chat.sessions[m].via && chat.sessions[m].via !== via) { chat.sessions[m] = { id: null, seen: 0 }; forgetSeen(chat, m); }
     }
     this.participants = new Set();
     // Before this turn joins the history (a retried turn is already in it, so it is left out).
@@ -154,7 +180,8 @@ class TurnRunner {
 
   recapFor(model, chat = this.chat) {
     const seen = chat.sessions?.[model]?.seen ?? 0;
-    const missed = chat.turns.filter((t) => t.status === 'done').slice(seen);
+    // Turns record which models took part successfully (seenBy); older turns fall back to the count.
+    const missed = chat.turns.filter((t) => t.status === 'done').filter((t, i) => (Array.isArray(t.seenBy) ? !t.seenBy.includes(model) : i >= seen));
     if (!missed.length) return '';
     const lines = missed.map((t) => {
       const final = t.entries.find((e) => e.kind === 'final' || e.kind === 'answer');
@@ -198,6 +225,26 @@ class TurnRunner {
     } finally { act.end(); }
   }
 
+  /** Claude or Grok asks before a step (a command, a folder outside the allowed ones): Allow / Decline in the chat. */
+  async askInChat(model, d, id, entry, idle) {
+    if (!this.approveTool || this.abort.signal.aborted) return false;
+    const tid = `cp-${id}`;
+    const update = (status) => {
+      const t = { id: tid, name: d.name, args: { what: d.what }, status, claude: true };
+      entry.tools ||= [];
+      const i = entry.tools.findIndex((x) => x.id === tid);
+      if (i >= 0) entry.tools[i] = t; else entry.tools.push(t);
+      return t;
+    };
+    update('awaiting');
+    idle?.hold?.();
+    try {
+      const ok = await this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, id: tid, name: d.name, args: { what: d.what, ...(d.command != null ? { command: d.command } : {}) }, model, who: NAME[model], claude: true }, this.abort.signal);
+      this.send('tool', { entryId: entry.id, tool: update(ok ? 'done' : 'denied') });
+      return ok;
+    } finally { idle?.release?.(); }
+  }
+
   async callCli(model, body, entry) {
     this.participants.add(model);
     const sess = this.chat.sessions[model];
@@ -222,6 +269,26 @@ class TurnRunner {
       // Thinking, writing, or a tool step such as writing a file: shown while no text has arrived.
       onPhase: (phase) => { entry.phase = phase; this.send('phase', { entryId: entry.id, phase }); },
     };
+    // What the model may do on this PC (Settings → Models → Permissions). In "ask", Claude's and Grok's requests show
+    // in the chat as Allow / Decline; Codex can't ask mid-run, so ChatGPT works as in "edit".
+    const mode = claudePerm.modeOf(this.settings);
+    const idle = {}; // runClaude fills in hold/release: no stall while you decide
+    const perm = model === 'claude' ? await claudePerm.bridge.session(mode, ({ tool, input, id }) => this.askInChat('claude', claudePerm.describe(tool, input), id, entry, idle)) : null;
+    if (perm) Object.assign(opts, { extraArgs: perm.args, idle });
+    if (model === 'chatgpt') opts.extraArgs = claudePerm.codexArgs(mode, opts.addDirs);
+    if (model === 'grok') {
+      const dirs = [this.workspace, ...opts.addDirs];
+      let n = 0;
+      Object.assign(opts, {
+        alwaysApprove: mode === 'full',
+        onPermission: async (params) => {
+          const verdict = claudePerm.grokDecision(mode, params, dirs);
+          if (verdict !== 'ask') return verdict;
+          const r = claudePerm.grokRequest(params);
+          return this.askInChat('grok', { name: r.name, what: r.what, command: r.command }, `grok-${Date.now()}-${n++}`, entry, null);
+        },
+      });
+    }
     try {
       const r = await run({ ...opts, prompt: recap + body, sessionId: sess.id });
       this.recordUsage(model, entry, r.usage || this.bareUsage(model, opts));
@@ -231,7 +298,7 @@ class TurnRunner {
     } catch (err) {
       if (err.hint !== 'session-missing' || !sess.id) throw err;
       // Session is gone: start fresh with a recap of the whole chat.
-      sess.id = null; sess.seen = 0;
+      sess.id = null; sess.seen = 0; forgetSeen(this.chat, model);
       entry.text = '';
       this.send('reset', { entryId: entry.id });
       const full = this.recapFor(model, { ...this.chat, turns: this.chat.turns.filter((t) => t !== this.turn) });
@@ -240,7 +307,7 @@ class TurnRunner {
       sess.id = r.sessionId;
       if (model === 'gemini') this.brain?.trackAgyConversation(sess.id);
       return this.done(entry, r.text, model);
-    }
+    } finally { perm?.end(); }
   }
 
   /** ChatGPT and Grok replies count in Usage even when the app reports no token numbers. */
@@ -320,7 +387,7 @@ class TurnRunner {
     this.recordUsage(model, entry, r.usage || { modelName: name });
     const flat = typeof content === 'string' ? content : content[0].text + `\n[${content.length - 1} image(s)]`;
     const { clean } = extractMemoryOps(r.text);
-    sess.messages = [...hist, { role: 'user', content: clip(flat, 12000) }, { role: 'assistant', content: clip(clean, 12000) }];
+    sess.messages = [...hist, { role: 'user', content: clipEnds(flat, 12000) }, { role: 'assistant', content: clip(clean, 12000) }];
     return this.done(entry, r.text, model);
   }
 
@@ -330,11 +397,7 @@ class TurnRunner {
    * tools switched off for the request. The prompt then starts exactly like a chat's, so llama.cpp reuses what it
    * already read (this model's template puts the tool list at the start).
    */
-  quietTools() {
-    const c = this.local.cfg();
-    if (c.kind !== 'llamacpp' || c.tools === 'off' || this.local.textTools?.has(c.model)) return {};
-    return { tools: [...require('./local').TOOL_DEFS, ...(this.useBrain ? AGENT_TOOL_DEFS : [])], toolChoice: 'none' };
-  }
+  quietTools() { return quietToolsFor(this.local, this.useBrain); }
 
   localSystem(takingOverFor) {
     return localSystemPrompt({ local: this.local, brain: this.brain, settings: this.settings, workspace: this.workspace, useBrain: this.useBrain, takingOverFor });
@@ -366,9 +429,17 @@ class TurnRunner {
     // What changed in memory since the model's briefing, and the take-over note, go with the message (not the system
     // prompt), so the long system prompt stays identical and is not read again.
     let delta = '';
-    if (this.useBrain && this.brain?.localBriefing) { try { delta = this.brain.localBriefing().delta; } catch { /* the snapshot has it all */ } }
+    if (this.useBrain && this.brain?.localBriefing) {
+      try {
+        const sent = sess.deltaSnap === this.brain.localSnap?.at ? sess.deltaSent || {} : {};
+        const b = this.brain.localBriefing({ alreadySent: sent });
+        if (sess.deltaSnap !== b.snapshotAt) { sess.deltaSent = {}; sess.deltaSnap = b.snapshotAt; }
+        sess.deltaSent = { ...(sess.deltaSent || {}), ...b.sentNow };
+        delta = b.delta;
+      } catch { /* the snapshot has it all */ }
+    }
     const takeover = takingOverFor ? `[${NAME[takingOverFor]} is unavailable right now, so you are taking over its part in this conversation.]\n\n` : '';
-    const prompt = takeover + delta + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
+    let prompt = takeover + delta + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
     // Images go in once per turn, with the message that first carries the user's request.
     let images = [];
     if (!this.imagesSent && this.attached.some((a) => a.image) && prompt.includes(this.noteLocal)) {
@@ -394,7 +465,16 @@ class TurnRunner {
     const add = (u) => { for (const k of Object.keys(totals)) totals[k] += u?.[k] || 0; };
     let r;
     try { r = await this.local.runAgent({ ...common, system: this.localSystem(takingOverFor), history: sess.messages, prompt, images }); }
-    catch (err) { speed.stop(); throw err; }
+    catch (err) {
+      // A model with no vision file (llama.cpp's mmproj) or no vision at all refuses pictures outright. Answer without
+      // them, telling the model and the user, rather than failing the whole reply.
+      if (!images.length || !isNoVisionError(err) || this.abort.signal.aborted) { speed.stop(); throw err; }
+      images = [];
+      prompt = `${prompt}\n\n[${NO_VISION_NOTE}]`;
+      this.send('toast', { text: `${this.localLabel()} can't see images, so it answered without the picture. ${NO_VISION_HINT}` });
+      try { r = await this.local.runAgent({ ...common, system: this.localSystem(takingOverFor), history: sess.messages, prompt, images }); }
+      catch (err2) { speed.stop(); throw err2; }
+    }
     add(r.usage);
     this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
     let text = r.text;
@@ -415,7 +495,7 @@ class TurnRunner {
         const r2 = await this.local.runAgent({
           ...common, system: this.localSystem(takingOverFor),
           history: [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }],
-          prompt: SELF_CHECK_PROMPT, maxSteps: 15,
+          prompt: selfCheckPrompt(this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body, text), maxSteps: 15,
         });
         add(r2.usage);
         this.recordUsage('local', entry, { modelName: r2.modelName, input: r2.usage.input, output: r2.usage.output });
@@ -439,7 +519,7 @@ class TurnRunner {
     }
     speed.finish(totals);
     const { clean } = extractMemoryOps(text);
-    sess.messages.push({ role: 'user', content: clip(prompt, 8000) }, { role: 'assistant', content: clip(clean, 8000) });
+    sess.messages.push({ role: 'user', content: clipEnds(prompt, 8000) }, { role: 'assistant', content: clip(clean, 8000) });
     return this.done(entry, text, 'local');
   }
 
@@ -506,7 +586,7 @@ class TurnRunner {
         if (i >= 0) entry.tools[i] = { ...entry.tools[i], ...tt }; else entry.tools.push(tt);
         this.send('tool', { entryId: entry.id, tool: tt });
       },
-      approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }) : null,
+      approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal) : null,
       extraTools: agentName || !this.useBrain || this.local.cfg().tools === 'off' ? null : { defs: AGENT_TOOL_DEFS, run: (name, args) => this.agentTool(name, args, entry) },
     };
   }
@@ -623,7 +703,8 @@ class TurnRunner {
     // The memory loop: which memories this reply drew on (recalled), and one turn of the loop after it.
     if (this.useBrain && this.brain && clean) {
       try {
-        const used = this.brain.markUsed(model || entry.model, clean);
+        this.recalledThisTurn ||= new Set();
+        const used = this.brain.markUsed(model || entry.model, clean, { exclude: new Set(ops.map((o) => String(o.name || ''))), already: this.recalledThisTurn });
         if (used.length) entry.recalled = used.map((u) => ({ name: u.name, score: u.score }));
       } catch { /* the loop is best-effort */ }
     }
@@ -763,7 +844,10 @@ class TurnRunner {
   afterTurn() {
     if (this.turn.status === 'done') {
       const n = this.chat.turns.filter((t) => t.status === 'done').length;
-      for (const m of this.participants) this.chat.sessions[m].seen = n;
+      // Only models that actually answered have seen this turn (one that hit a limit and was handed off hasn't).
+      const answered = [...this.participants].filter((m) => this.turn.entries.some((e) => e.model === m && e.status === 'done' && !e.handoff));
+      this.turn.seenBy = [...new Set([...(this.turn.seenBy || []), ...answered])];
+      for (const m of answered) this.chat.sessions[m].seen = n;
     }
     this.turn.statusText = null;
     this.chat.updatedAt = Date.now();
@@ -796,7 +880,9 @@ class TurnRunner {
       const notes = [];
       for (const it of (j.insights || []).slice(0, 3)) {
         if (!it?.name || !it?.body) continue;
-        const mem = this.brain.saveMemory({ ...it, source: 'local', scope: ['local'], origin: 'reflection' }, { by: 'local', how: 'reflection', chatId: this.chat.id, chatTitle: this.chat.title });
+        // A memory of that name that isn't its own reflection (shared with the others, or the user's) is left alone.
+        const name = this.brain.freeName(it.name, (m) => m.origin === 'reflection' && m.scope.length === 1 && m.scope[0] === 'local');
+        const mem = this.brain.saveMemory({ ...it, name, source: 'local', scope: ['local'], origin: 'reflection' }, { by: 'local', how: 'reflection', chatId: this.chat.id, chatTitle: this.chat.title });
         notes.push({ op: 'save', name: mem.name, description: mem.description, by: 'local', scope: ['local'] });
       }
       const qs = this.brain.addQuestions((j.questions || []).slice(0, 3));
@@ -952,4 +1038,11 @@ class TurnRunner {
   }
 }
 
-module.exports = { TurnRunner, ORDER, localSystemPrompt };
+/** The chat's tool list with tools off for the request (llama.cpp): background asks and the warm-up start like a chat. */
+function quietToolsFor(local, useBrain) {
+  const c = local.cfg();
+  if (c.kind !== 'llamacpp' || c.tools === 'off' || local.textTools?.has(c.model)) return {};
+  return { tools: [...require('./local').TOOL_DEFS, ...(useBrain ? AGENT_TOOL_DEFS : [])], toolChoice: 'none' };
+}
+
+module.exports = { TurnRunner, ORDER, localSystemPrompt, quietToolsFor };

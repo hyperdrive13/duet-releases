@@ -7,22 +7,9 @@ const fs = require('fs');
 const path = require('path');
 const { CliError, CAPACITY, cleanEnv, stripAnsi, watchdog, killTree } = require('./cli');
 
-// Windows limits a command line to ~32k chars; cmd.exe (for .cmd wrappers) also mangles newlines and quotes.
-const ARG_LIMIT = 24000;
+// cmd.exe (for .cmd wrappers) needs arguments with spaces or special characters quoted.
 const isScript = (exe) => /\.(cmd|bat)$/i.test(exe);
 const quoter = (exe) => (a) => (isScript(exe) && /[\s&()^|<>"]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a);
-
-/** Saves a long prompt to a file and returns a one-line instruction to read it. */
-function promptViaFile(cwd, prompt) {
-  const dir = path.join(cwd, '.duet');
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `message-${Date.now()}.md`);
-  fs.writeFileSync(file, prompt, 'utf8');
-  return {
-    file,
-    text: `Your full message is saved in this file: ${file} . Read the entire file, then respond to its contents exactly as if they had been sent to you directly as this message. Do not mention the file in your reply.`,
-  };
-}
 
 function codexError(text) {
   if (CAPACITY.test(text)) return new CliError('ChatGPT has hit a usage or rate limit.', { hint: 'capacity', detail: text });
@@ -115,7 +102,7 @@ function codexLimits(sessionId, home) {
  * One `codex exec` turn.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDelta, onLimits, signal }) {
+function runCodex({ exe, prompt, sessionId, model, effort, cwd, extraArgs = [], timeoutMs, onDelta, onLimits, signal }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Codex CLI not found.', { hint: 'Install it (`npm install -g @openai/codex`) or set its path in Settings.' }));
     const q = quoter(exe);
@@ -123,22 +110,18 @@ function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDel
     if (model) args.push('-m', model);
     // Reasoning effort (Models → Configuration): a Codex config override.
     if (['minimal', 'low', 'medium', 'high'].includes(effort)) args.push('-c', `model_reasoning_effort=${effort}`);
-    let tmp = null, stdin = null;
-    if (sessionId) {
-      // Resuming takes the follow-up as an argument; long or multi-line ones (through cmd.exe) go via a file.
-      args.push('resume', sessionId);
-      if (prompt.length > ARG_LIMIT || (isScript(exe) && /[\r\n"%^&|<>]/.test(prompt))) { tmp = promptViaFile(cwd, prompt); args.push(tmp.text); }
-      else args.push(prompt);
-    } else {
-      args.push('-');
-      stdin = prompt;
-    }
+    // The message always goes on stdin (`-`), new or resumed: no length limit, nothing for cmd.exe to mangle, and no
+    // file to read (Codex's sandbox can refuse that, and it then asks you to paste the message).
+    const stdin = prompt;
+    args.push(...extraArgs); // sandbox and extra folders (Settings → Permissions), before `resume`
+    if (sessionId) args.push('resume', sessionId);
+    args.push('-');
     let child;
     try { child = spawn(q(exe), args.map(q), { cwd, env: cleanEnv(), windowsHide: true, shell: isScript(exe) }); }
     catch (err) { return reject(new CliError(`Could not start Codex: ${err.message}`)); }
 
     let buf = '', stderr = '', text = '', sid = sessionId || null, usage = null, failure = null, finished = false;
-    const finish = (fn) => { if (!finished) { finished = true; dog.clear(); if (tmp) fs.rm(tmp.file, { force: true }, () => {}); fn(); } };
+    const finish = (fn) => { if (!finished) { finished = true; dog.clear(); fn(); } };
     const kill = () => killTree(child);
     const dog = watchdog('ChatGPT (Codex)', timeoutMs, (err) => { kill(); finish(() => reject(err)); });
     signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); });
@@ -177,6 +160,9 @@ function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDel
 }
 
 function grokError(text) {
+  if (/402|payment required|run out of credits|spending.?limit|subscription/i.test(text)) {
+    return new CliError('Grok is out of credits.', { hint: 'Add credits or a subscription at grok.com, then send your message again.', detail: text });
+  }
   if (CAPACITY.test(text)) return new CliError('Grok has hit a usage or rate limit.', { hint: 'capacity', detail: text });
   if (/auth|sign.?in|log.?in|unauthori[sz]ed|token|401/i.test(text)) {
     return new CliError('Grok Build is not signed in.', { hint: 'Open a terminal, run `grok login`, then send your message again.', detail: text });
@@ -188,14 +174,14 @@ function grokError(text) {
  * One Grok turn over ACP: initialize, authenticate, load (or start) the session, send the prompt.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal }) {
+function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal, alwaysApprove = false, onPermission = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Grok Build not found.', { hint: 'Install it (`irm https://x.ai/cli/install.ps1 | iex` in PowerShell) or set its path in Settings.' }));
     const q = quoter(exe);
     const env = cleanEnv();
     if (model) env.GROK_DEFAULT_MODEL = model;
     let child;
-    try { child = spawn(q(exe), ['--no-auto-update', 'agent', 'stdio'], { cwd, env, windowsHide: true, shell: isScript(exe) }); }
+    try { child = spawn(q(exe), ['--no-auto-update', 'agent', ...(alwaysApprove ? ['--always-approve'] : []), 'stdio'], { cwd, env, windowsHide: true, shell: isScript(exe) }); }
     catch (err) { return reject(new CliError(`Could not start Grok: ${err.message}`)); }
 
     let buf = '', stderr = '', text = '', sid = null, nextId = 1, loading = false, finished = false, usage = null;
@@ -212,7 +198,9 @@ function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signa
     const onMessage = (m) => {
       if (m.id != null && !m.method && pending.has(m.id)) {
         const p = pending.get(m.id); pending.delete(m.id);
-        if (m.error) p.rej(Object.assign(new Error(m.error.message || JSON.stringify(m.error)), { rpc: m.error })); else p.res(m.result || {});
+        // "Internal error" alone says nothing: the reason (out of credits, signed out...) is in error.data.
+        const why = (e) => [e.message, e.data == null ? '' : typeof e.data === 'string' ? e.data : e.data.message || JSON.stringify(e.data)].filter(Boolean).join(': ');
+        if (m.error) p.rej(Object.assign(new Error(why(m.error) || JSON.stringify(m.error)), { rpc: m.error })); else p.res(m.result || {});
         return;
       }
       if (m.method === 'session/update') {
@@ -224,10 +212,20 @@ function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signa
         return;
       }
       if (m.id != null && m.method) {
-        // Requests from Grok. Duet doesn't let it change anything: permission requests are declined.
+        // Grok asks before a step (writing a file, running a command). Settings → Permissions decides, through
+        // onPermission (Duet may ask you in the chat); without it, every request is declined.
         if (m.method === 'session/request_permission') {
-          const opt = (m.params?.options || []).find((o) => /reject/.test(o.kind || '')) || null;
-          write({ id: m.id, result: { outcome: opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' } } });
+          const opts = m.params?.options || [];
+          const pick = (re) => opts.find((o) => re.test(o.kind || ''));
+          const answer = (ok) => {
+            const opt = ok ? pick(/^allow_once$/) || pick(/allow/) : pick(/^reject_once$/) || pick(/reject/);
+            write({ id: m.id, result: { outcome: opt ? { outcome: 'selected', optionId: opt.optionId } : { outcome: 'cancelled' } } });
+          };
+          if (!onPermission) answer(false);
+          else {
+            dog.hold(); // waiting for you is not a stall
+            Promise.resolve().then(() => onPermission(m.params || {})).then((ok) => answer(!!ok), () => answer(false)).finally(() => dog.release());
+          }
         } else write({ id: m.id, error: { code: -32601, message: 'Not supported by Duet' } });
       }
     };

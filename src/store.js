@@ -27,12 +27,14 @@ class Store {
       agyModel: '',
       defaultMode: 'collaborate',
       defaultRounds: 2,
+      claudeAccess: 'ask',        // 'read' | 'edit' | 'ask' | 'full': what Claude may do (src/claude-perm.js)
       timeoutMin: 10,
       projectDir: '',
       useBrain: true,
       notifyWhenDone: true,       // Windows notification when a reply finishes while Duet isn't the active window
       zoom: 1,                    // text size (Ctrl + / Ctrl - / Ctrl 0)
       autoTitles: true,           // name a chat from its first reply
+      suggestNext: true,          // after a reply, suggest your next message in the message box (Tab to use)
       quickAsk: true,             // global shortcut for the quick-ask box
       quickKey: 'Control+Alt+D',
       quickMode: 'claude',        // who the quick-ask box asks by default (claude, gemini, local, all)
@@ -114,13 +116,26 @@ class Store {
   }
 
   read(file, fallback) {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; } // not there yet
+    try { return JSON.parse(text); } catch {
+      // Damaged (a power cut mid-save, say): keep it beside the original instead of saving over it, so it can be recovered.
+      try { fs.copyFileSync(file, `${file}.damaged-${Date.now()}`); } catch { /* keep going */ }
+      return fallback;
+    }
   }
 
   write(file, data) {
+    if (this.frozen) return; // a backup is being restored: the old data must not be written over it
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
-    fs.renameSync(tmp, file);
+    // Antivirus or the indexer can hold the file for a moment on Windows: try the swap a few times.
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, file); return; } catch (e) {
+        if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+        const until = Date.now() + 60 * (i + 1); while (Date.now() < until) { /* short wait */ }
+      }
+    }
   }
 
   saveSettings(patch) {
@@ -138,7 +153,8 @@ class Store {
 
   flush() {
     clearTimeout(this.timer);
-    this.write(this.chatsFile, this.chats);
+    // From a timer: a failed save must not crash the app; the next change saves again.
+    try { this.write(this.chatsFile, this.chats); } catch (e) { console.error('Saving chats failed:', e.message); this.timer = setTimeout(() => this.flush(), 5000); }
   }
 }
 

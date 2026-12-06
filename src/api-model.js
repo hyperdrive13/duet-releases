@@ -20,8 +20,15 @@ function apiError(status, body, name) {
 /** Lists the account's chat models (newest-looking first). */
 async function listModels({ base, key, name = 'The service', signal }) {
   if (!key) throw new CliError(`No API key for ${name}.`, { hint: 'Add one in Settings → Models.' });
-  const r = await fetch(`${trimBase(base)}/models`, { headers: { Authorization: `Bearer ${key}` }, signal });
-  const body = await r.text();
+  let r, body;
+  try {
+    r = await fetch(`${trimBase(base)}/models`, { headers: { Authorization: `Bearer ${key}` }, signal });
+    body = await r.text();
+  } catch (e) {
+    // Stopped while the list was loading: a stop, not an error.
+    if (signal?.aborted || e.name === 'AbortError') throw new CliError('Stopped.', { hint: 'aborted' });
+    throw e;
+  }
   if (!r.ok) throw apiError(r.status, body, name);
   let ids = [];
   try { ids = (JSON.parse(body).data || []).map((m) => m.id).filter(Boolean); } catch { /* not JSON */ }

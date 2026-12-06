@@ -111,14 +111,14 @@ function renderModels() {
     $('#memRelease')?.addEventListener('click', () => toggleModelPower(false));
   }
   $('#speedTest').disabled = !(st.running && st.kind === 'ollama' && s.localModel);
-  $('#releaseOnQuit').checked = s.releaseOnQuit !== false;
+  if (!$('#releaseOnQuit').dataset.dirty) $('#releaseOnQuit').checked = s.releaseOnQuit !== false;
 
   if (typeof llamaRenderLocal === 'function') llamaRenderLocal(st, s);
   if (typeof cfgRender === 'function') cfgRender();
 
   // --- capacity tab ---
   $('#failover').checked = s.failover !== false;
-  $('#limitWarnings').checked = s.limitWarnings !== false;
+  if (!$('#limitWarnings').dataset.dirty) $('#limitWarnings').checked = s.limitWarnings !== false;
   for (const k of ['claudeDailyBudget', 'geminiDailyBudget', 'chatgptDailyBudget', 'grokDailyBudget', 'capacityCooldownMin', 'compactChars', 'limitWarnPct', 'claudeHandoffPct']) {
     if (document.activeElement !== $('#' + k)) $('#' + k).value = s[k] ?? '';
   }
@@ -156,6 +156,7 @@ $('#pullBtn').onclick = async () => {
 };
 $('#pullCancel').onclick = () => api.local.cancelPull();
 function onPullProgress(p) {
+  $('#pullCancel').onclick = () => api.local.cancelPull();
   const box = $('#pullProgress');
   if (p.status === 'done') { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
@@ -207,7 +208,7 @@ document.querySelectorAll('input[name="localTools"]').forEach((r) => (r.onchange
 function renderPower(st, s) {
   const btn = $('#modelPower');
   const lm = (st.loadedModels || []).find((m) => m.name === s.localModel || m.name === s.localModel + ':latest');
-  const usable = st.kind === 'ollama' && !!s.localModel && st.running;
+  const usable = st.kind !== 'openai' && !!s.localModel && st.running;
   btn.classList.toggle('on', !!lm);
   btn.classList.toggle('loading', !!st.loading);
   btn.disabled = !usable && !lm;
@@ -268,6 +269,7 @@ api.identity.get().then((id) => applyIdentity(id, false)).catch(() => {});
 function renderIdentity() {
   const card = $('#identityCard');
   if (!card) return;
+  if (card.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; // you're typing a name
   const named = !!identity.name;
   card.innerHTML = `<div class="grow"><b>${named ? `Name: ${esc(identity.name)}` : 'No name yet'}</b><small>${named
       ? (identity.chosenBy === 'model' ? `It chose this itself on ${new Date(identity.chosenAt).toLocaleDateString()}${identity.reason ? `: "${esc(identity.reason)}"` : ''}` : 'You named it.')
@@ -315,3 +317,8 @@ function shortModel(n) {
   if (!n) return '';
   return n.split('/').pop().replace(/-GGUF/i, '').replace(/:latest$/, '').replace(/-abliterated/i, '');
 }
+
+// Unsaved ticks survive the 20-second refresh until you save.
+for (const id of ['releaseOnQuit', 'limitWarnings']) $('#' + id)?.addEventListener('change', (e) => (e.target.dataset.dirty = '1'));
+$('#saveConn')?.addEventListener('click', () => delete $('#releaseOnQuit').dataset.dirty);
+$('#saveCap')?.addEventListener('click', () => delete $('#limitWarnings').dataset.dirty);

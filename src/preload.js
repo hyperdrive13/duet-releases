@@ -8,7 +8,9 @@ contextBridge.exposeInMainWorld('duet', {
   createChat: () => ipcRenderer.invoke('chats:create'),
   deleteChat: (id) => ipcRenderer.invoke('chats:delete', id),
   renameChat: (id, title) => ipcRenderer.invoke('chats:rename', { id, title }),
+  forgetAllowed: (id, key) => ipcRenderer.invoke('chats:forgetAllowed', { id, key }),
   pinChat: (id, pinned) => ipcRenderer.invoke('chats:pin', { id, pinned }),
+  setPinOrder: (ids) => ipcRenderer.invoke('chats:pinOrder', ids),
   chatFolder: (id, mode) => ipcRenderer.invoke('chats:folder', { id, mode }),
   openFolder: (dir) => ipcRenderer.invoke('chats:openFolder', dir),
   // A folder dragged onto the window becomes the chat's project folder.
@@ -142,6 +144,7 @@ contextBridge.exposeInMainWorld('duet', {
   },
   term: {
     start: (cols, rows, chatId) => ipcRenderer.invoke('term:start', { cols, rows, chatId }),
+    dir: (chatId) => ipcRenderer.invoke('term:dir', chatId),
     write: (id, data) => ipcRenderer.invoke('term:write', { id, data }),
     resize: (id, cols, rows) => ipcRenderer.invoke('term:resize', { id, cols, rows }),
     kill: (id) => ipcRenderer.invoke('term:kill', id),
@@ -151,7 +154,7 @@ contextBridge.exposeInMainWorld('duet', {
     set: (name) => ipcRenderer.invoke('identity:set', name),
     reset: (soon) => ipcRenderer.invoke('identity:reset', soon),
   },
-  approveTool: (id, ok) => ipcRenderer.invoke('tool:approve', { id, ok }),
+  approveTool: (id, ok, always) => ipcRenderer.invoke('tool:approve', { id, ok, always: !!always }),
   onTurnEvent: (fn) => {
     const handler = (_e, ev) => fn(ev);
     ipcRenderer.on('turn:event', handler);

@@ -78,10 +78,11 @@ function lmRender() {
     document.querySelectorAll(`.key[data-k="${m}"], #modes button[data-mode="${m}"]`).forEach((key) => {
       key.classList.toggle('lm-warn', lvl === 'warn');
       key.classList.toggle('lm-crit', lvl === 'crit');
-      if (lvl) key.title = `${NAMES[m]} has used ${Math.round(worstM)}% of a usage limit`;
-      else if (key.title.includes('of a usage limit')) key.title = '';
+      // Added to the key's own tooltip by renderKeys (shell-ui.js), which keeps what the key does and its shortcut.
+      key.dataset.lm = lvl ? `${NAMES[m]} has used ${Math.round(worstM)}% of a usage limit` : '';
     });
   }
+  if (typeof renderKeys === 'function') renderKeys();
   lmNotice();
   // Models → Limits and hand-off: meters.
   const box = $('#limitMeters');
@@ -133,7 +134,7 @@ function lmNotice() {
 
 /** A limit warning stays on screen until you close it (a newer one for the same model replaces it). */
 function lmToast(w) {
-  const stack = $('#toasts');
+  const stack = toastStack();
   stack.querySelector(`.lm-toast[data-model="${w.model}"]`)?.remove();
   const el = document.createElement('div');
   el.className = `toast lm-toast ${w.pct >= 95 ? 'crit' : 'warn'}`;

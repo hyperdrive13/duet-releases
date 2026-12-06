@@ -134,7 +134,7 @@ async function loadBrainTab() {
   brainState.tab = normTab(brainState.tab);
   document.querySelectorAll('#brainTabs button[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === brainState.tab));
   const pane = isMemTab(brainState.tab) ? 'memories' : brainState.tab;
-  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== pane));
+  brainDlg.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== pane));
   const [mems, skills, questions, agents] = await Promise.all([api.brain.memories(), api.brain.skills(), api.brain.questions(), api.brain.agents()]);
   Object.assign(brainState, { memories: mems, skills, questions, agents });
   const count = (f) => mems.filter((m) => fromOf(m) === f).length;
@@ -351,7 +351,9 @@ function memItem(m, open) {
     const name = m.isNew ? ($('.f-name', form).value.trim() || desc) : m.name;
     if (!name || !body) { $('.f-body', form).focus(); return; }
     const scope = [...form.querySelectorAll('.scope-chip.on')].map((c) => c.dataset.m);
-    const saved = await api.brain.saveMemory({ name, description: desc || body.split('\n')[0], type: $('.f-type', form).value, body, scope });
+    let saved;
+    try { saved = await api.brain.saveMemory({ name, description: desc || body.split('\n')[0], type: $('.f-type', form).value, body, scope, isNew: !!m.isNew }); }
+    catch (err) { toast(cleanErr(err)); return; } // e.g. that name is taken
     brainState.openMem = saved.name;
     if (m.isNew && brainState.tab !== 'all' && brainState.tab !== 'from:user') { brainState.tab = 'from:user'; toast('Saved under memories from you'); }
     await loadBrainTab();
@@ -511,20 +513,21 @@ function tickActivity() {
   }
 }
 setInterval(tickActivity, 1000);
-api.activity().then(renderActivity).catch(() => {});
+api.activity().then((l) => renderActivity(l)).catch(() => {});
 
 // ---------- toasts ----------
+/** Where toasts go: an open modal dialog sits in the top layer, so a toast must live inside the top-most one. */
+function toastStack() {
+  const open = [...document.querySelectorAll('dialog[open]')].pop();
+  if (!open) return $('#toasts');
+  return open.querySelector(':scope > .toast-stack') || open.appendChild(Object.assign(document.createElement('div'), { className: 'toast-stack in-dialog' }));
+}
 function toast(text, onClick) {
   const el = document.createElement('div');
   el.className = 'toast';
   el.innerHTML = `${BRAIN_ICON}<span>${esc(text)}</span>`;
   if (onClick) el.onclick = () => { onClick(); el.remove(); };
-  // A modal dialog sits in the top layer, so while the Brain panel is open the toast must live inside it.
-  let stack = $('#toasts');
-  if (brainDlg.open) {
-    stack = brainDlg.querySelector('.toast-stack') || brainDlg.appendChild(Object.assign(document.createElement('div'), { className: 'toast-stack in-dialog' }));
-  }
-  stack.appendChild(el);
+  toastStack().appendChild(el);
   setTimeout(() => el.classList.add('out'), 4500);
   setTimeout(() => el.remove(), 4900);
 }

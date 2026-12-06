@@ -61,9 +61,16 @@ openBrain = async function (tab = 'all', focusMem = null) {
 $('#openBrain').onclick = () => openBrain('all');
 brainDlg.addEventListener('close', mlStop);
 
+/** A memory changed: refresh the Memory panel's current view (The loop and Library keep showing). */
+function refreshBrainView() {
+  if (ml.view === 'classic' || brainDlg.dataset.view === 'classic') return loadBrainTab();
+  mlReloadSoon();
+}
+
 async function mlLoad() {
   try { ml.data = await api.brain.loop(); } catch (e) { console.error(e); return; }
   if (!ml.feed.length) ml.feed = ml.data.activity.slice(-60).reverse();
+  if (!ml.colors.claude) mlReadColors();
   mlLayout();
   mlRenderSide();
 }
@@ -96,7 +103,7 @@ function mlLayout() {
     const si = Math.max(0, ML_STAGES.indexOf(m.stage));
     const band = (Math.PI * 2) / 4;
     const p = {
-      m, owner, color: ml.colors[owner] || ml.colors.duet,
+      m, owner, color: ml.colors[owner] || ml.colors.duet || '#b0b9c3',
       u: band * (si + 0.1 + 0.8 * mlHash(m.name)),
       v: Math.max(-0.95, Math.min(0.95, (ML_LANE[owner] ?? 0.88) + (mlHash(m.name + '#') - 0.5) * 0.18)),
       r: 2.4 + Math.min(4.5, Math.sqrt(m.use?.count || 0) * 1.2), glow: glow.get(m.name) || 0, born: 0,

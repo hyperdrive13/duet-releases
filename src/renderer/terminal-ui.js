@@ -26,16 +26,53 @@ function ensureShell() {
   shellFit = new FitAddon.FitAddon();
   shellTerm.loadAddon(shellFit);
   shellTerm.open($('#termShell'));
-  shellTerm.onData((d) => termState.shellId && api.term.write(termState.shellId, d));
+  shellTerm.onData((d) => {
+    if (!termState.shellId) return;
+    // Only the terminal answering PowerShell (cursor position, device attributes, focus) isn't you. Every key counts,
+    // arrows included: ↑ recalls an old command onto the line, and the shell must not follow (and run it) after that.
+    if (!/^(\x1b\[\??[\d;]*[Rc]|\x1b\[[IO])+$/.test(d)) termState.typed = true;
+    api.term.write(termState.shellId, d);
+  });
   shellTerm.onResize(({ cols, rows }) => termState.shellId && api.term.resize(termState.shellId, cols, rows));
 }
 async function startShell() {
   ensureShell();
   fitTerms();
-  if (termState.shellId) return;
-  termState.shellId = await api.term.start(shellTerm.cols, shellTerm.rows, state.currentId);
+  if (termState.shellId || termState.starting) return;
+  termState.starting = true;
+  try {
+    termState.shellDir = await api.term.dir(state.currentId);
+    termState.typed = false;
+    termState.shellId = await api.term.start(shellTerm.cols, shellTerm.rows, state.currentId);
+  } finally { termState.starting = false; }
+  termHint();
   shellTerm.focus();
 }
+
+// The PowerShell follows the chat you switch to, until you type in it; after that "Go to this chat's folder" moves it.
+async function termHint() {
+  const shell = termState.tab === 'shell';
+  const want = shell ? await api.term.dir(state.currentId) : null;
+  const running = shell && termState.shellId;
+  if (running && want && want !== termState.shellDir && !termState.typed) termGoTo(want);
+  $('#termHint').textContent = !shell ? 'Commands the local model runs appear here live.' : `PowerShell in ${(running ? termState.shellDir : want) || 'Duet\'s workspace'}`;
+  const go = $('#termGo');
+  go.classList.toggle('hidden', !(running && want && want !== termState.shellDir));
+  go.dataset.dir = want || '';
+  go.title = `Switch the PowerShell to ${want}`;
+}
+function termGoTo(dir) {
+  if (!termState.shellId || !dir) return;
+  const id = termState.shellId;
+  // Esc on its own first: PowerShell clears whatever is on the line, so nothing half-typed or recalled runs with it.
+  // (Sent apart, or it would read as Alt plus the next key.)
+  api.term.write(id, '\x1b');
+  setTimeout(() => { if (termState.shellId === id) api.term.write(id, `Set-Location -LiteralPath '${dir.replace(/'/g, "''")}'\r`); }, 150);
+  termState.shellDir = dir;
+}
+$('#termGo').onclick = () => { termGoTo($('#termGo').dataset.dir); termHint(); shellTerm?.focus(); };
+const _renderAllForTerm = renderAll;
+renderAll = function () { _renderAllForTerm(); if (termState.shellId || termState.tab === 'shell') termHint(); };
 
 function fitTerms() {
   if (!termState.open) return;
@@ -56,8 +93,7 @@ function setTermTab(tab) {
   document.querySelectorAll('#termTabs button').forEach((b) => b.classList.toggle('active', b.dataset.t === tab));
   $('#termModel').classList.toggle('hidden', tab !== 'model');
   $('#termShell').classList.toggle('hidden', tab !== 'shell');
-  const chatDir = currentChat()?.projectDir;
-  $('#termHint').textContent = tab === 'model' ? 'Commands the local model runs appear here live.' : `PowerShell in ${chatDir || (chatDir === '' ? '' : state.settings.projectDir) || 'Duet\'s workspace'}`;
+  termHint();
   if (tab === 'shell') startShell(); else fitTerms();
 }
 $('#termToggle').onclick = () => setTermOpen(!termState.open);
@@ -86,5 +122,5 @@ function termModelEvent(ev) {
 function termShellEvent(ev) {
   if (ev.id !== termState.shellId) return;
   if (ev.type === 'term-data') shellTerm?.write(ev.data);
-  else { shellTerm?.writeln('\r\n\x1b[2m[PowerShell exited. Switch tabs to start a new one.]\x1b[0m'); termState.shellId = null; }
+  else { shellTerm?.writeln('\r\n\x1b[2m[PowerShell exited. Switch tabs to start a new one.]\x1b[0m'); termState.shellId = null; termHint(); }
 }

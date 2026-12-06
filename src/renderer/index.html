@@ -71,6 +71,9 @@
         <button class="export-btn folder-btn" id="folderBtn" title="This chat's project folder" aria-haspopup="menu">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 5.5a1 1 0 0 1 1-1h4l1.5 2h7.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1z"/></svg><span id="folderName">No folder</span>
         </button>
+        <button class="export-btn allow-btn hidden" id="allowBtn" title="What this chat allows without asking" aria-haspopup="menu">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 4 4.8v4.6c0 3.6 2.6 6.6 6 8.1 3.4-1.5 6-4.5 6-8.1V4.8z"/><path d="M7.3 10.2l1.9 1.9 3.6-3.8"/></svg><span id="allowCount">Allowed</span>
+        </button>
         <button class="export-btn hidden" id="exportBtn" title="Export this chat (Markdown or PDF)" aria-haspopup="menu">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9M6 7l4-4 4 4M4 12.5V16h12v-3.5"/></svg><span>Export</span>
         </button>
@@ -82,6 +85,9 @@
           <div class="ch" data-ch="local" data-model="local"><span class="ch-name local-name">Local</span><svg class="ch-trace" viewBox="0 0 160 26" preserveAspectRatio="none"><path d="M0 13H160"/></svg><span class="ch-state">off</span></div>
         </div>
         <div class="activity" id="activity" aria-live="polite"></div>
+        <div class="admin-badge hidden" id="adminBadge" title="Duet is running as Administrator: commands the local model runs have full Administrator rights.">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.3 2.6 3.2v4.1c0 3.3 2.3 6.1 5.4 7.4 3.1-1.3 5.4-4.1 5.4-7.4V3.2z" fill="currentColor"/></svg><span>Administrator</span>
+        </div>
       </header>
 
       <section class="scroller" id="scroller">
@@ -97,6 +103,7 @@
         <div class="term-bar">
           <div class="seg" id="termTabs"><button data-t="model" class="active"><i class="dot local"></i>Model activity</button><button data-t="shell">PowerShell</button></div>
           <span class="term-hint" id="termHint">Commands the local model runs appear here live.</span>
+          <button class="small-btn hidden" id="termGo" title="Switch the PowerShell to the folder this chat works in">Go to this chat's folder</button>
           <button class="icon-btn" id="termClear" title="Clear">⌫</button>
           <button class="icon-btn" id="termClose" title="Close terminal">×</button>
         </div>
@@ -178,6 +185,12 @@
     </aside>
   </div>
 
+  <dialog class="modal keys-modal" id="keysDlg" aria-labelledby="keysTitle">
+    <div class="modal-body">
+      <div class="prompts-head"><h2 id="keysTitle">Keyboard shortcuts</h2><button type="button" id="keysClose" class="icon-btn" aria-label="Close">×</button></div>
+      <div class="keys-list" id="keysList"></div>
+    </div>
+  </dialog>
   <dialog class="modal prompts-modal" id="promptsDlg">
     <div class="modal-body">
       <div class="prompts-head"><h2>Saved prompts</h2><button type="button" id="promptsClose" class="icon-btn" aria-label="Close">×</button></div>
@@ -231,10 +244,23 @@
     </div>
   </dialog>
 
-  <dialog class="modal" id="settings">
-    <form method="dialog" class="modal-body" id="settingsForm">
-      <h2>Settings</h2>
-      <div class="models-entry"><div><b>Models</b><small id="modelsSummary">Claude, Gemini and Local</small></div><button type="button" id="openModelPicker" class="small-btn">Choose models…</button></div>
+  <dialog class="modal settings-modal" id="settings">
+    <form method="dialog" class="settings-wrap" id="settingsForm">
+      <header class="brain-head">
+        <h2>Settings</h2>
+        <p class="brain-sub">Your models, how chats behave, Duet itself, your data and updates.</p>
+        <button type="button" class="icon-btn brain-close" id="closeSettingsX" title="Close without saving" aria-label="Close without saving">×</button>
+        <nav class="tabs" id="settingsTabs" role="tablist">
+          <button type="button" data-stab="models" class="active">Models</button>
+          <button type="button" data-stab="chats">Chats</button>
+          <button type="button" data-stab="general">General</button>
+          <button type="button" data-stab="data">Your data</button>
+          <button type="button" data-stab="updates">Updates<span class="tab-dot hidden" id="updateDot"></span></button>
+        </nav>
+      </header>
+      <section class="tab-pane s-pane" data-spane="models">
+        <p class="pane-note">Which models you use, where their command-line tools are, and what Claude may do on this PC.</p>
+        <div class="models-entry"><div><b>Models</b><small id="modelsSummary">Claude, Gemini and Local</small></div><button type="button" id="openModelPicker" class="small-btn">Choose models…</button></div>
       <label>Claude CLI path <small>leave blank to auto-detect</small>
         <div class="field-row"><input name="claudePath" placeholder="auto" /><button type="button" data-pick="claudePath">Browse</button></div>
       </label>
@@ -251,6 +277,19 @@
         <label>Claude model <small>optional, e.g. opus, sonnet</small><input name="claudeModel" placeholder="CLI default" /></label>
         <label>Gemini model <small>optional, see <code>agy models</code></small><input name="agyModel" placeholder="CLI default" /></label>
       </div>
+      <label>Permissions <small>what Claude, ChatGPT and Grok may do on this PC when Duet runs them</small>
+        <select name="claudeAccess">
+          <option value="read">Read only: reads and searches; can't edit files or run commands</option>
+          <option value="edit">Edit files: edits the workspace, project folder and memory; no commands (ChatGPT: only inside them)</option>
+          <option value="ask">Ask me: edits files, and asks in the chat before commands or other folders (ChatGPT can't ask: as Edit files)</option>
+          <option value="full">Full access: never asks. Only for jobs you trust</option>
+        </select>
+      </label>
+        <div class="cli-check-row"><button type="button" id="runCheck" class="ghost">Check CLIs</button><small class="muted-note">Saves the paths above, then checks each tool is installed and signed in.</small></div>
+        <div class="check-box" id="checkResult"></div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="chats">
+        <p class="pane-note">How a conversation runs: rounds, time limits, the project folder and the helpers around the message box.</p>
       <div class="two">
         <label>Default critique rounds<input name="defaultRounds" type="number" min="0" max="10" /></label>
         <label title="A model that keeps working (thinking, writing a file) is never cut off by this; one that has gone silent is stopped so you can retry it.">Stop a model after this many minutes with no progress<input name="timeoutMin" type="number" min="1" max="120" /></label>
@@ -259,19 +298,29 @@
         <div class="field-row"><input name="projectDir" placeholder="none" /><button type="button" data-pick-folder="projectDir">Browse</button></div>
       </label>
       <div class="pref-grid">
-        <label class="check-inline pref-row"><input type="checkbox" id="notifyWhenDone" /> Notify me when a reply finishes while I'm in another window</label>
         <label class="check-inline pref-row"><input type="checkbox" id="autoTitles" /> Name new chats from the first reply</label>
+        <label class="check-inline pref-row"><input type="checkbox" id="suggestNext" /> Suggest my next message after a reply (Tab to use it)</label>
+        <div class="pref-row"><button type="button" id="openPrompts" class="small-btn">Saved prompts…</button><small class="muted-note">Reusable messages you start with / in the message box</small></div>
+      </div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="general">
+        <p class="pane-note">Notifications, the quick-ask shortcut, the tray and text size.</p>
+      <div class="pref-grid">
+        <div class="pref-row"><button type="button" id="openKeys" class="small-btn">Keyboard shortcuts…</button><small class="muted-note">Or press Ctrl+/ anywhere in Duet</small></div>
+        <label class="check-inline pref-row"><input type="checkbox" id="notifyWhenDone" /> Notify me when a reply finishes while I'm in another window</label>
         <div class="pref-row quick-row">
           <label class="check-inline pref-row"><input type="checkbox" id="quickAsk" /> Quick ask from anywhere with</label>
           <input id="quickKey" class="key-capture" readonly aria-label="Quick ask shortcut (click, then press the keys)" title="Click, then press the new shortcut" />
           <small class="muted-note" id="quickKeyNote"></small>
         </div>
         <label class="check-inline pref-row"><input type="checkbox" id="keepInTray" /> Keep Duet running in the tray when I close the window</label>
-        <div class="pref-row"><button type="button" id="openPrompts" class="small-btn">Saved prompts…</button><small class="muted-note">Reusable messages you start with / in the message box</small></div>
         <div class="pref-row zoom-row"><span>Text size</span>
           <button type="button" id="zoomDown" aria-label="Smaller text">A−</button><output id="zoomVal">100%</output><button type="button" id="zoomUp" aria-label="Larger text">A+</button>
           <button type="button" id="zoomReset" class="ghost-link">Reset</button><small>Ctrl + and Ctrl − work anywhere</small></div>
       </div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="data">
+        <p class="pane-note">Back up and restore your chats, memories, artifacts and settings.</p>
       <div class="data-box" id="dataBox">
         <div class="update-line"><b>Your data</b><span id="dataCounts">…</span></div>
         <div class="update-actions">
@@ -287,6 +336,9 @@
         </div>
         <div class="auto-status" id="backupStatus"></div>
       </div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="updates">
+        <p class="pane-note">Duet updates itself in the background. Here is what changed in each version.</p>
       <div class="update-box" id="updateBox">
         <div class="update-line"><b>Duet <span id="appVersion"></span></b><span id="updateText">Checking…</span></div>
         <div class="update-actions">
@@ -296,11 +348,12 @@
           <button type="button" id="installUpdate" class="primary hidden">Restart and update</button>
         </div>
       </div>
-      <div class="check-box" id="checkResult"></div>
-      <div class="modal-actions">
-        <button type="button" id="runCheck" class="ghost">Check CLIs</button>
+        <div class="notes-box" id="patchNotes"></div>
+      </section>
+      <div class="modal-actions settings-foot">
+        <small class="muted-note">Save applies the Models and Chats fields. Switches take effect straight away.</small>
         <div class="spacer"></div>
-        <button value="cancel" class="ghost">Cancel</button>
+        <button type="button" class="ghost" id="cancelSettings">Cancel</button>
         <button value="save" id="saveSettings" class="primary">Save</button>
       </div>
     </form>
@@ -636,6 +689,7 @@
   <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="terminal-ui.js"></script>
   <script src="artifacts-ui.js"></script>
+  <script src="changelog.js"></script>
   <script src="updates-ui.js"></script>
   <script src="attach-ui.js"></script>
   <script src="qol-ui.js"></script>
@@ -643,6 +697,7 @@
   <script src="data-ui.js"></script>
   <script src="prompts-ui.js"></script>
   <script src="power-ui.js"></script>
+  <script src="allow-ui.js"></script>
   <script src="limits-ui.js"></script>
   <script src="config-ui.js"></script>
   <script src="memory-loop-ui.js"></script>
@@ -650,5 +705,8 @@
   <script src="edit-ui.js"></script>
   <script src="shell-ui.js"></script>
   <script src="models-pick-ui.js"></script>
+  <script src="keys-ui.js"></script>
+  <script src="nav-ui.js"></script>
+  <script src="chat-tools-ui.js"></script>
 </body>
 </html>

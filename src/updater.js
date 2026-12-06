@@ -5,6 +5,14 @@ const { app } = require('electron');
 
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 
+/** The new version's release notes (GitHub sends HTML, sometimes one entry per version) as plain lines. */
+function notesText(notes) {
+  const raw = Array.isArray(notes) ? notes.map((n) => n?.note || '').join('\n') : String(notes || '');
+  return raw.replace(/<\/(p|li|h\d)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .split('\n').map((s) => s.replace(/^[-*•]\s*/, '').trim()).filter(Boolean).slice(0, 12);
+}
+
 function createUpdater({ emit, getSettings }) {
   const state = { status: 'idle', version: require('../package.json').version, available: null, percent: 0, error: null, checkedAt: null, supported: app.isPackaged };
   const push = () => emit({ type: 'update-status', update: { ...state } });
@@ -21,9 +29,9 @@ function createUpdater({ emit, getSettings }) {
 
   autoUpdater.on('checking-for-update', () => { state.status = 'checking'; state.error = null; push(); });
   autoUpdater.on('update-not-available', () => { state.status = 'current'; state.checkedAt = Date.now(); push(); });
-  autoUpdater.on('update-available', (info) => { state.status = 'downloading'; state.available = info.version; state.percent = 0; state.checkedAt = Date.now(); push(); });
+  autoUpdater.on('update-available', (info) => { state.status = 'downloading'; state.available = info.version; state.notes = notesText(info.releaseNotes); state.percent = 0; state.checkedAt = Date.now(); push(); });
   autoUpdater.on('download-progress', (p) => { state.percent = Math.round(p.percent || 0); push(); });
-  autoUpdater.on('update-downloaded', (info) => { state.status = 'ready'; state.available = info.version; state.percent = 100; push(); });
+  autoUpdater.on('update-downloaded', (info) => { state.status = 'ready'; state.available = info.version; state.notes = notesText(info.releaseNotes) || state.notes; state.percent = 100; push(); });
   autoUpdater.on('error', (err) => {
     state.status = 'error';
     // No internet or GitHub unreachable is common and harmless: it tries again later.

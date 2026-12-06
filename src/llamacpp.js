@@ -166,7 +166,7 @@ class LlamaCpp {
     const text = r.out + r.err;
     const f = {
       loadMode: /--load-mode/.test(text), mlock: /--mlock\b/.test(text), fit: /--fit\b/.test(text), cpuMoe: /--n-cpu-moe/.test(text),
-      noUi: /--no-ui\b/.test(text), jinja: /--jinja/.test(text), ok: /--ctx-size|-c,/.test(text),
+      noUi: /--no-ui\b/.test(text), jinja: /--jinja/.test(text), ok: /--ctx-size|-c,/.test(text), kvUnified: /--kv-unified/.test(text),
     };
     const v = /version:\s*([^\r\n]+)/.exec((await run(exe, ['--version'], { timeout: 20000 })).err + '') || null;
     f.version = v ? v[1].trim() : null;
@@ -210,6 +210,7 @@ class LlamaCpp {
           main = find(new RegExp(`^llama-${rel.tag_name}-bin-win-cuda-${v}-${arch}\\.zip$`));
           cudart = find(new RegExp(`^cudart-llama-bin-win-cuda-${v}-${arch}\\.zip$`));
           backend = `CUDA ${v}`;
+          if (!cudart) continue; // still uploading (no CUDA runtime yet): use the build before it
         }
       }
       if (!main) { main = find(new RegExp(`^llama-${rel.tag_name}-bin-win-vulkan-${arch}\\.zip$`)); backend = 'Vulkan'; }
@@ -351,9 +352,13 @@ class LlamaCpp {
     const f = await this.flags();
     const n = (v) => (v === '' || v == null || v === 'auto' || !Number.isFinite(Number(v)) ? null : Number(v));
     const a = ['-m', model.path, '--host', '127.0.0.1', '--port', String(port), '-c', String(Math.max(2048, n(s.localCtx) || 32768)),
-      // Two slots (sharing one context): a background job (reflection, choosing a name, reading in a new memory snapshot)
-      // runs in the second one instead of making your message wait. Measured: no slower, no more GPU memory.
-      '-np', String(Math.min(4, Math.max(1, n(s.llamaSlots) || 2)))];
+    ];
+    // Two slots sharing one context (--kv-unified): a background job (reflection, choosing a name, reading in a new
+    // memory snapshot) runs in the second instead of making your message wait. Without --kv-unified llama-server splits
+    // the context between the slots (each would get half), so older builds get one slot.
+    const slots = f.kvUnified ? Math.min(4, Math.max(1, n(s.llamaSlots) || 2)) : 1;
+    a.push('-np', String(slots));
+    if (slots > 1) a.push('--kv-unified');
     if (f.noUi) a.push('--no-ui');
     if (f.jinja) a.push('--jinja');
     if (model.mmproj && s.localVision !== false) a.push('--mmproj', model.mmproj);
@@ -377,7 +382,17 @@ class LlamaCpp {
    * Makes sure llama-server is running the model with the current settings: starts it, or restarts it if a
    * load setting changed. Returns its address.
    */
-  async ensure(name) {
+  /** Calls take turns: two at once could start two servers. */
+  ensure(name) {
+    const run = (this.ensureChain || Promise.resolve()).catch(() => {}).then(() => this.ensureNow(name));
+    this.ensureChain = run.catch(() => {});
+    return run;
+  }
+  /** A request is running: the keep-loaded timer must not stop the server under it. */
+  begin() { this.busy = (this.busy || 0) + 1; clearTimeout(this.idle); }
+  end() { this.busy = Math.max(0, (this.busy || 0) - 1); if (!this.busy) this.touch(); }
+
+  async ensureNow(name) {
     if (this.starting) await this.starting.catch(() => {});
     const model = this.resolve(name);
     if (!model) throw new LlamaError(`The model "${name}" wasn't found.`, { hint: 'Pick one in Models → Local models, or download one from Hugging Face.' });
@@ -393,9 +408,11 @@ class LlamaCpp {
   }
 
   async start(model, sig) {
+    this.stopRequested = false;
     const port = Number(this.s().llamaPort) || await freePort(8079);
     const args = await this.args(model, port);
     const before = (await this.gpuUsedMiB()).used;
+    if (this.stopRequested) throw new LlamaError('Stopped.', { hint: 'aborted' });
     try { if (fs.statSync(this.logFile).size > 8 * 2 ** 20) fs.rmSync(this.logFile, { force: true }); } catch { /* none */ }
     const out = fs.openSync(this.logFile, 'a');
     fs.writeSync(out, `\n---- ${new Date().toISOString()} ${this.exe()} ${args.join(' ')}\n`);
@@ -405,13 +422,18 @@ class LlamaCpp {
     this.proc = child; this.port = port; this.sig = sig; this.model = model; this.ready = false; this.vram = 0;
     try { fs.mkdirSync(this.home, { recursive: true }); fs.writeFileSync(this.pidFile, JSON.stringify({ pid: child.pid, exe: this.exe() })); } catch { /* best-effort */ }
     let exited = null;
-    child.once('exit', (code) => { exited = code ?? -1; if (this.proc === child) { this.proc = null; this.ready = false; this.port = null; this.model = null; } try { fs.rmSync(this.pidFile, { force: true }); } catch { /* gone */ } });
+    child.once('exit', (code) => {
+      exited = code ?? -1;
+      if (this.proc === child) { this.proc = null; this.ready = false; this.port = null; this.model = null; }
+      try { if (JSON.parse(fs.readFileSync(this.pidFile, 'utf8')).pid === child.pid) fs.rmSync(this.pidFile, { force: true }); } catch { /* gone */ }
+    });
     child.once('error', (e) => { exited = e.message; });
     // A big model can take minutes to load (reading 40 GB from disk); /health says 503 until it's ready.
     const deadline = Date.now() + 15 * 60000;
     while (Date.now() < deadline) {
       await sleep(400);
       if (exited != null) {
+        if (this.stoppedChild === child) throw new LlamaError('Stopped.', { hint: 'aborted' });
         const tail = logTail(this.logFile, 30);
         const oom = /out of memory|cudaMalloc failed|failed to allocate|CUDA error/i.test(tail);
         throw new LlamaError(oom ? 'llama.cpp stopped while loading the model: the graphics card ran out of memory.' : 'llama.cpp stopped while loading the model.', {
@@ -434,15 +456,17 @@ class LlamaCpp {
     if (ka === '-1' || !m) { this.expires = null; return; }
     const ms = Number(m[1]) * { s: 1e3, m: 6e4, h: 36e5 }[m[2]];
     this.expires = Date.now() + ms;
-    this.idle = setTimeout(() => { this.stop().catch(() => {}); }, ms);
+    this.idle = setTimeout(() => { if (this.busy) this.touch(); else this.stop().catch(() => {}); }, ms);
     this.idle.unref?.();
   }
 
   async stop() {
     clearTimeout(this.idle);
     this.expires = null;
+    this.stopRequested = true; // a start still preparing gives up instead of spawning
     const child = this.proc;
     if (!child) return false;
+    this.stoppedChild = child;
     this.proc = null; this.ready = false;
     if (child.exitCode == null) {
       if (process.platform === 'win32') await run('taskkill', ['/PID', String(child.pid), '/T', '/F']);
@@ -450,7 +474,7 @@ class LlamaCpp {
       for (let i = 0; i < 50 && child.exitCode == null; i++) await sleep(100);
     }
     this.port = null; this.model = null; this.sig = null;
-    try { fs.rmSync(this.pidFile, { force: true }); } catch { /* gone */ }
+    try { if (JSON.parse(fs.readFileSync(this.pidFile, 'utf8')).pid === child.pid) fs.rmSync(this.pidFile, { force: true }); } catch { /* gone */ }
     return true;
   }
   /** For app quit: stops the server without waiting. */
@@ -531,7 +555,14 @@ class LlamaCpp {
       }
       if (last != null) for (let x = last - 1; x > Math.max(-1, last - 3); x--) { const r = await measure(x); if (!good(r, best)) break; }
     } else {
-      for (const v of [L + 1, Math.round(L * 0.75), Math.round(L * 0.5), Math.round(L * 0.25), 0]) { const r = await measure(v); if (good(r, null)) break; }
+      // Most layers on the GPU first; keep going while it gets faster (one that spills into shared memory is slow).
+      let bestW = 0;
+      for (const v of [L + 1, Math.round(L * 0.85), Math.round(L * 0.7), Math.round(L * 0.5), Math.round(L * 0.25), 0]) {
+        const r = await measure(v);
+        if (r.failed) continue;
+        if (r.writeTps < bestW * 0.9) break; // slower than one already measured: fewer layers won't help
+        bestW = Math.max(bestW, r.writeTps);
+      }
     }
     // Fastest writing among settings that read prompts at least 75% as fast as the best reader.
     const fits = results.filter((r) => good(r, null) && r.writeTps >= Math.max(...results.filter((x) => !x.failed).map((x) => x.writeTps)) * 0.6);
@@ -629,7 +660,8 @@ async function downloadParallel(url, dest, total, { signal, onProgress, connecti
   const worker = async () => {
     while (queue.length && !failure) {
       const c = queue.shift();
-      for (let attempt = 1; c.start + c.done <= c.end; attempt++) {
+      for (let attempt = 1, lastDone = c.done; c.start + c.done <= c.end; attempt++) {
+        if (c.done > lastDone) { attempt = 1; lastDone = c.done; } // it made progress: count afresh
         if (signal?.aborted) { failure = new LlamaError('Stopped.', { hint: 'aborted' }); return; }
         try {
           // Hugging Face sends each request on to its CDN with a signed link that expires: start from the original
@@ -649,8 +681,8 @@ async function downloadParallel(url, dest, total, { signal, onProgress, connecti
           }
         } catch (e) {
           if (signal?.aborted) { failure = new LlamaError('Stopped.', { hint: 'aborted' }); return; }
-          if (attempt >= 6) { failure = new LlamaError(`Download failed: ${e.message}`); return; }
-          await sleep(1000 * attempt);
+          if (attempt >= 10) { failure = new LlamaError(`Download failed: ${e.message}`, { hint: 'Click Download again to carry on where it stopped.' }); return; }
+          await sleep(Math.min(15000, 1000 * 1.6 ** attempt)); // about two minutes in all before giving up
         }
       }
     }

@@ -169,4 +169,4 @@ $('#tuneBtn').onclick = async () => {
 };
 
 // A job that was running when the panel opened again.
-$('#openModels')?.addEventListener('click', async () => { const j = await api.llama.job().catch(() => null); if (j) llProgress({ job: j.kind, ...j }); });
+$('#openModels')?.addEventListener('click', async () => { const j = await api.llama.job().catch(() => null); if (j) { const { row, ...rest } = j; llProgress({ job: j.kind, ...rest }); } });

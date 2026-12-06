@@ -74,6 +74,13 @@ button, input, select, textarea { font-family: inherit; }
 
 /* ---------- header: chat title + signal strip ---------- */
 .main-top { height: 56px; gap: 16px; padding: 0 150px 0 22px; border-bottom: 1px solid var(--border); background: rgba(18, 20, 23, 0.55); }
+/* Running as Administrator: an amber line along the top edge and a badge beside the window buttons. */
+:root { --admin: #f2b233; }
+body.is-admin::after { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 2px; background: var(--admin); z-index: 10000; pointer-events: none; }
+.admin-badge { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px 0 8px; border-radius: 12px;
+  font-family: var(--ui); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; color: var(--admin);
+  background: rgba(242, 178, 51, 0.12); border: 1px solid rgba(242, 178, 51, 0.45); -webkit-app-region: no-drag; cursor: default; }
+.admin-badge.hidden { display: none; }
 .chat-title { font-family: var(--ui); font-size: 14px; color: var(--text); max-width: 220px; flex: none; }
 .scope { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; -webkit-app-region: no-drag; }
 .ch {
@@ -765,3 +772,121 @@ button.ml-tag { cursor: pointer; }
 .li-add:hover { color: var(--text); border-color: var(--text-2); }
 .li-tagform { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .li-tagform input { width: 150px; padding: 3px 8px !important; font-size: 12px !important; }
+
+/* ---------- Settings: tabs like the Models panel ---------- */
+.settings-modal { width: min(780px, 94vw); height: min(760px, 90vh); }
+.settings-wrap { display: flex; flex-direction: column; height: 100%; }
+.settings-wrap .brain-head { padding: 20px 24px 0; }
+.settings-modal .s-pane { display: flex; flex-direction: column; gap: 14px; }
+.settings-modal .s-pane.hidden { display: none; }
+.settings-modal .s-pane > .pane-note { margin: 0 0 2px; color: var(--muted); }
+.settings-modal .models-entry { margin: 0; }
+.settings-modal .tabs button { position: relative; }
+.tab-dot { position: absolute; top: 7px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.tab-dot.hidden { display: none; }
+.cli-check-row { display: flex; align-items: center; gap: 12px; }
+.cli-check-row button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 9px; padding: 7px 14px; font-size: 13.5px; white-space: nowrap; }
+.cli-check-row button:hover { background: var(--surface-2); }
+.settings-foot { flex: none; margin: 0; padding: 12px 24px 16px; border-top: 1px solid var(--border); background: #1a1d21; border-radius: 0 0 12px 12px; }
+.settings-foot .muted-note { color: var(--muted); font-size: 12px; }
+
+/* Patch notes (Settings → Updates) */
+.notes-box { display: flex; flex-direction: column; gap: 10px; }
+.note-ver { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px 6px; background: rgba(255, 255, 255, 0.015); }
+.note-ver header { display: flex; align-items: baseline; gap: 10px; }
+.note-ver header b { font-family: var(--ui); font-weight: 600; font-size: 14px; color: var(--text); }
+.note-date { margin-left: auto; color: var(--muted); font-size: 12px; }
+.note-tag { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border-strong); color: var(--text-2); }
+.note-ver.current { border-color: var(--border-strong); }
+.note-ver.coming { border-color: rgba(111, 191, 138, 0.45); background: rgba(111, 191, 138, 0.06); }
+.note-ver.coming .note-tag { color: var(--ok); border-color: rgba(111, 191, 138, 0.45); }
+.note-ver ul { margin: 6px 0 4px; padding-left: 18px; color: var(--text-2); font-size: 13.5px; line-height: 1.55; }
+.note-ver li { margin: 2px 0; }
+.note-ver .muted-note { margin: 6px 0 6px; font-size: 13px; }
+.settings-modal #openPrompts { margin-right: 10px; }
+/* Search words in the open chat (sidebar search). */
+::highlight(duet-search) { background-color: rgba(85, 195, 236, 0.35); color: inherit; }
+/* "Always allow" rules of the open chat (header button + menu). */
+.allow-btn { color: var(--admin, #f2b233); }
+.allow-menu .allow-rule { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; font-size: 13px; color: var(--text-2); }
+.allow-menu .allow-rule span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.allow-menu .allow-rule b { color: var(--text); font-weight: 600; margin-right: 4px; }
+.allow-menu .allow-rule .allow-x { flex: none; width: 24px; height: 24px; padding: 0; justify-content: center; font-size: 16px; color: var(--muted); }
+.allow-menu .allow-rule .allow-x:hover { color: var(--text); }
+
+/* ---------- header that fits: when room runs out, button labels go first, then each model panel shrinks to its name ---------- */
+.main-top { container: top / inline-size; }
+.ch { container-type: inline-size; min-width: 0; }
+@container top (max-width: 760px) {
+  #exportBtn span { display: none; }
+  .chat-title { max-width: 160px; }
+}
+@container top (max-width: 720px) {
+  #folderName, .al-word { display: none; }
+  .chat-title { max-width: 120px; }
+}
+/* A narrow panel: just the name, lit while the model works; the state is in the tooltip. */
+@container (max-width: 98px) {
+  .ch-trace, .ch-state { display: none; }
+  .ch-name { grid-column: 1 / -1; grid-row: 1 / -1; justify-self: center; min-width: 0; max-width: 100%; }
+  .ch.on .ch-name { text-shadow: 0 0 6px currentColor; }
+}
+/* A very narrow panel: a dot in the model's colour, bright while it works. */
+@container (max-width: 44px) {
+  .ch-name { font-size: 0; overflow: visible; text-shadow: none !important; }
+  .ch-name::before { content: ""; display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--ch-color, var(--muted)); opacity: 0.45; }
+  .ch.on .ch-name::before { opacity: 1; box-shadow: 0 0 6px var(--ch-color); }
+}
+.ch[data-ch="claude"] { --ch-color: var(--claude-hi); }
+.ch[data-ch="gemini"] { --ch-color: var(--gemini-hi); }
+.ch[data-ch="chatgpt"] { --ch-color: var(--chatgpt-hi); }
+.ch[data-ch="grok"] { --ch-color: var(--grok-hi); }
+.ch[data-ch="local"] { --ch-color: var(--local-hi); }
+/* Keyboard shortcuts (Ctrl+/). */
+.keys-modal { width: min(640px, 94vw); }
+.keys-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; }
+.keys-list h3 { margin: 6px 0 6px; font-family: var(--ui); font-size: 13px; font-weight: 600; color: var(--text); }
+.keys-list dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: baseline; }
+.keys-list dt { white-space: nowrap; color: var(--muted); font-size: 12px; }
+.keys-list dd { margin: 0; color: var(--text-2); font-size: 13px; }
+.keys-list kbd { font-family: var(--mono, Consolas), monospace; font-size: 11.5px; color: var(--text); background: var(--screen); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+@media (max-width: 700px) { .keys-list { grid-template-columns: 1fr; } }
+/* Reordering pinned chats by dragging. */
+.chat-item.dragging { opacity: 0.45; }
+.chat-item.drop-before { box-shadow: inset 0 2px 0 var(--gemini-hi); }
+.chat-item.drop-after { box-shadow: inset 0 -2px 0 var(--gemini-hi); }
+/* A chat waiting for you to allow or decline a step. */
+.chat-item .needs-ok { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--admin, #f2b233); color: #1a1408; font-style: normal; font-weight: 700; font-size: 11px; line-height: 1; }
+/* Keyboard in the chat list (nav-ui.js). */
+.chat-item:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset: -2px; color: var(--text); }
+.chat-item:focus-visible .pin, .chat-item:focus-visible .del { opacity: 1; }
+/* "Latest": back to the bottom of a long chat; the dot means something new arrived below. */
+.jump-latest { position: sticky; bottom: 14px; display: flex; align-items: center; gap: 6px; width: max-content; margin: -38px auto 0; padding: 6px 12px 6px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-2); font: inherit; font-size: 12.5px; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); z-index: 3; }
+.jump-latest:hover { color: var(--text); }
+.jump-latest:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset: 2px; }
+.jump-latest.hidden { display: none; }
+.jump-latest.new::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--local-hi); }
+#termGo { flex: none; white-space: nowrap; padding: 3px 10px; font-size: 12px; }
+/* Message times, shown when you point at a message (chat-tools-ui.js). */
+.user-msg .msg-at { align-self: flex-end; margin: 0 10px 6px 0; font-size: 11.5px; color: var(--muted); opacity: 0; transition: opacity 0.12s; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.user-msg:hover .msg-at, .user-msg:focus-within .msg-at { opacity: 1; }
+.msg-head .at { margin-left: auto; font-size: 11.5px; color: var(--muted); opacity: 0; transition: opacity 0.12s; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.msg-head .at + .time { margin-left: 8px; }
+.msg:hover .msg-head .at, .d-entry:hover .msg-head .at { opacity: 1; }
+/* Copy on a debate message. */
+.msg-head .d-copy { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 1px 6px; border-radius: 6px; opacity: 0; }
+.d-entry:hover .d-copy, .d-copy:focus-visible { opacity: 1; }
+.msg-head .d-copy:hover { color: var(--text); background: var(--surface-2); }
+/* Unread: a reply finished while you were in another chat. */
+.chat-item.unread .name { color: var(--text); font-weight: 600; }
+.chat-item .unread-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--gemini-hi); }
+/* Find in chat (Ctrl+F). */
+.find-bar { position: absolute; top: 64px; right: 24px; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.find-bar.hidden { display: none; }
+.find-bar input { width: 200px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
+.find-bar .find-count { min-width: 64px; text-align: right; margin-right: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.find-bar.none .find-count { color: var(--error, #e5686b); }
+.find-bar .icon-btn { padding: 5px; }
+.find-bar .icon-btn:hover { color: var(--text); background: var(--surface-2); }
+::highlight(duet-find) { background-color: rgba(229, 166, 64, 0.32); color: inherit; }
+::highlight(duet-find-current) { background-color: rgba(229, 166, 64, 0.85); color: #16130d; }

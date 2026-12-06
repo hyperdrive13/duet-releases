@@ -63,7 +63,10 @@ async function saveServerSettings(values) {
 /** Ollama processes on this PC, from its own install folder only (never another app's llama.cpp). */
 async function ollamaProcesses(installDir) {
   if (process.platform !== 'win32' || !installDir) return [];
-  const ps = `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${installDir.replace(/'/g, "''")}', 'OrdinalIgnoreCase') } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`;
+  // Only Ollama's own programs, and only inside its folder (with a separator, so "Ollama2" doesn't match): a
+  // package-manager shim folder (scoop, Chocolatey) holds many other programs.
+  const dir = installDir.replace(/[\\/]+$/, '') + '\\';
+  const ps = `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${dir.replace(/'/g, "''")}', 'OrdinalIgnoreCase') -and @('ollama.exe','ollama app.exe','llama-server.exe','ollama_llama_server.exe') -contains $_.Name.ToLower() } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }`;
   const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]);
   return r.out.split(/\r?\n/).filter(Boolean).map((l) => { const [pid, name] = l.split('|'); return { pid: Number(pid), name }; });
 }
