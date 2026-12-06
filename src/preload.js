@@ -98,6 +98,10 @@ contextBridge.exposeInMainWorld('duet', {
     remove: (id) => ipcRenderer.invoke('artifacts:delete', id),
     saveAs: (id, v) => ipcRenderer.invoke('artifacts:saveAs', { id, v }),
   },
+  liveUi: {
+    set: (name, on) => ipcRenderer.invoke('liveui:set', { name, on }),
+    list: () => ipcRenderer.invoke('liveui:list'),
+  },
   code: {
     root: (chatId) => ipcRenderer.invoke('code:root', chatId),
     pickRoot: (current) => ipcRenderer.invoke('code:pickRoot', current),

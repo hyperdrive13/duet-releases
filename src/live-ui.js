@@ -40,13 +40,20 @@ class LiveUI {
     } catch (e) { return { ok: false, error: String(e.message || e) }; }
   }
 
+  /** A style patch is a <style data-duet-patch> at the end of <head>: it wins ties with Duet's own rules (as the last
+   *  stylesheet) and the model can see it in the page. Removing or switching it off removes the element. */
   async applyCss(name) {
-    const wc = this.wc();
-    if (!wc) return;
-    const old = this.cssKeys.get(name);
-    if (old) { try { await wc.removeInsertedCSS(old); } catch { /* reloaded */ } this.cssKeys.delete(name); }
+    if (!this.wc()) return;
     const p = this.patches[name];
-    if (p && p.kind === 'css' && p.on && this.on()) this.cssKeys.set(name, await wc.insertCSS(this.read(name)));
+    const css = p && p.kind === 'css' && p.on && this.on() ? this.read(name) : null;
+    const r = await this.exec(`const id = ${JSON.stringify('duet-patch-' + name)};
+      let el = document.getElementById(id);
+      if (${JSON.stringify(css)} === null) { el?.remove(); return 0; }
+      if (!el) { el = document.createElement('style'); el.id = id; el.dataset.duetPatch = ${JSON.stringify(name)}; }
+      el.textContent = ${JSON.stringify(css)};
+      document.head.appendChild(el); // (re)placed last
+      return 1;`);
+    if (!r.ok) throw new Error(r.error);
   }
 
   /** Every patch that is on, after each window load. */

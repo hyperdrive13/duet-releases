@@ -20,6 +20,23 @@ const loopLib = require('./memory-loop');
 const HOME = process.env.USERPROFILE || process.env.HOME || '';
 const TYPES = ['user', 'feedback', 'project', 'reference'];
 const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' };
+// How every model drives Duet itself (ctl.js). Kept the same from one message to the next, so it stays cached.
+const CTL_GUIDE = () => {
+  let src = '';
+  try { const su = require('./selfupdate'); if (su.available()) src = su.appDir(); } catch { /* no source */ }
+  return `## Controlling Duet\n\n` +
+    `You run inside Duet with full access to this PC, and you can also drive Duet itself with the \`duetctl\` command in your ` +
+    `terminal (PowerShell or cmd). Use it when the user asks you to change Duet, build something in it, or show them something:\n\n` +
+    `- \`duetctl help\`: every tool and option. \`duetctl status\`: what Duet is running.\n` +
+    `- \`duetctl ui css --name compact-chat --code @style.css\`, \`duetctl ui js --name my-button --code @button.js\`: restyle or extend Duet's window live ` +
+    `(scripts run in the page and on every load; make them remove their old element by id first). \`duetctl ui eval --code "return document.title"\` inspects the page. ` +
+    `\`duetctl ui list\`, \`disable\`, \`remove --name x\`. The user sees each change with an Undo.\n` +
+    `- \`duetctl artifact save --id my-tool --title "My tool" --path page.html\`: opens an interactive page in the artifact panel (list, read, open too).\n` +
+    `- \`duetctl code open --file src\\\\app.js --line 42\`: shows a file to the user in the Code panel. \`duetctl panel open --name terminal\` (code, artifacts, memory, models, matrix, evolution, usage, settings).\n` +
+    `- \`duetctl settings get\` / \`settings set --key k --value v\`, \`duetctl chats list\` / \`chats read --id current\`, \`duetctl memory search --query "…"\`, \`duetctl toast --text "…"\`.\n` +
+    (src ? `- Permanent changes to Duet: edit its source at ${src} (a git repo), then \`duetctl self_update build --message "…"\` and \`duetctl self_update apply\` (Duet restarts; it rolls back if the new version won't start).\n` : '') +
+    `Pass code through a file (\`--code @patch.js\`) or a pipe (\`... | duetctl ui js --name x --code @-\`): double quotes inside a command-line value can be lost on the way to Duet.\n\n`;
+};
 const CONTEXT_BUDGET = 20000; // bytes for Gemini: agy caps a rule file at 24 KB
 const CONTEXT_BUDGET_BIG = 90000; // bytes for the others (every memory fits)
 
@@ -1316,6 +1333,7 @@ class Brain {
       `- In a debate, save only facts about the user or their work, never opinions about the other model.\n\n` +
       `## Skills\n\nSkills from ${other} and Duet are installed in this workspace next to your own; use them when they fit.\n\n` +
       require('./artifacts').ARTIFACT_GUIDE + '\n' +
+      (this.ctlAvailable ? CTL_GUIDE() : '') +
       `## Memories\n`; // no count here: it would change the start of the briefing with every new memory
     // Compact, and in a stable order (oldest first, so a new memory goes at the end): models that cache what they
     // have read (llama.cpp, Claude) reuse everything before the first change instead of reading it all again.

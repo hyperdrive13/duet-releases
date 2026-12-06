@@ -115,7 +115,7 @@ function codexLimits(sessionId, home) {
  * One `codex exec` turn.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDelta, onLimits, signal, fullAccess = false }) {
+function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDelta, onLimits, signal, fullAccess = false, env: extraEnv = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Codex CLI not found.', { hint: 'Install it (`npm install -g @openai/codex`) or set its path in Settings.' }));
     const q = quoter(exe);
@@ -136,7 +136,7 @@ function runCodex({ exe, prompt, sessionId, model, effort, cwd, timeoutMs, onDel
       stdin = prompt;
     }
     let child;
-    try { child = spawn(q(exe), args.map(q), { cwd, env: cleanEnv(), windowsHide: true, shell: isScript(exe) }); }
+    try { child = spawn(q(exe), args.map(q), { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, shell: isScript(exe) }); }
     catch (err) { return reject(new CliError(`Could not start Codex: ${err.message}`)); }
 
     let buf = '', stderr = '', text = '', sid = sessionId || null, usage = null, failure = null, finished = false;
@@ -190,11 +190,11 @@ function grokError(text) {
  * One Grok turn over ACP: initialize, authenticate, load (or start) the session, send the prompt.
  * @returns {Promise<{text: string, sessionId: string|null, usage: object|null}>}
  */
-function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal, fullAccess = false }) {
+function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signal, fullAccess = false, env: extraEnv = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Grok Build not found.', { hint: 'Install it (`irm https://x.ai/cli/install.ps1 | iex` in PowerShell) or set its path in Settings.' }));
     const q = quoter(exe);
-    const env = cleanEnv();
+    const env = { ...cleanEnv(), ...(extraEnv || {}) };
     if (model) env.GROK_DEFAULT_MODEL = model;
     let child;
     try { child = spawn(q(exe), ['--no-auto-update', 'agent', 'stdio'], { cwd, env, windowsHide: true, shell: isScript(exe) }); }

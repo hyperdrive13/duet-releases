@@ -48,7 +48,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 nativeTheme.themeSource = 'dark';
 
-let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory, liveUi;
+let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory, liveUi, ctl;
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -1157,6 +1157,22 @@ app.whenReady().then(() => {
   liveUi = new (require('./live-ui').LiveUI)({ dir: path.join(brain.dir, 'ui'), getWin: () => win, getSettings: () => store.settings,
     onChange: () => emit({ type: 'live-ui-changed' }) });
   brain.liveUi = liveUi;
+  // Any model's UI change shows a notice with Undo (it switches that patch off).
+  const liveRun = liveUi.run.bind(liveUi);
+  liveUi.run = async (a = {}, by = 'local') => {
+    const r = await liveRun(a, by);
+    if (!r.exitCode && ['css', 'js', 'enable', 'disable', 'remove'].includes(a.action)) emit({ type: 'live-ui-by', by, action: a.action, name: a.name });
+    return r;
+  };
+  ipcMain.handle('liveui:set', (_e, { name, on }) => liveUi.set(name, on).then((r) => { if (r?.reloadNeeded) liveUi.reload(); return r; }).catch((e) => ({ ok: false, error: e.message })));
+  ipcMain.handle('liveui:list', () => liveUi.list());
+  // duetctl: every model (and you) can drive Duet from a terminal; see ctl.js and ctl-tools.js.
+  try {
+    ctl = new (require('./ctl').Ctl)({ dataDir: app.getPath('userData'), log: (l) => console.log(l),
+      tools: require('./ctl-tools').makeTools({ liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, providers: require('./providers'), version: () => app.getVersion() }) });
+    ctl.install();
+    ctl.start().then(() => { brain.ctlAvailable = true; try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ } }).catch((e) => console.error('duetctl server failed', e.message));
+  } catch (e) { console.error('duetctl setup failed', e.message); }
   win.webContents.on('did-finish-load', () => { liveUi.applyAll().catch(() => {}); });
   const uiTrouble = (why) => { if (liveUi.onWindowTrouble(why)) setTimeout(() => { try { win.webContents.reload(); } catch { /* closed */ } }, 500); };
   win.webContents.on('render-process-gone', (_e, d) => { if (d?.reason !== 'clean-exit' && d?.reason !== 'killed') uiTrouble('crashed'); });
@@ -1225,7 +1241,7 @@ app.on('second-instance', () => showMain());
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { llama?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
 process.on('exit', () => { try { llama?.stopNow(); } catch { /* gone */ } });
 
 app.on('before-quit', (e) => {

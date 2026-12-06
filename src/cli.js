@@ -116,7 +116,7 @@ function friendlyClaudeError(text) {
  * Run one `claude -p` turn.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, onLimits, onPhase, signal, fullAccess = false }) {
+function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, onLimits, onPhase, signal, fullAccess = false, env: extraEnv = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Claude CLI not found.', { hint: 'Set its path in Settings.' }));
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
@@ -129,7 +129,7 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs
     const isScript = /\.(cmd|bat)$/i.test(exe);
     // A .cmd runs through cmd.exe, which splits on spaces, so paths like a project folder need quotes.
     const q = (a) => (isScript && /[\s&()^|<>]/.test(a) ? `"${a}"` : a);
-    const child = spawn(q(exe), args.map(q), { cwd, env: cleanEnv(), windowsHide: true, shell: isScript });
+    const child = spawn(q(exe), args.map(q), { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, shell: isScript });
     let buf = '', stderr = '', streamed = '', lastAssistant = '', result = null, sid = sessionId || null;
     let finished = false;
 
@@ -241,7 +241,7 @@ const AGY_ARG_LIMIT = 24000;
  * Run one `agy -p` turn inside a pseudo-terminal.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, signal, fullAccess = false }) {
+function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, onDelta, signal, fullAccess = false, env: extraEnv = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Antigravity CLI (agy) not found.', { hint: 'Set its path in Settings.' }));
 
@@ -265,7 +265,7 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
     let term;
     try {
       // Very wide terminal so ConPTY never hard-wraps a long JSON line.
-      term = pty.spawn(exe, args, { name: 'xterm-256color', cols: 30000, rows: 200, cwd, env: cleanEnv() });
+      term = pty.spawn(exe, args, { name: 'xterm-256color', cols: 30000, rows: 200, cwd, env: { ...cleanEnv(), ...(extraEnv || {}) } });
     } catch (err) {
       return reject(new CliError(`Could not start agy: ${err.message}`));
     }

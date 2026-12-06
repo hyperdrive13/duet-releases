@@ -157,7 +157,7 @@ api.onTurnEvent((ev) => {
   if (ev.type !== 'artifacts-changed') return;
   refreshArtifacts().then(() => {
     const first = ev.saved?.[0];
-    if (first && ev.chatId === state.currentId) openArtifact(first.id, first.version);
+    if (first && (!ev.chatId || ev.chatId === state.currentId)) openArtifact(first.id, first.version);
   });
 });
 

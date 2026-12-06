@@ -291,6 +291,7 @@ class TurnRunner {
       addDirs: [this.settings.projectDir, this.useBrain ? this.brain.dir : null].filter(Boolean),
       timeoutMs: (Number(this.settings.timeoutMin) || 10) * 60000,
       fullAccess: this.settings[`${model}FullAccess`] !== false,
+      env: { DUET_MODEL: model, DUET_CHAT: this.chat.id }, // duetctl says which model changed Duet
       signal: this.abort.signal,
       onDelta: (text) => { entry.text += text; this.send('delta', { entryId: entry.id, text }); },
       onLimits: (l) => { this.limits?.update(model, l); this.emit({ type: 'limits-changed' }); },
