@@ -1227,9 +1227,11 @@ function registerRest() {
     const t0 = Date.now();
     try {
       const r = await local.chatOnce({ messages: [{ role: 'user', content: 'Call probe_tool with word="duet" and number=42. Do not write anything else.' }], tools: [probe], role: 'head' });
-      const call = r.toolCalls[0];
+      // A call written as text counts when a turn would read it too (the same fallback the agent loop uses).
+      const textCall = r.toolCalls[0] ? null : require('./local').parseTextToolCalls(r.content, ['probe_tool'])[0] || null;
+      const call = r.toolCalls[0] || textCall;
       const ok = !!call && call.name === 'probe_tool' && call.args?.word === 'duet' && Number(call.args?.number) === 42;
-      const viaText = !call && /<tool_call>/.test(r.content);
+      const viaText = !!textCall;
       return { ok, viaText, call: call || null, content: String(r.content || '').slice(0, 800), ms: Date.now() - t0, usage: r.usage };
     } catch (e) { return { ok: false, error: e.message, hint: e.hint, ms: Date.now() - t0 }; }
   });

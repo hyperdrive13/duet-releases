@@ -214,8 +214,13 @@ function textToolPrompt(defs = TOOL_DEFS) {
     'After a call you will receive the result inside <tool_response></tool_response>. Then continue, or give your final answer.';
 }
 
-/** Pulls <tool_call>{...}</tool_call> blocks out of model text. */
-function parseTextToolCalls(text) {
+/**
+ * Pulls tool calls the model wrote as text out of its reply: <tool_call>{...}</tool_call> blocks, and (given the names
+ * of the tools this turn offers) the function form name(key="value", n=42) that the local model sometimes writes
+ * instead of a native call: bare, after "call", in backticks or in <tool_code>. Unknown names, prose and arguments
+ * that are not key=value pairs are never taken for a call.
+ */
+function parseTextToolCalls(text, known = null) {
   const calls = [];
   const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
   let m;
@@ -223,7 +228,71 @@ function parseTextToolCalls(text) {
     const j = safeJson(m[1].replace(/^```(json)?|```$/g, '').trim());
     if (j && j.name) calls.push({ id: `call_t${calls.length + 1}`, name: j.name, args: typeof j.arguments === 'string' ? safeJson(j.arguments) : j.arguments || {} });
   }
+  if (calls.length || !known?.length) return calls;
+  const names = [...new Set(known)].filter((n) => /^[A-Za-z_][\w-]*$/.test(n));
+  if (!names.length) return calls;
+  const call = new RegExp(`(?<![\\w.-])(${names.map((n) => n.replace(/-/g, '\\-')).join('|')})\\s*\\(`, 'g');
+  const s = String(text || '');
+  while ((m = call.exec(s))) {
+    const args = parseCallArgs(s, m.index + m[0].length);
+    if (!args) continue;
+    calls.push({ id: `call_t${calls.length + 1}`, name: m[1], args: args.args });
+    call.lastIndex = args.end;
+  }
   return calls;
+}
+
+/** key=value (or key: value) pairs from position i up to the closing parenthesis; null if anything else is there. */
+function parseCallArgs(s, i) {
+  const args = {};
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  const value = () => {
+    const q = s[i];
+    if (q === '"' || q === "'") {
+      let out = ''; i++;
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          const e = s[++i];
+          out += e === 'n' ? '\n' : e === 't' ? '\t' : e === 'r' ? '\r' : e === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 1, i + 5)) ? String.fromCharCode(parseInt(s.slice(i + 1, (i += 4) + 1), 16)) : e;
+        } else out += s[i];
+        i++;
+      }
+      if (s[i] !== q) return undefined;
+      i++; return out;
+    }
+    if (q === '{' || q === '[') {
+      const close = q === '{' ? '}' : ']';
+      let depth = 0, inStr = null, j = i;
+      for (; j < s.length; j++) {
+        const ch = s[j];
+        if (inStr) { if (ch === '\\') j++; else if (ch === inStr) inStr = null; continue; }
+        if (ch === '"' || ch === "'") inStr = ch;
+        else if (ch === q) depth++;
+        else if (ch === close && --depth === 0) break;
+      }
+      try { const v = JSON.parse(s.slice(i, j + 1)); i = j + 1; return v; } catch { return undefined; }
+    }
+    const lit = /^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|True|False|true|false|None|null)(?![\w.])/.exec(s.slice(i));
+    if (!lit) return undefined;
+    i += lit[0].length;
+    const t = lit[1];
+    return t === 'True' || t === 'true' ? true : t === 'False' || t === 'false' ? false : t === 'None' || t === 'null' ? null : Number(t);
+  };
+  ws();
+  while (i < s.length) {
+    const k = /^[A-Za-z_]\w*/.exec(s.slice(i));
+    if (!k) return null;
+    i += k[0].length; ws();
+    if (s[i] !== '=' && s[i] !== ':') return null;
+    i++; ws();
+    const v = value();
+    if (v === undefined) return null;
+    args[k[0]] = v; ws();
+    if (s[i] === ',') { i++; ws(); continue; }
+    if (s[i] === ')') return Object.keys(args).length ? { args, end: i + 1 } : null;
+    return null;
+  }
+  return null;
 }
 
 /** Removes reasoning and tool-call markup from text shown to the user. */
@@ -231,6 +300,7 @@ const cleanModelText = (t) => String(t || '')
   .replace(/<think>[\s\S]*?<\/think>/g, '')
   .replace(/<think>[\s\S]*$/, '')
   .replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '')
+  .replace(/<tool_code>[\s\S]*?(<\/tool_code>|$)/g, '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
@@ -1081,6 +1151,7 @@ class LocalModel {
     // toolset: a Toolbox set ({ defs, run }) with every tool this run may use. Without one (older callers), the
     // built-in tools (optionally limited by allowedTools) plus extraTools ({ defs, run(name, args, { id }) }).
     const toolDefs = toolset ? toolset.defs : [...TOOL_DEFS.filter((t) => !allowedTools || allowedTools.includes(t.name)), ...(extraTools?.defs || [])];
+    const toolNames = toolDefs.map((t) => t.name); // tool calls written as text are read only for these
     // 0 (or less) = no step limit: the anti-stuck guards below still stop loops.
     if (!(Number(maxSteps) > 0)) maxSteps = Infinity;
     const c = this.cfg();
@@ -1187,11 +1258,11 @@ class LocalModel {
         this.textTools.add(c.model);
         textMode = true;
         messages[0] = { role: 'system', content: sys() };
-        if (!parseTextToolCalls(r.content).length) { text = ''; onDelta?.('\u0000reset'); continue; }
+        if (!parseTextToolCalls(r.content, toolNames).length) { text = ''; onDelta?.('\u0000reset'); continue; }
       }
       let calls = r.toolCalls;
       let viaText = false;
-      if (!calls.length && c.tools !== 'off') { calls = parseTextToolCalls(r.content); viaText = calls.length > 0; }
+      if (!calls.length && c.tools !== 'off') { calls = parseTextToolCalls(r.content, toolNames); viaText = calls.length > 0; }
       if (!calls.length) return { text: cleanModelText(text), usage, steps: step, modelName: c.model };
       if (text && !text.endsWith('\n')) { text += '\n\n'; onDelta?.('\n\n'); }
       if (viaText) messages.push({ role: 'assistant', content: r.content });
