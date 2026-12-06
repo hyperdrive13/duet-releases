@@ -36,6 +36,27 @@ const TOOL_KIND = {
 };
 const SEGMENT_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Whether a shell command names the path q (best effort; the sandbox's data labels are the hard boundary).
+ * Matches the full path (also written with $env:VAR or %VAR%), its last two folders (sandbox\bin, brain\private),
+ * or, next to the word "duet", its own name when that name is distinctive (keys.json, evaluator, owner-auth.json).
+ * Generic names alone (bin, test, sync, private) never match: running duetctl from Duet\bin or the test suites
+ * from the source folder used to be refused.
+ */
+function shellNames(command, q) {
+  const env = (name, m) => process.env[name] ?? m;
+  const cmd = String(command || '').replace(/\$env:([a-z_][a-z0-9_]*)/gi, (m, n) => env(n, m)).replace(/%([a-z_][a-z0-9_]*)%/gi, (m, n) => env(n, m))
+    .toLowerCase().replace(/\//g, '\\');
+  q = String(q).toLowerCase();
+  if (cmd.includes(q)) return true;
+  const parts = q.split(/[\\/]+/).filter(Boolean);
+  const name = parts.at(-1) || '';
+  if (parts.length >= 2 && new RegExp(`(^|[\\\\\\s"'])${escapeRe(parts.slice(-2).join('\\'))}($|[\\\\\\s"';])`).test(cmd)) return true;
+  const distinctive = /[.\-]/.test(name) || name.length >= 9;
+  return distinctive && cmd.includes('duet') && new RegExp(`(^|[\\\\\\s"'])${escapeRe(name)}($|[\\\\\\s"';])`).test(cmd);
+}
+function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
 class Governance {
   constructor({ dir, protectedPaths = [], secretPaths = [], now = () => Date.now() }) {
     this.secretPaths = secretPaths.map((p) => path.resolve(p).toLowerCase());
@@ -72,10 +93,7 @@ class Governance {
   /** Paths a call would write (best effort for shell commands: any protected path named in the command). */
   touchesProtected(tool, args = {}, workspace) {
     if (tool === 'write_file' || tool === 'edit_file') return this.isProtected(path.resolve(workspace || '.', String(args.path || args.file || '')));
-    if (tool === 'run_command' || tool === 'job') {
-      const cmd = String(args.command || '').toLowerCase().replace(/\//g, '\\');
-      return this.protectedPaths.some((q) => cmd.includes(q) || cmd.includes(path.basename(q) + '\\') && cmd.includes('duet'));
-    }
+    if (tool === 'run_command' || tool === 'job') return this.protectedPaths.some((q) => shellNames(args.command, q));
     if (tool === 'galaxy' && args.action === 'use') return this.touchesProtected(String(args.tool || ''), args.args || {}, workspace);
     return false;
   }
@@ -85,10 +103,7 @@ class Governance {
     if (!this.secretPaths.length) return false;
     const inSecret = (p) => { const r = path.resolve(workspace || '.', String(p || '')).toLowerCase(); return this.secretPaths.some((q) => r === q || r.startsWith(q + path.sep)); };
     if (['read_file', 'list_dir', 'write_file', 'edit_file', 'search_files', 'grep'].includes(tool)) return inSecret(args.path || args.file || args.dir || args.root);
-    if (tool === 'run_command' || tool === 'job') {
-      const cmd = String(args.command || '').toLowerCase().replace(/\//g, '\\');
-      return this.secretPaths.some((q) => cmd.includes(q) || (cmd.includes(path.basename(q)) && cmd.includes('duet')));
-    }
+    if (tool === 'run_command' || tool === 'job') return this.secretPaths.some((q) => shellNames(args.command, q));
     if (tool === 'galaxy' && args.action === 'use') return this.touchesSecret(String(args.tool || ''), args.args || {}, workspace);
     return false;
   }
