@@ -884,19 +884,25 @@ class LocalModel {
       c.url = this.llama.url;
       this.llama.begin();
     }
-    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens }); }
+    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role }); }
     finally { if (c.kind === 'llamacpp') this.llama.end(); }
   }
 
-  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0 }) {
+  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null }) {
     const isOllama = c.kind === 'ollama';
     const url = isOllama ? `${c.url}/api/chat` : `${c.url}/v1/chat/completions`;
     // quick: small background jobs (a chat title) answer straight away, without thinking first.
     const think = noThink ? undefined : quick ? false : c.think;
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
-      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...(c.kind === 'polystrata' ? (think === false ? { reasoning_effort: 'none' } : {}) : openAiParams(c)), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
-    if (!isOllama && c.kind !== 'polystrata') applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
+      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+    if (!isOllama) applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
+    // PolyStrata takes thinking as reasoning_effort at the top level (the Matrix profile's value, or none when off).
+    if (c.kind === 'polystrata') {
+      const kw = body.chat_template_kwargs || {};
+      if (kw.reasoning_effort && !body.reasoning_effort) body.reasoning_effort = kw.reasoning_effort;
+      if (kw.enable_thinking === false || think === false) body.reasoning_effort = 'none';
+    }
     let r;
     try {
       r = await longPost(url, body, signal);
@@ -908,11 +914,11 @@ class LocalModel {
       const detail = await r.text();
       if (/does not support tools/i.test(detail) && tools) {
         // Model can't use tools: answer without them.
-        return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink }).then((x) => ({ ...x, noTools: true }));
+        return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role }).then((x) => ({ ...x, noTools: true }));
       }
       // Thinking switched on or off for a model that has no thinking mode: ask again without it.
       if (/does not support thinking|think value .* not supported|invalid think/i.test(detail) && think !== undefined && !noThink) {
-        return this.chatOnceRaw({ messages, tools, onDelta, onThinking, onUsage, signal, noThink: true });
+        return this.chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink: true, quick, maxTokens, role });
       }
       throw new LocalError(`Local model error (${r.status}).`, { detail: detail.slice(0, 2000), hint: /not found/i.test(detail) ? `Model "${c.model}" isn't installed. Download it in Models.` : undefined });
     }

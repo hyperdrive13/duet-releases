@@ -51,6 +51,8 @@ class Store {
       polystrataRun: '',          // which run script (blank = the newest run-*.bat)
       polystrataPort: 8080,
       polystrataStartSec: 900,    // how long a first load may take
+      polystrataThreads: 10,      // CPU threads for experts outside VRAM (tuned on the 3090 + i9-10900K)
+      polystrataPromptBatch: 2048, // prompt tokens read at a time (tuned)
       localModel: '',
       localCtx: 32768,
       localTools: 'full',         // 'full' | 'ask' | 'off'

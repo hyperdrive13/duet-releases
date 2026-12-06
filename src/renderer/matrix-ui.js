@@ -58,6 +58,8 @@ const MX_ROWS = [
   ['Local engine', 'polystrataRun', 'Run script', 'text', '', RESTART, 'Blank = the newest run-*.bat setup wrote.'],
   ['Local engine', 'polystrataPort', 'Port', 'int', 8080, RESTART, ''],
   ['Local engine', 'polystrataStartSec', 'Start timeout (s)', 'int', 900, NEXT, 'A first load of a big MoE reads tens of GB from disk.'],
+  ['Local engine', 'polystrataThreads', 'CPU threads (experts in RAM)', 'int', 10, RESTART, 'Context, KV cache type, slots and mlock come from Model & server above.'],
+  ['Local engine', 'polystrataPromptBatch', 'Prompt batch', 'int', 2048, RESTART, 'Prompt tokens read at a time.'],
   ['Hand-off', 'failover', 'Hand off automatically', 'bool', true, NEXT, 'Paid models near their limit pass work to the local model.'],
   ['Hand-off', 'handoffAt.claude', 'Claude hands off at (%)', 'int', 90, NEXT, '0 = only when it really runs out.'],
   ['Hand-off', 'handoffAt.gemini', 'Gemini hands off at (%)', 'int', 90, NEXT, ''],
