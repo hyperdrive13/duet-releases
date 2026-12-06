@@ -24,10 +24,28 @@ function renderUpdate(u) {
   $('#installUpdate').classList.toggle('hidden', u.status !== 'ready');
   $('#checkUpdate').disabled = !u.supported || ['checking', 'downloading'].includes(u.status);
   $('#autoUpdate').disabled = !u.supported;
+  renderPatchNotes(u);
   if (u.status === 'ready' && !readyToasted) {
     readyToasted = true;
     toast(`Duet ${u.available} is ready. It installs when you close Duet (or restart from Settings).`);
   }
+}
+
+/** Patch notes: what's coming (a downloaded or downloading update, from its release notes), then this version and
+ * earlier ones (changelog.js). */
+function renderPatchNotes(u) {
+  const box = $('#patchNotes');
+  if (!box || typeof CHANGELOG === 'undefined') return;
+  const fmtDate = (d) => { try { return new Date(`${d}T12:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return d; } };
+  const list = (notes) => `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`;
+  const coming = u && ['downloading', 'ready'].includes(u.status) && u.available && !CHANGELOG.some((c) => c.version === u.available)
+    ? `<article class="note-ver coming"><header><b>Duet ${esc(u.available)}</b><span class="note-tag">${u.status === 'ready' ? 'Ready to install' : 'Downloading'}</span></header>${u.notes?.length ? list(u.notes) : '<p class="muted-note">Its notes show here once it is installed.</p>'}</article>`
+    : '';
+  const cur = u?.version;
+  box.innerHTML = coming + CHANGELOG.map((c, i) => `<article class="note-ver${c.version === cur ? ' current' : ''}">
+    <header><b>Duet ${esc(c.version)}</b>${c.version === cur ? '<span class="note-tag">Installed</span>' : ''}<span class="note-date">${esc(fmtDate(c.date))}</span></header>
+    ${list(c.notes)}</article>`).join('');
+  $('#updateDot')?.classList.toggle('hidden', !(u && u.status === 'ready'));
 }
 
 $('#checkUpdate').onclick = async () => renderUpdate(await api.update.check());

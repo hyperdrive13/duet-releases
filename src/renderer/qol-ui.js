@@ -12,14 +12,15 @@ function openRetryMenu(turn, anchor) {
   if (!chat) return;
   const options = [];
   options.push({ label: 'Same again', mode: turn.mode, participants: turn.participants });
-  for (const m of ['claude', 'gemini', 'local']) {
+  const on = (state.settings?.enabledModels || ['claude', 'gemini', 'local']);
+  for (const m of PART_ORDER.filter((x) => on.includes(x))) {
     if (m === 'local' && !state.localReady) continue;
     if (turn.mode === m) continue;
     options.push({ label: `Ask ${NAMES[m]} instead`, mode: m, dot: m });
   }
-  const all = ['claude', 'gemini', ...(state.localReady ? ['local'] : [])];
-  if (turn.mode !== 'collaborate' || (turn.participants || []).length !== all.length) {
-    options.push({ label: `Ask ${all.length === 3 ? 'all three' : 'both'} together`, mode: 'collaborate', participants: all, dots: all });
+  const all = PART_ORDER.filter((x) => on.includes(x) && (x !== 'local' || state.localReady));
+  if (all.length >= 2 && (turn.mode !== 'collaborate' || (turn.participants || []).length !== all.length)) {
+    options.push({ label: `Ask ${all.length === 2 ? 'both' : `all ${all.length}`} together`, mode: 'collaborate', participants: all, dots: all });
   }
   const busy = state.busy.has(chat.id);
   retryMenu = document.createElement('div');
@@ -84,7 +85,8 @@ $('#zoomReset').onclick = () => setZoom(1, false);
 
 // ---------- chat titles from the first reply ----------
 $('#autoTitles').onchange = async (e) => { state.settings = await api.setSettings({ autoTitles: e.target.checked }); };
-$('#openSettings').addEventListener('click', async () => { const s = await api.getSettings(); $('#autoTitles').checked = s.autoTitles !== false; zoom = Number(s.zoom) || 1; renderZoom(); });
+$('#suggestNext').onchange = async (e) => { state.settings = await api.setSettings({ suggestNext: e.target.checked }); showSuggestion(); };
+$('#openSettings').addEventListener('click', async () => { const s = await api.getSettings(); $('#autoTitles').checked = s.autoTitles !== false; $('#suggestNext').checked = s.suggestNext !== false; zoom = Number(s.zoom) || 1; renderZoom(); });
 api.onTurnEvent((ev) => {
   if (ev.type !== 'chat-renamed') return;
   const c = state.chats.find((x) => x.id === ev.chatId);

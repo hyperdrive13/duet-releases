@@ -75,7 +75,12 @@ const scopeLabel = (scope) => {
 };
 
 const slugify = (s) =>
-  String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'memory';
+  String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) ||
+  (String(s || '').trim() ? `memory-${crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 8)}` : 'memory');
+/** The user's own date (YYYY-MM-DD): days of use, like everything else the user sees, follow their clock. */
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** Can this model read this memory? ChatGPT and Grok read the shared ones. */
+const canRead = (m, model) => (MODELS.includes(model) ? m.scope.includes(model) : m.scope.length === MODELS.length);
 const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
 const nowIso = () => new Date().toISOString();
 
@@ -131,9 +136,21 @@ function parseFrontmatter(text) {
     } else if (/^'.*'$/.test(val)) {
       val = val.slice(1, -1).replace(/''/g, "'");
     }
-    if (!indent && val === '') { parent = key; data[key] = data[key] || {}; continue; }
+    if (!indent && val === '') {
+      // Indented lines that aren't "key: value" are this key's text (not a nested map).
+      const parts = [];
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s+[\w.-]+:(\s|$)/.test(lines[i + 1])) parts.push(lines[++i].trim());
+      if (parts.length) { parent = null; data[key] = parts.join(' '); continue; }
+      parent = key; data[key] = data[key] || {}; continue;
+    }
     if (indent && parent && typeof data[parent] === 'object') data[parent][key] = val;
-    else { parent = null; data[key] = val; }
+    else {
+      parent = null; data[key] = val;
+      // A plain value carried on over the next indented lines.
+      if (!indent && typeof val === 'string' && !/^["']/.test(rawVal.trim())) {
+        while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s+[\w.-]+:(\s|$)/.test(lines[i + 1])) data[key] += ' ' + lines[++i].trim();
+      }
+    }
   }
   return { data, body: m[2].trim(), extra };
 }
@@ -284,10 +301,10 @@ class Brain {
       const file = path.join(this.memDir, f);
       const { data, body, extra } = parseFrontmatter(fs.readFileSync(file, 'utf8'));
       const md = data.metadata || {};
-      const name = data.name || f.slice(0, -3);
+      const name = f.slice(0, -3); // the file name: a different name inside the file could not be read or saved back
       out.push({
         name,
-        description: data.description || '',
+        description: typeof data.description === 'string' ? data.description : '',
         aliases: cleanAliases(data.aliases || [], name),
         extra,
         type: TYPES.includes(md.type) ? md.type : 'reference',
@@ -360,6 +377,11 @@ class Brain {
     };
     const changed = !existing || existing.body !== mem.body || existing.description !== mem.description || existing.type !== mem.type || scopeKey(existing.scope) !== scopeKey(mem.scope) || (existing.aliases || []).join('|') !== mem.aliases.join('|');
     { const f = path.join(this.memDir, name + '.md'); fs.writeFileSync(f + '.tmp', memoryToFile(mem), 'utf8'); fs.renameSync(f + '.tmp', f); }
+    if (existing && input.scope !== undefined && meta.how !== 'crossed' && mem.scope.length < existing.scope.length) {
+      this.state.crossed ||= {};
+      this.state.crossed[name] = { ...(this.state.crossed[name] || {}), kept: true, keptAt: nowIso(), by: meta.by || 'user' };
+      this.saveState();
+    }
     this.invalidate();
     if (changed || (input.tags !== undefined && (existing?.tags || []).join() !== mem.tags.join())) {
       this.log({ type: !existing ? 'captured' : changed ? 'refined' : 'tagged', name, by: meta.by || input.source || 'duet', how: meta.how || (existing ? 'edited' : 'written'), description: mem.description, source: mem.source, scope: mem.scope });
@@ -489,6 +511,8 @@ class Brain {
     if (keepState) { this.invalidate(); return true; }
     if (this.state.memHistory[slugify(name)]) { delete this.state.memHistory[slugify(name)]; this.saveState(); }
     if (this.state.memUse[slugify(name)]) { delete this.state.memUse[slugify(name)]; this.saveState(); }
+    if (this.state.crossed?.[slugify(name)]) { delete this.state.crossed[slugify(name)]; this.saveState(); }
+    if (this.state.mergeSuggestions?.some((p) => p.a === slugify(name) || p.b === slugify(name))) { this.state.mergeSuggestions = this.state.mergeSuggestions.filter((p) => p.a !== slugify(name) && p.b !== slugify(name)); this.saveState(); }
     this.invalidate();
     this.log({ type: 'forgot', name: slugify(name) });
     return true;
@@ -497,13 +521,18 @@ class Brain {
   /** Applies ops parsed from a model reply. Returns short notes for the UI. */
   applyOps(ops, model, ctx = {}) {
     const notes = [];
-    for (const op of ops) {
+    for (let op of ops) {
       try {
+        const had = this.getMemory(op.name);
         if (op.op === 'forget' || op.op === 'delete') {
+          if (had && !canRead(had, model)) continue; // not its memory to forget
           if (this.deleteMemory(op.name)) notes.push({ op: 'forget', name: slugify(op.name), by: model });
         } else {
+          // A memory with this name that this model can't read stays as it is: this one gets a name of its own.
+          if (had && !canRead(had, model)) op = { ...op, name: this.freeName(`${slugify(op.name)}-${model}`) };
           let scope = op.scope;
-          if (scope === 'private' || scope === 'self') scope = [model];
+          if ((scope === 'private' || scope === 'self') && !MODELS.includes(model)) scope = MODELS; // ChatGPT and Grok have no private memory
+          else if (scope === 'private' || scope === 'self') scope = [model];
           else if (scope === 'shared' || scope === 'all') scope = MODELS;
           else if (scope == null) scope = this.getMemory(op.name)?.scope || (model === 'local' ? ['local'] : MODELS);
           const isNew = !this.getMemory(op.name);
@@ -527,7 +556,8 @@ class Brain {
       if (this.state.imported[file] === h) { results.skipped++; return; }
       let name = slugify(mem.name);
       const clash = known.get(name);
-      if (clash && clash.origin && clash.origin !== file) name = slugify(name + '-' + hash(file).slice(0, 4));
+      if (this.state.mergedInto?.[name] && known.has(this.state.mergedInto[name])) name = this.state.mergedInto[name]; // merged since
+      else if (clash && clash.origin !== file) name = slugify(name + '-' + hash(file).slice(0, 4));
       const wasThere = known.has(name);
       const saved = this.saveMemory({ ...mem, name, origin: file }, { by: 'duet', how: mem.global ? 'global-file' : 'memory-file', detail: file });
       known.set(saved.name, saved);
@@ -670,6 +700,9 @@ class Brain {
       if (had && had.origin !== origin) {
         if (had.body.includes(String(it.body).trim())) continue;
         saved = this.saveMemory({ name: had.name, body: `${had.body}\n\n**Added from ${label}:** ${String(it.body).trim()}` }, { by: source, how: 'history', detail: label });
+      } else if (had) {
+        if (had.body.includes(String(it.body).trim())) continue;
+        saved = this.saveMemory({ name: had.name, description: it.description || had.description, body: `${had.body}\n\n${String(it.body).trim()}` }, { by: source, how: 'history', detail: label });
       } else {
         saved = this.saveMemory({ ...it, source, origin }, { by: source, how: 'history', detail: label });
       }
@@ -884,7 +917,7 @@ class Brain {
     const q = (this.state.localQuestions || []).find((x) => x.id === id);
     if (!q) return null;
     const mem = this.saveMemory({
-      name: slugify(q.q).slice(0, 50), type: 'user', source: 'user', scope: ['local'],
+      name: this.freeName(slugify(q.q).slice(0, 50), (m) => m.origin === 'answer'), type: 'user', source: 'user', scope: ['local'],
       description: q.q.slice(0, 200), body: `Q (asked by the local model): ${q.q}\nA (from the user): ${String(answer).trim()}`, origin: 'answer',
     }, { by: 'user', how: 'answer' });
     this.state.localQuestions = this.state.localQuestions.filter((x) => x.id !== id);
@@ -974,10 +1007,13 @@ class Brain {
     if (previousId && previousId !== `duet:${slug}`) {
       // Renamed while editing: move the folder (keeps scripts/references) and carry the toggles over.
       const old = this.listSkills().find((s) => s.id === previousId && s.source === 'duet');
-      if (old) {
+      if (old && path.resolve(old.dir).toLowerCase() === path.resolve(dir).toLowerCase()) {
+        // Same folder (the skill's name just isn't its folder's name): an edit, not a rename.
+      } else if (old) {
         if (fs.existsSync(dir)) throw new Error(`A skill named "${slug}" already exists.`);
         fs.renameSync(old.dir, dir);
         if (this.state.skills[previousId]) { this.state.skills[`duet:${slug}`] = this.state.skills[previousId]; delete this.state.skills[previousId]; this.saveState(); }
+        if (this.state.skillTags?.[previousId]) { this.state.skillTags[`duet:${slug}`] = this.state.skillTags[previousId]; delete this.state.skillTags[previousId]; this.saveState(); }
       }
     } else if (fs.existsSync(dir) && !overwrite) {
       throw new Error(`A skill named "${slug}" already exists.`);
@@ -1067,14 +1103,18 @@ class Brain {
    * After a reply: which memories it drew on (their distinctive words appear in it). Counted as recalled, for the
    * loop and the live view. Returns [{ name, score, matched }].
    */
-  markUsed(model, text) {
+  markUsed(model, text, { exclude = new Set(), already = null } = {}) {
     const clean = extractMemoryOps(text).clean;
     if (!clean || clean.length < 20) return [];
-    const used = loopLib.usedIn(clean, this.loopIndex().index);
-    if (!used.length) return [];
-    const now = nowIso();
-    const today = now.slice(0, 10);
     const mems = new Map(this.listMemories().map((m) => [m.name, m]));
+    const skip = new Set([...exclude].map(slugify));
+    // Only memories this model can read (it can't have drawn on the others), not ones this reply itself saved, and
+    // each memory once per turn (a Collaborate turn has several replies from one model).
+    const used = loopLib.usedIn(clean, this.loopIndex().index).filter((u) => mems.has(u.name) && canRead(mems.get(u.name), model) && !skip.has(u.name) && !already?.has(u.name));
+    if (!used.length) return [];
+    for (const u of used) already?.add(u.name);
+    const now = nowIso();
+    const today = localDay();
     for (const u of used) {
       const s = this.state.memUse[u.name] ||= { count: 0, last: null, by: {}, days: [], laps: 0, lapMark: null };
       s.count++; s.last = now; s.by[model] = (s.by[model] || 0) + 1;
@@ -1164,7 +1204,8 @@ class Brain {
   mergeMemories(aName, bName) {
     const a = this.getMemory(aName), b = this.getMemory(bName);
     if (!a || !b) throw new Error('Both memories must exist.');
-    const body = a.body.includes(b.body.trim()) ? a.body : `${a.body}\n\n${b.body}`.trim();
+    let body = a.body.includes(b.body.trim()) ? a.body : `${a.body}\n\n${b.body}`.trim();
+    if (b.description && !body.includes(b.description) && !a.description.includes(b.description)) body = `${body}\n\n(${b.description})`;
     const scope = MODELS.filter((x) => a.scope.includes(x) || b.scope.includes(x));
     // b's name and aliases become a's aliases, so [[b]] written anywhere (other apps, old replies) still finds it.
     const aliases = [...(a.aliases || []), b.name.replace(/-/g, ' '), ...(b.aliases || [])];
@@ -1172,8 +1213,11 @@ class Brain {
     this.rewriteLinks(b.name, a.name, { by: 'duet', how: 'relinked' });
     // The merged memory keeps both use records.
     const ua = this.state.memUse[a.name], ub = this.state.memUse[b.name];
-    if (ub) this.state.memUse[a.name] = { count: (ua?.count || 0) + ub.count, last: [ua?.last, ub.last].filter(Boolean).sort().pop(), by: { ...(ub.by || {}), ...(ua?.by || {}) }, days: [...new Set([...(ua?.days || []), ...(ub.days || [])])].sort().slice(-14), laps: Math.max(ua?.laps || 0, ub.laps || 0), lapMark: ua?.lapMark || null };
+    if (ub) this.state.memUse[a.name] = { count: (ua?.count || 0) + ub.count, last: [ua?.last, ub.last].filter(Boolean).sort().pop(), by: Object.fromEntries([...new Set([...Object.keys(ua?.by || {}), ...Object.keys(ub.by || {})])].map((k) => [k, (ua?.by?.[k] || 0) + (ub.by?.[k] || 0)])), days: [...new Set([...(ua?.days || []), ...(ub.days || [])])].sort().slice(-14), laps: Math.max(ua?.laps || 0, ub.laps || 0), lapMark: ua?.lapMark || null };
     this.noteHistory(a.name, { by: 'user', how: 'merged', what: 'merged', detail: b.name });
+    // b's own story moves into a's history; an import of b's file later lands in a.
+    for (const h of this.state.memHistory[b.name] || []) (this.state.memHistory[a.name] ||= []).push({ ...h, detail: `${b.name}: ${h.detail || h.how || ''}`.trim() });
+    (this.state.mergedInto ||= {})[b.name] = a.name;
     this.deleteMemory(b.name, { relink: false });
     this.state.mergeSuggestions = (this.state.mergeSuggestions || []).filter((p) => p.a !== b.name && p.b !== b.name);
     this.saveState();
@@ -1274,14 +1318,16 @@ class Brain {
    * snapshot is rebuilt (rebase: true forces it). noRebase never rebuilds (for building the same system prompt twice
    * in one turn).
    */
-  localBriefing({ rebase = false, noRebase = false, maxDeltaTokens = 1500 } = {}) {
+  localBriefing({ rebase = false, noRebase = false, maxDeltaTokens = 1500, alreadySent = null } = {}) {
     const all = this.localSet(this.listMemories());
-    const blocks = new Map(all.filter((m) => m.scope.includes("local")).map((m) => [m.name, this.memoryBlock(m)]));
-    const mode = this.strand ? this.strand.mode() : "full";
+    const blocks = new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
+    const mode = this.strand ? this.strand.mode() : 'full';
     if (!this.localSnap || this.localSnap.mode !== mode || (rebase && !noRebase)) this.rebaseLocal(all, blocks);
     let d = this.localDelta(blocks);
     if (!noRebase && d.tokens > maxDeltaTokens) { this.rebaseLocal(all, blocks); d = this.localDelta(blocks); }
-    return { base: this.localSnap.text, delta: d.text, changes: d.count, deltaTokens: d.tokens, snapshotAt: this.localSnap.at };
+    // For one chat: only what it hasn't been sent yet (its history already holds the rest, and the model reads that).
+    const mine = alreadySent ? this.localDelta(blocks, alreadySent) : d;
+    return { base: this.localSnap.text, delta: mine.text, changes: mine.count, deltaTokens: d.tokens, snapshotAt: this.localSnap.at, sentNow: mine.sentNow || {} };
   }
   rebaseLocal(all = this.localSet(this.listMemories()), blocks = null) {
     all = this.localSet(all);
@@ -1292,17 +1338,28 @@ class Brain {
     return this.localSnap;
   }
   /** Strand recall mode: only core memories sit in the local model's cached briefing; the rest are recalled per message. */
-  localSet(all) { return this.strand && this.strand.mode() === "recall" ? all.filter((m) => this.strand.isCore(m)) : all; }
-  localDelta(blocks) {
+  localSet(all) { return this.strand && this.strand.mode() === 'recall' ? all.filter((m) => this.strand.isCore(m)) : all; }
+  localDelta(blocks, alreadySent = null) {
     const snap = this.localSnap.blocks;
-    const fresh = [], removed = [];
-    for (const [name, b] of blocks) if (snap.get(name) !== b) fresh.push(b);
-    for (const name of snap.keys()) if (!blocks.has(name)) removed.push(name);
-    if (!fresh.length && !removed.length) return { text: '', count: 0, tokens: 0 };
+    const fresh = [], removed = [], sentNow = {};
+    for (const [name, b] of blocks) if (snap.get(name) !== b && alreadySent?.[name] !== b) { fresh.push(b); sentNow[name] = b; }
+    for (const name of snap.keys()) if (!blocks.has(name) && alreadySent?.[name] !== '(forgotten)') { removed.push(name); sentNow[name] = '(forgotten)'; }
+    if (!fresh.length && !removed.length) return { text: '', count: 0, tokens: 0, sentNow };
     const text = '[Memory updates since your briefing: these add to or replace the memories in your briefing.' +
       (fresh.length ? `\n${fresh.join('')}` : '\n') +
       (removed.length ? `Forgotten, so ignore them in your briefing: ${removed.join(', ')}\n` : '') + ']\n\n';
-    return { text, count: fresh.length + removed.length, tokens: Math.round(text.length / 3.6) };
+    return { text, count: fresh.length + removed.length, tokens: Math.round(text.length / 3.6), sentNow };
+  }
+
+  /** base, or base-2, base-3… whichever is free (keep(m) true: that existing memory may be reused). */
+  freeName(base, keep = null) {
+    const b = slugify(base);
+    for (let i = 1; i < 500; i++) {
+      const n = i === 1 ? b : slugify(`${b.slice(0, 55)}-${i}`);
+      const m = this.getMemory(n);
+      if (!m || (keep && keep(m))) return n;
+    }
+    return slugify(`${b.slice(0, 50)}-${Date.now().toString(36)}`);
   }
 
   buildContextText(model, all) {
@@ -1322,7 +1379,9 @@ class Brain {
       `When you learn something worth knowing in future conversations (who the user is, their preferences, feedback ` +
       `on how to work, ongoing projects and decisions, useful references), save it by ending your reply with a block like:\n\n` +
       '```duet-memory\n{"op":"save","name":"short-kebab-slug","type":"user|feedback|project|reference","scope":"shared","description":"one-line summary","body":"the fact, plus why it matters and how to apply it","tags":["optional","topic","tags"]}\n```\n\n' +
-      `- "scope" says who can read it: "shared" (all three models), "private" (only you), or a list such as ["claude","local"]. ` +
+      (MODELS.includes(model)
+        ? `- "scope" says who can read it: "shared" (all three models), "private" (only you), or a list such as ["claude","local"]. `
+        : `- Memories you save are shared with all the models (there is no private memory for you); leave "scope" out. `) +
       `${model === 'local' ? 'Your default is "private": your own memory. Use "shared" for facts about the user that Claude and Gemini should know too.' : 'Your default is "shared".'}\n` +
       `- One fact per memory; put several JSON objects on separate lines for several facts.\n` +
       `- Reuse an existing name to update that memory. To delete a wrong one: {"op":"forget","name":"slug"}.\n` +

@@ -59,7 +59,7 @@ function renderUsage() {
   const body = $('#usageBody');
   const card = (m) => {
     const x = d.models[m];
-    return `<div class="u-card"><div class="who">${swatch(m)}${NAMES[m]}</div>
+    return `<div class="u-card"><div class="who">${swatch(m)}${esc(NAMES[m])}</div>
       <div class="big">${compact(x.total)}<small>tokens</small></div>
       <div class="sub">${full(x.calls)} model responses · ${full(x.sessions)} ${m === 'claude' ? 'sessions' : m === 'gemini' ? 'conversations' : 'chats'}</div>
       <div class="u-grid"><div>Input<b>${compact(x.input)}</b></div><div>Output<b>${compact(x.output)}</b></div>
@@ -67,7 +67,7 @@ function renderUsage() {
   };
   const maxApp = Math.max(1, ...d.byApp.map((a) => a.total));
   const maxModel = Math.max(1, ...d.byModelName.map((a) => a.total));
-  const appRows = d.byApp.map((a) => `<tr><td><span class="k">${swatch(a.model)}${esc(APP_LABEL[a.app] || a.app)}</span></td><td>${NAMES[a.model]}</td>
+  const appRows = d.byApp.map((a) => `<tr><td><span class="k">${swatch(a.model)}${esc(APP_LABEL[a.app] || a.app)}</span></td><td>${esc(NAMES[a.model])}</td>
     <td class="n">${full(a.calls)}</td><td class="n">${compact(a.total)}<div class="u-bar" style="color:var(--viz-${a.model});width:${(a.total / maxApp) * 100}%;margin-left:auto"></div></td></tr>`).join('');
   const modelRows = d.byModelName.map((a) => `<tr><td><span class="k">${swatch(a.model)}${esc(a.modelName === 'gemini' ? 'Gemini (agy CLI default)' : a.modelName)}</span></td>
     <td class="n">${full(a.calls)}</td><td class="n">${compact(a.output)}</td><td class="n">${compact(a.total)}<div class="u-bar" style="color:var(--viz-${a.model});width:${(a.total / maxModel) * 100}%;margin-left:auto"></div></td></tr>`).join('');
@@ -81,7 +81,7 @@ function renderUsage() {
     <div class="u-cards three" style="grid-template-columns:repeat(${Math.min(SERIES.length, 3)}, 1fr)">${SERIES.map(card).join('')}</div>
     <div class="u-panel">
       <div class="u-panel-head"><h3>${METRIC_LABEL[usageState.metric]} <span class="u-note">· ${esc(rangeText)}${usageState.scope === 'duet' ? ' · Duet only' : ''}</span></h3>
-        <div class="u-legend">${SERIES.map((m) => `<span>${swatch(m)}${NAMES[m]}</span>`).join('')}</div>
+        <div class="u-legend">${SERIES.map((m) => `<span>${swatch(m)}${esc(NAMES[m])}</span>`).join('')}</div>
         <button class="u-toggle" id="usageTableToggle">${usageState.table ? 'Chart' : 'Table'}</button></div>
       <div class="u-chart" id="usageChart">${nothing ? '<div class="u-empty">No usage in this range.</div>' : ''}</div>
       <div class="u-tip" id="usageTip"></div>
@@ -94,7 +94,7 @@ function renderUsage() {
     </div>
     <div class="u-panel"><div class="u-panel-head"><h3>Duet replies by mode</h3>
       <span class="u-note">${full(d.duet.replies)} replies${d.duet.costUsd ? ` · Claude API-equivalent cost $${d.duet.costUsd.toFixed(2)}` : ''}</span></div>
-      ${modeRows ? `<table class="u-table"><thead><tr><th>Mode</th><th class="n">Replies</th><th class="n">${SERIES.map((m) => NAMES[m]).join(' / ')}</th><th class="n">Tokens</th><th class="n">Avg reply</th><th class="n">API-equiv. cost</th></tr></thead><tbody>${modeRows}</tbody></table>`
+      ${modeRows ? `<table class="u-table"><thead><tr><th>Mode</th><th class="n">Replies</th><th class="n">${SERIES.map((m) => esc(NAMES[m])).join(' / ')}</th><th class="n">Tokens</th><th class="n">Avg reply</th><th class="n">API-equiv. cost</th></tr></thead><tbody>${modeRows}</tbody></table>`
         : '<div class="u-empty">Duet starts logging replies from now on. Send a message and it shows up here.</div>'}
     </div>
     <p class="u-note">Totals include tokens read from the prompt cache, which is most of Claude Code's input. Cost is what Claude Code reports at API list prices; on a Claude subscription you aren't billed per token. Gemini's CLI doesn't report a cost. How close each model is to its plan limits is under Models → Limits and hand-off.</p>`;
@@ -112,7 +112,7 @@ function renderChart() {
   if (usageState.table) {
     const rows = days.filter((d) => SERIES.some((m) => d[m].calls)).reverse()
       .map((d) => `<tr><td>${dayLabel(d.day, { weekday: 'short', month: 'short', day: 'numeric' })}</td>${SERIES.map((m) => `<td class="n">${full(metricOf(d[m]))}</td>`).join('')}<td class="n">${full(SERIES.reduce((n, m) => n + metricOf(d[m]), 0))}</td></tr>`).join('');
-    box.innerHTML = `<table class="u-table"><thead><tr><th>Day</th>${SERIES.map((m) => `<th class="n">${NAMES[m]}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${rows}</tbody></table>`;
+    box.innerHTML = `<table class="u-table"><thead><tr><th>Day</th>${SERIES.map((m) => `<th class="n">${esc(NAMES[m])}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${rows}</tbody></table>`;
     return;
   }
   const W = Math.max(320, box.clientWidth), H = 220, padL = 44, padB = 22, padT = 8;
@@ -163,7 +163,7 @@ function renderChart() {
       g.classList.add('hot');
       const v = Object.fromEntries(SERIES.map((m) => [m, metricOf(d[m])]));
       tip.innerHTML = `<div class="d">${dayLabel(d.day, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</div>` +
-        SERIES.map((m) => `<div class="r">${swatch(m)}${NAMES[m]}<b>${full(v[m])}</b></div>`).join('') +
+        SERIES.map((m) => `<div class="r">${swatch(m)}${esc(NAMES[m])}<b>${full(v[m])}</b></div>`).join('') +
         `<div class="r" style="color:var(--muted)">Total<b style="color:var(--text)">${full(SERIES.reduce((n, m) => n + v[m], 0))}</b></div>`;
       tip.style.display = 'block';
     });

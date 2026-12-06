@@ -94,7 +94,7 @@ function setupQuick({ getWin, showMain, store, createChat, startTurn, emit, rele
   }
   function createTray() {
     tray = new Tray(nativeImage.createFromPath(icon));
-    tray.setToolTip('Duet');
+    tray.setToolTip(require('./local').isElevated() ? 'Duet (Administrator)' : 'Duet');
     tray.on('click', () => { const w = getWin(); if (w?.isVisible() && w.isFocused()) w.hide(); else showMain(); });
     rebuildTray();
   }

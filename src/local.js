@@ -88,6 +88,7 @@ let elevatedCache = null;
 /** True when Duet (and so every command the model runs) has Administrator rights. */
 function isElevated() {
   if (elevatedCache !== null) return elevatedCache;
+  if (process.env.DUET_TEST_ELEVATED === '1') return (elevatedCache = true); // e2e screenshots of the admin look
   try {
     const out = execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/groups'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
     elevatedCache = /S-1-16-12288|S-1-16-16384/.test(out); // High or System integrity level
@@ -220,6 +221,7 @@ function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
     const timer = setTimeout(() => { timedOut = true; spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); }, t * 1000);
     const abort = () => spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
     signal?.addEventListener('abort', abort);
+    if (signal?.aborted) abort(); // already stopped: an abort event won't fire again
     child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, output: `Failed to start PowerShell: ${e.message}` }); });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -583,7 +585,8 @@ class LocalModel {
       url: kind === 'llamacpp' ? (this.llama?.url || '') : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
       model: s.localModel || '',
       ctx: Math.max(2048, Number(s.localCtx) || 32768),
-      keepAlive: s.localKeepAlive || '30m',
+      // "-1" (until released) has to go to Ollama as a number: as a string it isn't a valid duration.
+      keepAlive: s.localKeepAlive === '-1' || s.localKeepAlive === -1 ? -1 : s.localKeepAlive || '30m',
       // How the model is spread over the GPU and system RAM (Ollama options). Defaults were benchmarked on a
       // Defaults scale with the PC's cores and RAM (see store.js); all are editable in Models.
       hw: {
@@ -716,8 +719,9 @@ class LocalModel {
     const r = await fetch(`${c.url}/api/pull`, { method: 'POST', body: JSON.stringify({ model: name, stream: true }), signal });
     if (!r.ok) throw new LocalError(`Download failed: ${r.status}`, { detail: await r.text() });
     let buf = '', last = null;
+    const dec = new (require('string_decoder').StringDecoder)('utf8');
     for await (const chunk of r.body) {
-      buf += Buffer.from(chunk).toString('utf8');
+      buf += dec.write(Buffer.from(chunk)); // a character split between two chunks stays whole
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
@@ -755,13 +759,15 @@ class LocalModel {
    * Loads the model into memory and primes it with the system prompt (brain memories, tools), so the first
    * real message starts fast. Ollama keeps the prompt prefix cached while the model stays loaded.
    */
-  async load(system) {
+  async load(system, { tools = null, toolChoice = null } = {}) {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.');
     if (c.kind === 'llamacpp') {
       // Start llama-server and read the system prompt once: it keeps that prefix cached for the first message.
       await this.llama.ensure(c.model);
-      const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false } });
+      // With the chat's tool list (tools off): the template puts tools first, so without them nothing would match a chat.
+      const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false },
+        ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: toolChoice || 'none' } : {}) });
       await r.text();
       return { loaded: true, models: await this.loaded() };
     }
@@ -840,6 +846,8 @@ class LocalModel {
         return this.chatOnceRaw(opts);
       }
       if (!isRunnerCrash(e) || opts.signal?.aborted) throw e;
+      // llama.cpp out of GPU memory: loading again would fail the same way; its own advice says what to change.
+      if (this.cfg().kind === 'llamacpp' && /ran out of memory/.test(e.message)) throw e;
       await new Promise((r) => setTimeout(r, Number(process.env.DUET_CRASH_RETRY_MS) || 3000));
       try { return await this.chatOnceRaw(opts); } catch (e2) {
         if (!isRunnerCrash(e2)) throw e2;
@@ -847,7 +855,7 @@ class LocalModel {
         throw new LocalError(cuda ? 'The local model crashed while starting on your graphics card, twice.' : 'The local model crashed while starting, twice.', {
           hint: cuda
             ? "CUDA couldn't start, usually because the graphics card's memory was full. Close other apps using the GPU (games, browsers with many tabs, other AI apps) or lower the context size or GPU layers in Models, then retry."
-            : 'Retry in a moment. If it keeps happening, restart Ollama from its tray icon.',
+            : this.cfg().kind === 'llamacpp' ? 'Retry in a moment. Details are in llama-server.log in Duet\'s folder.' : 'Retry in a moment. If it keeps happening, restart Ollama from its tray icon.',
           detail: `${e2.message}\n${e2.detail || ''}`.trim(),
         });
       }
@@ -861,7 +869,13 @@ class LocalModel {
     if (c.kind === 'llamacpp') {
       try { await this.llama.ensure(c.model); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
       c.url = this.llama.url;
+      this.llama.begin();
     }
+    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens }); }
+    finally { if (c.kind === 'llamacpp') this.llama.end(); }
+  }
+
+  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0 }) {
     const isOllama = c.kind === 'ollama';
     const url = isOllama ? `${c.url}/api/chat` : `${c.url}/v1/chat/completions`;
     // quick: small background jobs (a chat title) answer straight away, without thinking first.
@@ -884,7 +898,7 @@ class LocalModel {
         return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink }).then((x) => ({ ...x, noTools: true }));
       }
       // Thinking switched on or off for a model that has no thinking mode: ask again without it.
-      if (/does not support thinking|think value .* not supported|invalid think/i.test(detail) && c.think !== undefined && !noThink) {
+      if (/does not support thinking|think value .* not supported|invalid think/i.test(detail) && think !== undefined && !noThink) {
         return this.chatOnceRaw({ messages, tools, onDelta, onThinking, onUsage, signal, noThink: true });
       }
       throw new LocalError(`Local model error (${r.status}).`, { detail: detail.slice(0, 2000), hint: /not found/i.test(detail) ? `Model "${c.model}" isn't installed. Download it in Models.` : undefined });
@@ -937,9 +951,10 @@ class LocalModel {
     };
     arm(true);
     try {
+      const dec = new (require('string_decoder').StringDecoder)('utf8');
       for await (const chunk of r.body) {
         arm(false);
-        buf += Buffer.from(chunk).toString('utf8');
+        buf += dec.write(Buffer.from(chunk)); // a character split between two chunks stays whole
         let i;
         while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
@@ -1056,6 +1071,8 @@ class LocalModel {
         : { role: 'assistant', content: r.content || null, tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) });
       const textResults = [];
       for (const call of calls) {
+        // Stop: the rest of this step's tool calls don't run.
+        if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
         const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
         onTool?.({ id, name: call.name, args: call.args, status: 'running' });
         let result;

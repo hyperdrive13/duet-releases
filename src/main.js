@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { Store } = require('./store');
 const logins = require('./logins');
 const selfupdate = require('./selfupdate');
-const { TurnRunner, localSystemPrompt } = require('./orchestrator');
+const { TurnRunner, localSystemPrompt, quietToolsFor, headToolDefsFor } = require('./orchestrator');
 const { resolveExe, checkClis, runAgy, runClaude, cleanEnv } = require('./cli');
 const providers = require('./providers');
 const { Keys } = require('./keys');
@@ -44,8 +44,21 @@ app.setAppUserModelId(app.isPackaged ? 'app.duet.chat' : 'Duet.Chat');
 if (process.env.DUET_USER_DATA) app.setPath('userData', process.env.DUET_USER_DATA);
 // One Duet per data folder: opening it again (shortcut, Start menu) brings the running one forward.
 // (After setPath, so a test copy with its own data folder never mistakes itself for your Duet.)
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.quit();
+// Started as Administrator while a normal Duet is running (often in the tray): the normal one closes and this one
+// takes over, instead of this one quitting and leaving you in the window without Administrator rights.
+const takeoverData = { elevated: true };
+let gotLock = app.requestSingleInstanceLock(takeoverData);
+const takeOver = !gotLock && isElevated();
+if (!gotLock && !takeOver) app.quit();
+
+/** Waits for the normal Duet to close and hand over the single-instance lock (up to 30 s). */
+async function takeOverLock() {
+  for (let i = 0; i < 100; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    if (app.requestSingleInstanceLock(takeoverData)) return true;
+  }
+  return false;
+}
 nativeTheme.themeSource = 'dark';
 
 let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory, liveUi, ctl;
@@ -53,7 +66,8 @@ let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
 const capacityMarks = new Map(); // model -> { until, reason }
-const pendingApprovals = new Map(); // tool id -> resolve(boolean)
+const pendingApprovals = new Map(); // tool id -> { resolve(boolean), req }
+const { allowRule } = require("./claude-perm");
 let learning = null; // running 'learn from Gemini history' job
 let learningClaude = null; // running 'learn from Claude history' job
 const running = new Map(); // turnId -> TurnRunner
@@ -143,6 +157,16 @@ async function evolveNow() {
   return evolution.pass(ask);
 }
 
+// Running as Administrator, visible at a glance: "Administrator: Duet" as the window title (Alt+Tab, taskbar
+// hover) and an amber shield on the taskbar button. The page shows its own badge too.
+function markAsAdmin(w) {
+  w.on('page-title-updated', (e) => { e.preventDefault(); w.setTitle('Administrator: Duet'); });
+  const badge = require('electron').nativeImage.createFromBuffer(require('./admin-badge').adminBadgePng(32));
+  const apply = () => { try { w.setOverlayIcon(badge, 'Running as Administrator'); } catch { /* not on Windows */ } };
+  w.once('ready-to-show', apply);
+  w.on('show', apply);
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1280,
@@ -150,7 +174,7 @@ function createWindow() {
     minWidth: 760,
     minHeight: 520,
     backgroundColor: '#262624',
-    title: 'Duet',
+    title: isElevated() ? 'Administrator: Duet' : 'Duet',
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#1f1e1d', symbolColor: '#a6a39b', height: 40 },
     icon: path.join(__dirname, '..', 'build', 'icon.ico'),
@@ -163,6 +187,7 @@ function createWindow() {
     },
   });
   win.removeMenu();
+  if (isElevated()) markAsAdmin(win);
   attachContextMenu(win);
   // Close hides to the tray, except when an update is waiting: then Duet quits so the update installs.
   win.on('close', (e) => quick?.onWindowClose(e, appQuitting || updater?.status().status === 'ready'));
@@ -210,8 +235,51 @@ const emit = (ev) => {
   if (ev.type === 'handoff') { try { handoff?.record(ev); if (win && !win.isDestroyed()) win.webContents.send('turn:event', { type: 'handoff-changed' }); } catch { /* log only */ } }
   if (ev.type === 'turn-done') { try { selfupdate.onTurnDone(); } catch { /* not loaded yet */ } }
   if (ev.type === 'turn-done' && liveUi?.pendingReload) { liveUi.pendingReload = false; setTimeout(() => liveUi.reload(), 1500); }
-  if (ev.type === 'turn-done') { notifyTurnDone(ev); autoTitle(ev).catch((err) => console.error('auto title failed', err.message)); }
+  if (ev.type === 'turn-done') {
+    notifyTurnDone(ev);
+    autoTitle(ev).catch((err) => console.error('auto title failed', err.message))
+      .finally(() => suggestNext(ev).catch((err) => console.error('suggestion failed', err.message)));
+  }
 };
+
+/**
+ * A small background question (a chat title, a next-message suggestion), asked of a model that took part: the local
+ * model alone if that's who answered, else Claude's small model, else Gemini, else the local model.
+ */
+async function quickAsk(parts, ask, maxTokens) {
+  const dir = path.join(app.getPath('userData'), 'titles'); // a Duet folder, so history learning skips these calls
+  require('fs').mkdirSync(dir, { recursive: true });
+  const viaLocal = async () => (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens })).content;
+  if (parts.length === 1 && parts[0] === 'local') return viaLocal();
+  if (parts.includes('claude') && !capacity.check('claude').over) return (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt: ask, model: 'haiku', cwd: dir, timeoutMs: 90000 })).text;
+  if (parts.includes('gemini') && !capacity.check('gemini').over) return (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt: ask, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 120000 })).text;
+  if (parts.includes('local') || local.configured()) return viaLocal();
+  return '';
+}
+
+// ---- next-message suggestion: after a reply, the message you'd most likely send next, shown greyed in the message
+// box (Tab puts it in). Settings: "Suggest my next message".
+const SUGGEST_PROMPT = 'Below is the latest exchange in a chat between a user and an AI assistant. Predict the next message the user is most ' +
+  'likely to send. Write it exactly as the user would type it: first person, plain, one request or question (never two), at most 12 words, no quotes. If the assistant asked ' +
+  'the user a question, answer it the way the user probably would. If there is no natural next message, reply NONE. Reply with only the message.';
+async function suggestNext(ev) {
+  if (ev.status !== 'done' || store.settings.suggestNext === false) return;
+  const chat = findChat(ev.chatId);
+  const turn = chat?.turns.find((t) => t.id === ev.turnId);
+  if (!turn || chat.turns.at(-1) !== turn) return;
+  const final = turn.entries.find((e) => e.kind === 'final' && e.text);
+  const answer = (final || [...turn.entries].reverse().find((e) => e.kind !== 'debate' && e.text))?.text || '';
+  if (!answer) return;
+  const clipped = answer.length > 3000 ? `${answer.slice(0, 1200)}\n…\n${answer.slice(-1800)}` : answer;
+  const ask = `${SUGGEST_PROMPT}\n\nUser: ${String(turn.prompt || '').slice(0, 1500)}\n\nAssistant: ${clipped}`;
+  const raw = await quickAsk(turn.participants || [turn.mode], ask, 60);
+  const line = String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
+  const text = line.replace(/^(user|next message|suggestion)\s*:\s*/i, '').replace(/^["'“”*\s]+|["'“”*\s]+$/g, '').slice(0, 160);
+  if (!text || /^none\.?$/i.test(text) || chat.turns.at(-1) !== turn) return; // nothing useful, or you already moved on
+  chat.suggestion = { turnId: turn.id, text };
+  store.saveChats();
+  emit({ type: 'suggestion', chatId: chat.id, turnId: turn.id, text });
+}
 
 // ---- short chat titles: after the first reply, the model that answered names the chat (unless you renamed it) ----
 const TITLE_PROMPT = 'Write a 3 to 6 word title for this conversation. Reply with only the title: no quotes, no "Title:", no full stop.';
@@ -223,19 +291,7 @@ async function autoTitle(ev) {
   if (!turn || chat.turns.indexOf(turn) !== 0) return;
   const answer = [...turn.entries].reverse().find((e) => e.kind !== 'debate' && e.text)?.text || '';
   const ask = `${TITLE_PROMPT}\n\nUser: ${String(turn.prompt || (turn.attachments || []).map((a) => a.name).join(', ')).slice(0, 800)}\n\nAssistant: ${answer.slice(0, 1200)}`;
-  const parts = turn.participants || [turn.mode];
-  const dir = path.join(app.getPath('userData'), 'titles'); // a Duet folder, so history learning skips these calls
-  require('fs').mkdirSync(dir, { recursive: true });
-  let raw = '';
-  if (parts.length === 1 && parts[0] === 'local') {
-    raw = (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens: 40 })).content;
-  } else if (parts.includes('claude') && !capacity.check('claude').over) {
-    raw = (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt: ask, model: 'haiku', cwd: dir, timeoutMs: 90000 })).text;
-  } else if (parts.includes('gemini') && !capacity.check('gemini').over) {
-    raw = (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt: ask, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 120000 })).text;
-  } else if (parts.includes('local')) {
-    raw = (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens: 40 })).content;
-  }
+  const raw = await quickAsk(turn.participants || [turn.mode], ask, 40);
   const title = String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
   const clean = title.replace(/^(title\s*:\s*)/i, '').replace(/^["'“”*#\s]+|["'“”*.\s]+$/g, '').slice(0, 60);
   if (!clean || chat.titleByUser) return;
@@ -341,10 +397,17 @@ const capacity = {
 };
 
 /** Asks the UI to approve a command (when tool access is set to 'ask'). */
-function approveTool(req) {
+function approveTool(req, signal) {
   return new Promise((resolve) => {
-    pendingApprovals.set(req.id, resolve);
-    emit({ type: 'approve-tool', ...req });
+    if (signal?.aborted) return resolve(false);
+    // "Always allow" earlier in this chat covers it: no question.
+    const rule = allowRule(req);
+    const chat = store.chats.find((c) => c.id === req.chatId);
+    if (rule && chat?.allowRules?.includes(rule.key)) return resolve(true);
+    pendingApprovals.set(req.id, { resolve, req });
+    emit({ type: 'approve-tool', ...req, always: rule?.label || null });
+    // Stop (or deleting the chat) while it waits: answer "no" so the turn can finish.
+    signal?.addEventListener('abort', () => { if (pendingApprovals.delete(req.id)) { emit({ type: 'approve-done', id: req.id }); resolve(false); } }, { once: true });
   });
 }
 
@@ -440,10 +503,30 @@ function registerIpc() {
     return { projectDir: c.projectDir };
   });
   ipcMain.handle('chats:openFolder', (_e, dir) => (dir && require('fs').existsSync(dir) ? shell.openPath(dir) : 'missing'));
+  // "Always allow" rules of a chat: forget one (key) or all (no key).
+  ipcMain.handle('chats:forgetAllowed', (_e, { id, key }) => {
+    const c = findChat(id);
+    if (!c) return [];
+    c.allowRules = key ? (c.allowRules || []).filter((k) => k !== key) : [];
+    store.saveChats();
+    emit({ type: 'allow-rules', chatId: c.id, rules: c.allowRules });
+    return c.allowRules;
+  });
+  // Pinning puts the chat at the top of the pinned ones; unpinning forgets its place.
   ipcMain.handle('chats:pin', (_e, { id, pinned }) => {
     const c = findChat(id);
-    if (c) { c.pinned = !!pinned; store.saveChats(); }
-    return !!c;
+    if (!c) return false;
+    c.pinned = !!pinned;
+    if (c.pinned) c.pinOrder = Math.min(0, ...store.chats.filter((x) => x.pinned && x !== c && x.pinOrder != null).map((x) => x.pinOrder)) - 1;
+    else delete c.pinOrder;
+    store.saveChats();
+    return { pinned: c.pinned, pinOrder: c.pinOrder ?? null };
+  });
+  // The pinned chats in the order you dragged them to (ids, top first).
+  ipcMain.handle('chats:pinOrder', (_e, ids) => {
+    (ids || []).forEach((id, i) => { const c = findChat(id); if (c?.pinned) c.pinOrder = i; });
+    store.saveChats();
+    return true;
   });
 
   ipcMain.handle('turn:send', (_e, params) => startTurn(params));
@@ -464,20 +547,31 @@ function registerIpc() {
     const old = chat.turns[i];
     if (!text.trim() && !(old.attachments || []).length) throw new Error('The message is empty.');
     const removed = chat.turns.length - i;
-    // Files attached to the later messages go with them; the edited message keeps its own.
-    const keepFiles = new Set((old.attachments || []).map((a) => a.file));
-    for (const t of chat.turns.slice(i + 1)) for (const a of t.attachments || []) if (!keepFiles.has(a.file)) { try { attachments.remove(chatId, a.file); } catch { /* already gone */ } }
+    // If the new message can't start (a model switched off, say), the chat goes back exactly as it was.
+    const before = { turns: structuredClone(chat.turns), sessions: structuredClone(chat.sessions), title: chat.title, autoTitled: chat.autoTitled };
     chat.turns = chat.turns.slice(0, i);
+    // Fresh sessions for every model, and the earlier messages count as unseen so each one gets them as a recap.
     for (const m of providers.IDS) if (m !== 'local') chat.sessions[m] = { id: null, seen: 0 };
     if (chat.sessions.local) chat.sessions.local = { messages: [], seen: 0 };
+    for (const t of chat.turns) delete t.seenBy;
     // Editing the first message: let the title follow the new text unless you named the chat yourself.
     if (i === 0 && !chat.titleByUser) { chat.title = 'New chat'; chat.autoTitled = false; }
+    let res;
+    try {
+      res = startTurn({
+        chatId, mode: old.mode, rounds: old.rounds, prompt: text,
+        participants: old.participants || ['claude', 'gemini'],
+        files: (old.attachments || []).map((a) => a.file),
+      });
+    } catch (e) {
+      Object.assign(chat, before);
+      store.saveChats();
+      throw e;
+    }
+    // Files attached to the later messages go with them; the edited message keeps its own.
+    const keepFiles = new Set((old.attachments || []).map((a) => a.file));
+    for (const t of before.turns.slice(i + 1)) for (const a of t.attachments || []) if (!keepFiles.has(a.file)) { try { attachments.remove(chatId, a.file); } catch { /* already gone */ } }
     store.saveChats();
-    const res = startTurn({
-      chatId, mode: old.mode, rounds: old.rounds, prompt: text,
-      participants: old.participants || ['claude', 'gemini'],
-      files: (old.attachments || []).map((a) => a.file),
-    });
     return { ...res, removed, keep: i };
   });
 
@@ -591,6 +685,9 @@ function registerRest() {
   // Your edits keep where a memory came from; the change goes into its history.
   ipcMain.handle('brain:saveMemory', (_e, mem) => {
     const isNew = !brain.getMemory(mem.name || mem.description);
+    // Creating a new one with a name that's taken would overwrite that memory: say so instead.
+    if (mem.isNew && !isNew) throw new Error(`A memory named "${brain.getMemory(mem.name || mem.description).name}" already exists. Pick another name, or open that one to edit it.`);
+    delete mem.isNew;
     const m = brain.saveMemory({ ...mem, source: 'user' }, { by: 'user', how: isNew ? 'written' : 'edited' });
     refreshContext();
     return m;
@@ -627,7 +724,7 @@ function registerRest() {
     const name = store.settings.localModel;
     const act = activity(`Loading ${name} into memory (with the brain)`, { model: 'local' });
     emit({ type: 'local-state' });
-    loadingModel = local.load(localSystemPrompt({ local, brain, settings: store.settings, workspace: store.workspace, useBrain: store.settings.useBrain !== false }))
+    loadingModel = local.load(localSystemPrompt({ local, brain, settings: store.settings, workspace: store.workspace, useBrain: store.settings.useBrain !== false }), quietToolsFor(local, store.settings.useBrain !== false, store.settings.useBrain !== false ? headToolDefsFor(brain, artifacts) : []))
       .finally(() => { loadingModel = null; act.end(); emit({ type: 'local-state' }); });
     return loadingModel;
   };
@@ -794,13 +891,18 @@ function registerRest() {
   ipcMain.handle('capacity:status', () => capacity.status());
   ipcMain.handle('capacity:reset', (_e, model) => { capacityMarks.delete(model); emit({ type: 'capacity-changed' }); return capacity.status(); });
   // ---- Terminal panel: an interactive PowerShell in the project folder (or Duet's workspace) ----
+  // The folder a chat's terminal works in: its project folder, else the default project folder, else the workspace.
+  const termDir = (chatId) => {
+    const chat = chatId && findChat(chatId);
+    if (chat?.projectDir === '') return store.workspace;
+    return [chatProjectDir(chat), store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
+  };
+  ipcMain.handle('term:dir', (_e, chatId) => termDir(chatId));
   ipcMain.handle('term:start', (_e, { cols, rows, chatId }) => {
     const id = crypto.randomUUID();
     const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     // Starts in the current chat's project folder when it has one.
-    const chat = chatId && findChat(chatId);
-    const dir = [chat && chatProjectDir(chat), store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
-    const p = pty.spawn(shell, ['-NoLogo'], { name: 'xterm-256color', cols: cols || 100, rows: rows || 20, cwd: chat?.projectDir === '' ? store.workspace : dir, env: cleanEnv() });
+    const p = pty.spawn(shell, ['-NoLogo'], { name: 'xterm-256color', cols: cols || 100, rows: rows || 20, cwd: termDir(chatId), env: cleanEnv() });
     terms.set(id, p);
     p.onData((data) => emit({ type: 'term-data', id, data }));
     p.onExit(() => { terms.delete(id); emit({ type: 'term-exit', id }); });
@@ -813,7 +915,17 @@ function registerRest() {
   ipcMain.handle('identity:get', () => ({ ...brain.getIdentity(), progress: brain.identityProgress() }));
   ipcMain.handle('identity:set', (_e, name) => { const id = brain.setIdentity({ name, model: store.settings.localModel, chosenBy: 'user' }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
   ipcMain.handle('identity:reset', (_e, soon) => { const id = brain.resetIdentity({ soon: !!soon }); brain.writeContext(store.workspace); emit({ type: 'identity-changed', identity: id }); return id; });
-  ipcMain.handle('tool:approve', (_e, { id, ok }) => { const r = pendingApprovals.get(id); pendingApprovals.delete(id); r?.(!!ok); return true; });
+  ipcMain.handle('tool:approve', (_e, { id, ok, always }) => {
+    const p = pendingApprovals.get(id);
+    pendingApprovals.delete(id);
+    if (!p) return false;
+    // "Always allow": remember this kind of request for the rest of the chat.
+    const rule = ok && always ? allowRule(p.req) : null;
+    const chat = rule && store.chats.find((c) => c.id === p.req.chatId);
+    if (chat) { chat.allowRules ||= []; if (!chat.allowRules.includes(rule.key)) chat.allowRules.push(rule.key); store.saveChats(); emit({ type: 'allow-rules', chatId: chat.id, rules: chat.allowRules }); }
+    p.resolve(!!ok);
+    return true;
+  });
   ipcMain.handle('brain:import', () => withActivity('Importing Claude Code memories', { model: 'brain' }, () => { const r = brain.importNative(); refreshContext(); return r; }));
   ipcMain.handle('brain:conversations', () => brain.learnableConversations());
   ipcMain.handle('brain:learn', async () => {
@@ -975,6 +1087,7 @@ Continue this work from the Next step. Do it yourself with your tools, check the
     if (running.size) throw new Error('A reply is still running. Wait for it to finish (or stop it), then restore.');
     const r = backup.restoreBackup(dataDir(), file, { safetyDir: path.join(backupDir(), 'Safety copies'), version: appVersion, flush: () => store.flush(), currentSettings: store.settings });
     // Restart without saving the old in-memory state over the restored files.
+    store.frozen = true;
     setTimeout(() => { app.relaunch(); app.exit(0); }, 400);
     return r;
   });
@@ -1083,8 +1196,9 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   });
 }
 
-app.whenReady().then(() => {
-  if (!gotLock) return;
+app.whenReady().then(async () => {
+  if (takeOver) gotLock = await takeOverLock();
+  if (!gotLock) return app.quit();
   store = new Store(app.getPath('userData'));
   brain = new Brain(app.getPath('userData'));
   // The memory loop's events go to the window (the live view), and crossing over can be switched off in Settings.
@@ -1237,7 +1351,11 @@ function showMain() {
   win.show();
   win.focus();
 }
-app.on('second-instance', () => showMain());
+app.on('second-instance', (_e, _argv, _cwd, data) => {
+  // An Administrator Duet is starting: make way for it (see takeoverData). Otherwise just come forward.
+  if (data?.elevated && !isElevated()) { if (!appQuitting) { appQuitting = true; app.quit(); } return; }
+  showMain();
+});
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.

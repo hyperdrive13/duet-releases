@@ -129,10 +129,30 @@ function renderTurnAttachments(turn, el, chatId) {
   $('.user-msg', el).prepend(box);
 }
 
-// Switching chats (or starting a new one): attachments not yet sent belong to the chat they were added in.
-$('#newChat').addEventListener('click', () => { if (state.attachments.length) { state.attachments = []; renderAttachTray(); } });
+// Drafts: what you typed and attached but didn't send stays with its chat. Switching chats puts it away, and coming
+// back brings it back ('' = the new-chat screen). Kept until Duet closes.
+const drafts = new Map();
+function draftSwitch(toId) {
+  const from = state.currentId || '', to = toId || '';
+  if (from === to) return;
+  if (input.value.trim() || state.attachments.length) drafts.set(from, { text: input.value, attachments: state.attachments });
+  else drafts.delete(from);
+  const d = drafts.get(to);
+  drafts.delete(to);
+  input.value = d?.text || '';
+  state.attachments = d?.attachments || [];
+  renderAttachTray();
+  autosize();
+}
+/** A chat was deleted: its draft goes, and so do attachments of it still in the box. */
+function draftDrop(chatId) {
+  drafts.delete(chatId);
+  if (state.attachments.some((a) => a.chatId === chatId)) { state.attachments = state.attachments.filter((a) => a.chatId !== chatId); renderAttachTray(); }
+}
+const _newChatForDraft = $('#newChat').onclick;
+$('#newChat').onclick = (e) => { draftSwitch(null); _newChatForDraft(e); };
 const _selectChatForAttach = selectChat;
 selectChat = function (id) {
-  if (state.attachments.length && state.attachments[0].chatId !== id) { state.attachments = []; renderAttachTray(); }
+  draftSwitch(id);
   _selectChatForAttach(id);
 };

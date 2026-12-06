@@ -192,6 +192,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .composer:focus-within { border-color: rgba(222, 220, 209, 0.32); }
 .composer textarea { width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15.5px; line-height: 1.5; max-height: 280px; min-height: 26px; padding: 2px 0 6px; }
 .composer textarea::placeholder { color: var(--muted); }
+.composer textarea.has-suggest::placeholder { color: var(--text-2); opacity: 0.7; }
 .composer-row { display: flex; align-items: center; gap: 10px; }
 .spacer { flex: 1; }
 .modes { display: inline-flex; background: rgba(0, 0, 0, 0.18); border: 1px solid var(--border); border-radius: 10px; padding: 2px; }
@@ -225,6 +226,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .modal label small { color: var(--muted); font-size: 12px; }
 .modal input { background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 14px; outline: none; width: 100%; }
 .modal input:focus { border-color: var(--claude); }
+#settingsForm select { background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 14px; outline: none; width: 100%; }
+#settingsForm select:focus { border-color: var(--claude); }
 .modal .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .field-row { display: flex; gap: 8px; }
 .field-row button, .modal-actions button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 9px; padding: 7px 14px; font-size: 13.5px; white-space: nowrap; }

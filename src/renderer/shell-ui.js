@@ -18,6 +18,7 @@ function renderKeys() {
     k.disabled = off;
     k.title = off ? 'Set up your local model in Models first'
       : sel.includes(m) ? (sel.length > 1 ? `Leave ${NAMES[m]} out` : `${NAMES[m]} answers alone`) : `Add ${NAMES[m]}`;
+    if (k.dataset.lm && !off) k.title += `\n${k.dataset.lm}`; // near a usage limit (limits-ui.js)
   });
   $('#composer').dataset.count = sel.length;
 }
@@ -86,7 +87,7 @@ function drawScope(now) {
     if (!el) continue;
     el.classList.toggle('on', s.active);
     el.querySelector('path').setAttribute('d', s.amp < 0.01 ? 'M0 13H160' : tracePath(m, reduceMotion ? 0.4 : t, s.amp));
-    if (now - lastFrame > 500) el.querySelector('.ch-state').textContent = s.active ? s.label : chIdleLabel(m);
+    if (now - lastFrame > 500) { const st = s.active ? s.label : chIdleLabel(m); el.querySelector('.ch-state').textContent = st; el.title = `${el.querySelector('.ch-name').textContent}: ${st}`; }
   }
   if (now - lastFrame > 500) lastFrame = now;
   requestAnimationFrame(drawScope);

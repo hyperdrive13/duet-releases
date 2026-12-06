@@ -12,7 +12,7 @@ const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'G
 const BUDGET_MODELS = Object.keys(NAMES);
 const CLAUDE_WINDOWS = { fiveHour: '5-hour', week: 'weekly' };
 const LEARN_DAYS = 14;
-const dayKey = () => new Date().toISOString().slice(0, 10);
+const dayKey = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }; // local day, like the usage counts
 
 function fmtReset(ms) {
   if (!ms) return '';

@@ -37,7 +37,12 @@ function edOpen(turn, el) {
   ta.value = turn.prompt || '';
   const size = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 360)}px`; };
   ta.addEventListener('input', size);
-  const cancel = () => { box.remove(); wrap.classList.remove('editing'); };
+  const cancel = () => {
+    const hadFocus = box.contains(document.activeElement);
+    box.remove();
+    wrap.classList.remove('editing');
+    if (hadFocus) $('#input').focus(); // back to the message box (e.g. after Up arrow, Esc)
+  };
   box._cancel = cancel;
   const send = async () => {
     const text = ta.value;

@@ -199,13 +199,74 @@ function scrollToTurn(turnId) {
   el.classList.add('search-hit');
 }
 
+/** Highlights every place the search words appear in the open chat (no DOM changes: the CSS Highlight API). */
+function markSearch() {
+  if (!window.CSS?.highlights || typeof Highlight === "undefined") return;
+  CSS.highlights.delete("duet-search");
+  const q = (state.search || "").trim().toLowerCase();
+  if (q.length < 2) return;
+  const ranges = [];
+  const walk = document.createTreeWalker($("#thread"), NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n && ranges.length < 500; n = walk.nextNode()) {
+    const t = n.nodeValue.toLowerCase();
+    for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + q.length)) {
+      const r = new Range();
+      r.setStart(n, i);
+      r.setEnd(n, i + q.length);
+      ranges.push(r);
+    }
+  }
+  if (ranges.length) CSS.highlights.set("duet-search", new Highlight(...ranges));
+}
+
+// Pinned chats first, in the order you dragged them to (a pinned chat with no place yet goes above); then by activity.
+function chatOrder(a, b) {
+  if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+  if (a.pinned && (a.pinOrder != null || b.pinOrder != null)) {
+    if (a.pinOrder == null) return -1;
+    if (b.pinOrder == null) return 1;
+    if (a.pinOrder !== b.pinOrder) return a.pinOrder - b.pinOrder;
+  }
+  return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
+}
+// Drag a pinned chat above or below another pinned chat to reorder them.
+let dragChatId = null;
+function pinDrag(item, c, list) {
+  item.draggable = true;
+  item.addEventListener('dragstart', (e) => { dragChatId = c.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.title); item.classList.add('dragging'); });
+  item.addEventListener('dragend', () => { dragChatId = null; list.querySelectorAll('.drop-before, .drop-after, .dragging').forEach((x) => x.classList.remove('drop-before', 'drop-after', 'dragging')); });
+  const where = (e) => (e.clientY - item.getBoundingClientRect().top < item.offsetHeight / 2 ? 'before' : 'after');
+  item.addEventListener('dragover', (e) => {
+    if (!dragChatId || dragChatId === c.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const w = where(e);
+    item.classList.toggle('drop-before', w === 'before');
+    item.classList.toggle('drop-after', w === 'after');
+  });
+  item.addEventListener('dragleave', () => item.classList.remove('drop-before', 'drop-after'));
+  item.addEventListener('drop', async (e) => {
+    if (!dragChatId || dragChatId === c.id) return;
+    e.preventDefault();
+    const order = state.chats.filter((x) => x.pinned).sort(chatOrder).map((x) => x.id).filter((id) => id !== dragChatId);
+    order.splice(order.indexOf(c.id) + (where(e) === 'after' ? 1 : 0), 0, dragChatId);
+    order.forEach((id, i) => { const x = state.chats.find((y) => y.id === id); if (x) x.pinOrder = i; });
+    dragChatId = null;
+    renderSidebar();
+    await api.setPinOrder(order);
+  });
+}
+
+/** A model in this chat is waiting for you to allow or decline a step. */
+const chatWaiting = (c) => (c.turns || []).some((t) => t.status === 'running' && (t.entries || []).some((e) => (e.tools || []).some((x) => x.status === 'awaiting')));
+
 function renderSidebar() {
   const list = $('#chatList');
   list.innerHTML = '';
   const frag = document.createDocumentFragment();
   const q = (state.search || '').trim();
   const f = cfState();
-  const sorted = [...state.chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  const sorted = [...state.chats].sort(chatOrder);
   let shown = 0;
   state.shownChats = [];
   const groups = {}; // folder id ('' = none) -> chat items
@@ -217,17 +278,23 @@ function renderSidebar() {
     state.shownChats.push(c.id);
     const item = document.createElement('div');
     item.className = 'chat-item' + (c.id === state.currentId ? ' active' : '') + (c.pinned ? ' pinned' : '') + (m.snippet ? ' with-snip' : '');
-    item.innerHTML = `<span class="name">${esc(c.title)}</span>${state.busy.has(c.id) ? '<i class="busy"></i>' : ''}` +
+    item.dataset.id = c.id;
+    item.tabIndex = -1; // nav-ui.js: one chat at a time is a Tab stop; arrows move between them
+    item.setAttribute('role', 'button');
+    if (c.id === state.currentId) item.setAttribute('aria-current', 'true');
+    item.innerHTML = `<span class="name">${esc(c.title)}</span>${chatWaiting(c) ? '<i class="needs-ok" title="Waiting for you to allow or decline a step">!</i>' : state.busy.has(c.id) ? '<i class="busy"></i>' : ''}` +
       `<button class="pin" title="${c.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${c.pinned ? 'Unpin chat' : 'Pin chat'}">${PIN_ICON}</button><button class="del" title="Delete chat">×</button>` +
       (m.snippet ? `<small class="snip">${m.snippet}</small>` : '');
-    item.onclick = () => { selectChat(c.id); if (m.turnId) scrollToTurn(m.turnId); };
+    item.onclick = () => { selectChat(c.id); if (m.turnId) scrollToTurn(m.turnId); markSearch(); };
     $('.pin', item).onclick = async (ev) => {
       ev.stopPropagation();
       c.pinned = !c.pinned;
-      await api.pinChat(c.id, c.pinned);
+      const r = await api.pinChat(c.id, c.pinned);
+      c.pinOrder = r?.pinOrder ?? undefined;
       renderSidebar();
     };
-    item.title = 'Double-click to rename';
+    item.title = c.pinned && !q ? 'Drag to reorder pinned chats. Double-click to rename' : 'Double-click to rename';
+    if (c.pinned && !q) pinDrag(item, c, list);
     item.ondblclick = () => {
       const name = $('.name', item);
       const field = document.createElement('input');
@@ -248,18 +315,9 @@ function renderSidebar() {
       field.onblur = () => commit(true);
       field.onclick = (e) => e.stopPropagation();
     };
-    $('.del', item).onclick = async (ev) => {
-      ev.stopPropagation();
-      const keep = state.settings?.chatDeleteToMemory !== false;
-      if (!confirm(`Delete "${c.title}"?${keep ? '\n\nIts key points are kept in memory first.' : ''}`)) return;
-      const r = await api.deleteChat(c.id);
-      state.chats = state.chats.filter((x) => x.id !== c.id);
-      state.busy.delete(c.id);
-      if (state.currentId === c.id) state.currentId = null;
-      renderAll();
-      if (r?.kept && typeof toast === 'function') toast(`Deleted. Saving the key points of "${c.title}" to memory…`);
-    };
-    // Drag a chat onto a folder to file it; right-click for the same as a menu.
+    $('.del', item).onclick = (ev) => { ev.stopPropagation(); askDeleteChat(c); };
+    // Drag a chat onto a folder to file it (a pinned chat can also be dragged among the pinned ones to reorder);
+    // right-click for the same as a menu.
     item.draggable = true;
     item.ondragstart = (e) => { e.dataTransfer.setData('duet/chat', c.id); e.dataTransfer.effectAllowed = 'move'; };
     item.oncontextmenu = (e) => { e.preventDefault(); fdMoveMenu(c, e.clientX, e.clientY); };
@@ -424,6 +482,7 @@ $('#chatDelShown').onclick = async () => {
   if (!confirm(`Delete these ${ids.length} chats?${keep ? '\n\nThe key points of each are kept in memory first.' : ''}`)) return;
   const r = await api.deleteChats(ids);
   const gone = new Set(ids);
+  if (typeof draftDrop === 'function') ids.forEach((id) => draftDrop(id));
   state.chats = state.chats.filter((c) => !gone.has(c.id));
   if (gone.has(state.currentId)) state.currentId = null;
   renderAll();
@@ -434,19 +493,33 @@ api.onTurnEvent((ev) => {
   if (ev.type !== 'chat-memory-saved' || typeof toast !== 'function') return;
   toast(`Kept the key points of "${ev.title}" in memory as ${ev.name}.`, () => { if (typeof openBrain === 'function') openBrain('all', ev.name); });
 });
+/** Asks, then deletes the chat (its key points kept in memory first, if that is on). True if it was deleted. */
+async function askDeleteChat(c) {
+  const keep = state.settings?.chatDeleteToMemory !== false;
+  if (!confirm(`Delete "${c.title}"?${keep ? '\n\nIts key points are kept in memory first.' : ''}`)) return false;
+  const r = await api.deleteChat(c.id);
+  state.chats = state.chats.filter((x) => x.id !== c.id);
+  state.busy.delete(c.id);
+  if (typeof draftDrop === 'function') draftDrop(c.id);
+  if (state.currentId === c.id) state.currentId = null;
+  renderAll();
+  if (r?.kept && typeof toast === 'function') toast(`Deleted. Saving the key points of "${c.title}" to memory…`);
+  return true;
+}
 const PIN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-2 1-2.5 2.5-.5 3-6-6 3-.5L8 4z"/><path d="M5.5 10.5L2.5 13.5"/></svg>';
 
 // Search box: filter as you type; Ctrl+K jumps to it, Escape clears it.
 const searchBox = $('#chatSearch');
 // Debounced a little so typing fast in a long list doesn't redraw it on every key.
 let searchTimer = null;
-searchBox.addEventListener('input', () => { state.search = searchBox.value; clearTimeout(searchTimer); searchTimer = setTimeout(renderSidebar, state.chats.length > 150 ? 90 : 0); });
+searchBox.addEventListener('input', () => { state.search = searchBox.value; clearTimeout(searchTimer); searchTimer = setTimeout(() => { renderSidebar(); markSearch(); }, state.chats.length > 150 ? 90 : 0); });
 searchBox.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { searchBox.value = ''; state.search = ''; renderSidebar(); input.focus(); }
+  if (e.key === 'Escape') { searchBox.value = ''; state.search = ''; renderSidebar(); markSearch(); input.focus(); }
   if (e.key === 'Enter') { const first = $('#chatList .chat-item'); if (first) first.click(); }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && !e.shiftKey && (e.key === 'k' || e.key === 'K' || e.key === 'f' || e.key === 'F')) { e.preventDefault(); searchBox.focus(); searchBox.select(); }
+  // Ctrl+F finds in the open chat (find-ui.js); with no chat open it searches chats too.
+  if (e.ctrlKey && !e.shiftKey && (e.key === 'k' || e.key === 'K' || ((e.key === 'f' || e.key === 'F') && !currentChat()))) { e.preventDefault(); searchBox.focus(); searchBox.select(); }
 });
 
 function renderTitle() { $('#chatTitle').textContent = currentChat()?.title || ''; }
@@ -464,6 +537,7 @@ function renderAll() {
   renderTitle();
   renderThread();
   updateComposer();
+  markSearch();
 }
 
 function renderThread() {
@@ -553,13 +627,13 @@ function renderEntryHead(turn, entry, el) {
   const collapsed = el.classList.contains('collapsed');
   el.className = (isDebate ? `d-entry ${entry.model}` : `msg ${entry.kind} ${entry.model}`) + (collapsed ? ' collapsed' : '');
   const modelTag = entry.model === 'local' && entry.modelName ? `<span class="model-tag" title="${esc(entry.modelName)}">${esc(typeof shortModel === 'function' ? shortModel(entry.modelName) : entry.modelName)}</span>` : '';
-  $('.msg-head', el).innerHTML = `${isDebate ? CHEV : ''}${dotsFor(who)}<span class="who">${NAMES[entry.model]}</span>${modelTag}` +
-    `${entry.handoff ? `<span class="label">for ${NAMES[entry.handoff.from]}</span>` : ''}${label ? `<span class="label">${esc(label)}</span>` : ''}<span class="time"></span>`;
+  $('.msg-head', el).innerHTML = `${isDebate ? CHEV : ''}${dotsFor(who)}<span class="who">${esc(NAMES[entry.model])}</span>${modelTag}` +
+    `${entry.handoff ? `<span class="label">for ${esc(NAMES[entry.handoff.from])}</span>` : ''}${label ? `<span class="label">${esc(label)}</span>` : ''}<span class="time"></span>`;
   const h = $('.handoff-note', el);
   if (entry.handoff) {
     const c = entry.handoff;
     h.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 8h9M9 5l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
-      `<span><b>${NAMES[c.from]} was unavailable</b> (${esc(c.reason)}), so the local model took over` +
+      `<span><b>${esc(NAMES[c.from])} was unavailable</b> (${esc(c.reason)}), so the local model took over` +
       `${c.compacted ? `, with the conversation compacted from ${(c.before / 1000).toFixed(1)}K to ${(c.after / 1000).toFixed(1)}K characters` : c.before ? ' with the full conversation' : ''}.</span>`;
     h.style.display = '';
   } else h.style.display = 'none';
@@ -571,6 +645,7 @@ function renderTools(entry, el) {
   if (!box) return;
   const tools = entry.tools || [];
   box.style.display = tools.length ? '' : 'none';
+  for (const row of [...box.querySelectorAll('[data-tool]')]) if (!tools.some((t) => t.id === row.dataset.tool)) row.remove();
   for (const t of tools) {
     let row = box.querySelector(`[data-tool="${t.id}"]`);
     if (!row) {
@@ -580,7 +655,7 @@ function renderTools(entry, el) {
       box.appendChild(row);
     }
     const a = t.args || {};
-    const what = t.name === 'run_command' ? a.command : t.name === 'web_search' ? a.query : t.name === 'fetch_url' ? a.url
+    const what = t.claude ? a.what : t.name === 'run_command' ? a.command : t.name === 'web_search' ? a.query : t.name === 'fetch_url' ? a.url
       : t.name === 'create_agent' ? `${a.name}: ${a.role || ''}` : t.name === 'run_agent' ? `${a.name}: ${a.task || ''}` : t.name === 'spawn_agent' ? `${a.role || ''}: ${a.task || ''}` : t.name === 'list_agents' ? '' : a.path;
     const verb = { run_command: 'Ran', read_file: 'Read', write_file: 'Wrote', list_dir: 'Listed', web_search: 'Searched', fetch_url: 'Opened',
       create_agent: 'Created agent', run_agent: 'Asked agent', spawn_agent: 'Started a helper', list_agents: 'Listed its agents' }[t.name] || t.name;
@@ -588,17 +663,20 @@ function renderTools(entry, el) {
     row.classList.toggle('agent-call', /_agent$/.test(t.name));
     const icon = t.status === 'running' ? '<span class="spinner"></span>' : `<span class="tc-dot ${t.status}"></span>`;
     const open = row.open;
-    row.innerHTML = `<summary>${icon}${t.agent ? `<span class="tc-agent">${esc(t.agent)}</span>` : ''}<span class="tc-verb">${t.status === 'awaiting' ? 'Wants to run' : t.status === 'denied' ? 'Declined' : verb}</span><code>${esc(String(what || '').slice(0, 200))}</code>` +
+    row.innerHTML = `<summary>${icon}${t.agent ? `<span class="tc-agent">${esc(t.agent)}</span>` : ''}<span class="tc-verb">${t.claude ? `${t.status === 'awaiting' ? 'Asks to use' : t.status === 'denied' ? 'Declined' : 'Allowed'} ${esc(t.name)}` : t.status === 'awaiting' ? 'Wants to run' : t.status === 'denied' ? 'Declined' : verb}</span><code>${esc(String(what || '').slice(0, 200))}</code>` +
       `${t.exitCode != null && t.exitCode !== 0 ? `<span class="tc-exit">exit ${t.exitCode}</span>` : ''}</summary>` +
-      (t.status === 'awaiting' ? '<div class="tc-approve"><button class="small primary" data-ok="1">Run it</button><button class="small" data-ok="0">Decline</button></div>' : '') +
+      (t.status === 'awaiting' ? `<div class="tc-approve"><button class="small primary" data-ok="1">${t.claude ? 'Allow' : 'Run it'}</button>${t.always ? `<button class="small" data-ok="1" data-always="1" title="Allow this now and for the rest of this chat">Always allow ${esc(t.always)}</button>` : ''}<button class="small" data-ok="0">Decline</button></div>` : '') +
       (t.output ? `<pre>${esc(t.output)}</pre>` : '') +
       (t.name === 'write_file' && a.content ? `<pre class="tc-content">${esc(String(a.content).slice(0, 4000))}</pre>` : '');
     row.open = open || t.status === 'awaiting';
     row.querySelectorAll('[data-ok]').forEach((b) => (b.onclick = (e) => {
       e.preventDefault();
-      api.approveTool(t.id, b.dataset.ok === '1');
-      t.status = b.dataset.ok === '1' ? 'running' : 'denied';
+      const always = !!b.dataset.always;
+      api.approveTool(t.id, b.dataset.ok === '1', always);
+      if (always) toast(`${t.who || (t.claude ? 'Claude' : 'The local model')} can use ${t.always} without asking for the rest of this chat.`);
+      t.status = b.dataset.ok === '1' ? (t.claude ? 'done' : 'running') : 'denied';
       renderTools(entry, el);
+      renderSidebar();
     }));
   }
 }
@@ -691,12 +769,12 @@ api.onTurnEvent((ev) => {
   if (ev.type === 'capacity-changed' || ev.type === 'local-state') { refreshModels(); return; }
   if (ev.type === 'term-model') { termModelEvent(ev); return; }
   if (ev.type === 'identity-changed') { applyIdentity(ev.identity, true); return; }
-  if (ev.type === 'agents-changed') { if ($('#brain').open) loadBrainTab(); return; }
+  if (ev.type === 'agents-changed') { if ($('#brain').open) refreshBrainView(); return; }
   if (ev.type === 'term-data' || ev.type === 'term-exit') { termShellEvent(ev); return; }
   if (ev.type === 'usage-changed') { usageChanged(); return; }
   if (ev.type === 'brain-changed') {
     refreshBrainCount();
-    if ($('#brain').open) loadBrainTab();
+    if ($('#brain').open) refreshBrainView();
     if (ev.reflected) {
       toast(`${NAMES.local} reflected on your conversation${ev.questions ? ` and has ${ev.questions} question${ev.questions === 1 ? '' : 's'} for you` : ''}`, () => openBrain('local'));
     } else {
@@ -793,7 +871,9 @@ api.onTurnEvent((ev) => {
       if (!e) break;
       e.tools ||= [];
       const j = e.tools.findIndex((x) => x.id === ev.tool.id);
+      const wasWaiting = j >= 0 && e.tools[j].status === 'awaiting';
       if (j >= 0) e.tools[j] = { ...e.tools[j], ...ev.tool }; else e.tools.push(ev.tool);
+      if (wasWaiting) renderSidebar();
       const el = turnEl && entryEl(e.id);
       if (el) { renderTools(e, el); autoScroll(); }
       break;
@@ -803,11 +883,14 @@ api.onTurnEvent((ev) => {
       if (!e) break;
       e.tools ||= [];
       const j = e.tools.findIndex((x) => x.id === ev.id);
-      const t = { id: ev.id, name: ev.name, args: ev.args, status: 'awaiting' };
+      const t = { id: ev.id, name: ev.name, args: ev.args, status: 'awaiting', claude: !!ev.claude, always: ev.always || null, who: ev.who || null };
       if (j >= 0) e.tools[j] = { ...e.tools[j], ...t }; else e.tools.push(t);
       const el = turnEl && entryEl(e.id);
       if (el) { renderTools(e, el); autoScroll(); }
-      toast('The local model wants to run a command. Approve it in the chat.');
+      renderSidebar();
+      // From a chat you're not looking at: say which one, and a click opens it.
+      const where = isCurrent ? 'in the chat' : `in "${chat.title}" (click to open it)`;
+      toast(ev.claude ? `${ev.who || 'Claude'} asks to use ${ev.name}. Allow or decline it ${where}.` : `The local model wants to run a command. Approve it ${where}.`, isCurrent ? null : () => selectChat(chat.id));
       break;
     }
     case 'status': {
@@ -843,7 +926,33 @@ function autosize() {
 }
 input.addEventListener('input', autosize);
 input.addEventListener('keydown', (e) => {
+  // Tab in an empty box takes the suggested next message (shown greyed), ready to edit or send.
+  if (e.key === 'Tab' && !e.shiftKey && !input.value && input.dataset.suggest) {
+    e.preventDefault();
+    input.value = input.dataset.suggest;
+    input.setSelectionRange(input.value.length, input.value.length);
+    autosize();
+    return;
+  }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); onSendClick(); }
+});
+
+// ---------- next-message suggestion (made in main.js after each reply) ----------
+var basePlaceholder = ''; // var: updateComposer may run before this line
+function showSuggestion() {
+  const c = currentChat();
+  const s = c?.suggestion;
+  const on = !!(s && c.turns.at(-1)?.id === s.turnId && !state.busy.has(c.id) && state.settings?.suggestNext !== false);
+  input.dataset.suggest = on ? s.text : '';
+  input.classList.toggle('has-suggest', on);
+  input.placeholder = on ? `${s.text}    · Tab to use` : basePlaceholder;
+}
+api.onTurnEvent((ev) => {
+  if (ev.type !== 'suggestion') return;
+  const c = state.chats.find((x) => x.id === ev.chatId);
+  if (!c) return;
+  c.suggestion = { turnId: ev.turnId, text: ev.text };
+  if (c.id === state.currentId) showSuggestion();
 });
 
 function setMode(mode) {
@@ -856,7 +965,8 @@ function setMode(mode) {
   $('#parts').classList.toggle('hidden', mode !== 'collaborate');
   const who = state.participants.map((m) => NAMES[m]);
   const list = who.length <= 2 ? who.join(' and ') : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
-  input.placeholder = mode === 'collaborate' ? `Ask ${list}…` : `Message ${MODE_LABEL[mode]}…`;
+  basePlaceholder = mode === 'collaborate' ? `Ask ${list}…` : `Message ${MODE_LABEL[mode]}…`;
+  showSuggestion();
   if (typeof lmNotice === 'function') lmNotice();
 }
 
@@ -892,8 +1002,9 @@ function updateComposer() {
   const busy = state.currentId && state.busy.has(state.currentId);
   const send = $('#send');
   send.classList.toggle('stop', !!busy);
-  send.title = busy ? 'Stop' : 'Send (Enter)';
+  send.title = busy ? 'Stop (Esc)' : 'Send (Enter)';
   send.disabled = !busy && !input.value.trim() && !state.attachments.length;
+  showSuggestion();
 }
 
 async function onSendClick() {
@@ -917,7 +1028,13 @@ async function onSendClick() {
   stick = true;
   try {
     const parts = state.participants.filter((m) => m !== 'local' || state.localReady);
-    const res = await api.send({ chatId: chat.id, mode: state.mode, rounds: state.rounds, prompt: text, files: attached.map((a) => a.file), participants: parts.length >= 2 ? parts : ['claude', 'gemini'] });
+    const participants = parts.length >= 2 ? parts : PART_ORDER.filter((m) => (state.settings?.enabledModels || ['claude', 'gemini', 'local']).includes(m) && (m !== 'local' || state.localReady));
+    // The local model isn't ready, so the group changed: say who answers instead of switching silently.
+    if (state.mode === 'collaborate' && parts.length < state.participants.length) {
+      const who = participants.map((m) => NAMES[m]);
+      toast(`${NAMES.local} isn't ready, so ${who.length <= 2 ? who.join(' and ') : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`} answer this one.`);
+    }
+    const res = await api.send({ chatId: chat.id, mode: state.mode, rounds: state.rounds, prompt: text, files: attached.map((a) => a.file), participants });
     chat.title = res.title;
     if (!chat.turns.some((t) => t.id === res.turn.id)) {
       // turn-start normally arrives first; this covers the other ordering.
@@ -973,20 +1090,40 @@ async function runCheck(showInDialog) {
   return r;
 }
 
-async function openSettings(withCheck) {
+// Tabs (Models, Chats, General, Your data, Updates), like the Models panel. One form underneath, so Save and Cancel
+// cover every tab.
+let settingsTab = 'models';
+function showSettingsTab(tab) {
+  settingsTab = tab;
+  document.querySelectorAll('#settingsTabs [data-stab]').forEach((b) => { b.classList.toggle('active', b.dataset.stab === tab); b.setAttribute('aria-selected', String(b.dataset.stab === tab)); });
+  document.querySelectorAll('#settings [data-spane]').forEach((p) => p.classList.toggle('hidden', p.dataset.spane !== tab));
+}
+document.querySelectorAll('#settingsTabs [data-stab]').forEach((b) => (b.onclick = () => showSettingsTab(b.dataset.stab)));
+$('#closeSettingsX').onclick = () => dlg.close('cancel');
+
+// Check CLIs saves the form so the check uses it; closing without saving puts these values back.
+let formBefore = null, formSavedByCheck = false;
+async function openSettings(withCheck, tab) {
+  dlg.returnValue = '';
+  showSettingsTab(tab || (withCheck ? 'models' : settingsTab));
   state.settings = await api.getSettings();
-  for (const el of form.elements) if (el.name && el.name in state.settings) el.value = state.settings[el.name] ?? '';
+  formBefore = {};
+  formSavedByCheck = false;
+  for (const el of form.elements) if (el.name && el.name in state.settings) { el.value = state.settings[el.name] ?? ''; formBefore[el.name] = state.settings[el.name]; }
   $('#checkResult').classList.remove('show');
   dlg.showModal();
   if (withCheck) runCheck(true);
 }
 $('#openSettings').onclick = () => openSettings(false);
 $('#cliStatus').onclick = () => openSettings(true);
+// Not an inline onclick: the page's CSP (script-src 'self') blocks those, which left Cancel doing nothing.
+$('#cancelSettings').onclick = () => dlg.close('cancel');
 $('#runCheck').onclick = async (e) => {
   e.target.disabled = true;
   e.target.textContent = 'Checking…';
   // Save path changes first so the check uses them.
   await saveSettingsFromForm();
+  formSavedByCheck = true;
   await runCheck(true);
   e.target.disabled = false;
   e.target.textContent = 'Check CLIs';
@@ -1004,6 +1141,7 @@ async function saveSettingsFromForm() {
   const patch = {};
   for (const el of form.elements) {
     if (!el.name) continue;
+    if (el.type === 'number' && el.value.trim() === '') continue; // left blank: keep the current value, not 0
     patch[el.name] = el.type === 'number' ? Number(el.value) : el.value.trim();
   }
   state.settings = await api.setSettings(patch);
@@ -1013,11 +1151,17 @@ dlg.addEventListener('close', async () => {
     await saveSettingsFromForm();
     setRounds(state.settings.defaultRounds);
     runCheck(false);
+  } else if (formSavedByCheck && formBefore) {
+    state.settings = await api.setSettings(formBefore);
+    runCheck(false);
   }
+  formSavedByCheck = false;
 });
 
 // ---------- boot ----------
-(async function boot() {
+// Starts once every script has run (the later ones add to the renderers it uses), so the first draw is complete.
+async function boot() {
+  api.local.elevated().then((on) => { document.body.classList.toggle('is-admin', !!on); $('#adminBadge').classList.toggle('hidden', !on); }).catch(() => {});
   state.settings = await api.getSettings();
   state.chats = await api.listChats();
   state.participants = (state.settings.collabParticipants || ['claude', 'gemini']).filter((m) => PART_ORDER.includes(m));
@@ -1031,4 +1175,5 @@ dlg.addEventListener('close', async () => {
   input.focus();
   runCheck(false);
   refreshBrainCount();
-})();
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true }); else boot();
