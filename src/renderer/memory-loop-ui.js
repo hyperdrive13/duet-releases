@@ -307,8 +307,11 @@ function mlRenderSide() {
   const recalledToday = d.memories.filter((m) => m.use?.last?.startsWith(today)).length;
   const crossed = Object.values(d.crossed || {}).filter((c) => !c.kept).length;
   $('#loopStats').innerHTML = `<div class="ls-grid">${ML_STAGES.map((s) => `<div class="ls-cell" title="${esc(ML_STAGE[s][1])}"><b>${ml.counts?.[s] || 0}</b><span class="ml-stage ${s}">${ML_STAGE[s][0]}</span></div>`).join('')}</div>` +
-    `<p class="ls-line">${d.memories.length} memories on the strip · ${recalledToday} recalled today · ${crossed} crossed over</p>` +
+    `<p class="ls-line">${d.memories.length} memories on the strip · ${recalledToday} recalled today · ${crossed} crossed over</p><p class="ls-line ls-helix" id="mlHelix"></p>` +
     `<label class="ls-cross"><span><input type="checkbox" id="mlCrossing" ${d.crossing ? 'checked' : ''}/> Let memories cross over</span><small>A memory only some models read becomes readable by every model once it has been recalled 3 times on 2 different days.</small></label>`;
+  api.strand.stats().then((st) => { const h = st?.helix, el = document.getElementById('mlHelix'); if (!el || !h) return; const set = state.settings || {};
+    el.innerHTML = `<span class="hx" aria-hidden="true"></span>${h.on === false ? 'Double helix off' : `<b>${h.episodes}</b> episodes · <b>${h.pairs}</b> base pairs`} · Möbius fold ${set.memoryMobius === false ? 'off' : 'on'}`;
+    el.title = 'Episodic strand: every finished turn, paired with the memories it recalled, used or wrote. Recall walks both strands. The Möbius fold keeps each finished local task as one compact entry in the cached prefix.'; }).catch(() => {});
   $('#mlCrossing').onchange = async (e) => { state.settings = await api.setSettings({ memoryCrossing: e.target.checked }); ml.data.crossing = e.target.checked; };
   const mergesHtml = mlMergesHtml(d.merges) + mlLinksHtml(d);
   $('#loopMerges').innerHTML = mergesHtml;

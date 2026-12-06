@@ -106,7 +106,7 @@ class PolyStrata {
     return {
       running: true, kind: 'polystrata', ours: this.ours(), url: this.url, model: this.displayName(), version: e.version || null,
       ctx: health.max_context || e.context || null, images: !!health.images, slots: lv.parallel || e.batch_slots || null,
-      busy: (lv.slots || []).filter((s) => s.state && s.state !== 'idle').length, phase: lv.phase || lv.state || 'idle',
+      busy: Math.min(lv.parallel || e.batch_slots || 2, Math.max((lv.slots || []).filter((s) => s.state && s.state !== 'idle').length, Number(lv.running) || 0, lv.state && lv.state !== 'idle' ? 1 : 0)), phase: lv.phase || lv.state || 'idle',
       tokS: hw.tok_s ?? lv.tok_s ?? null, tokSMean: hw.tok_s_mean ?? lv.tok_s_mean ?? null, prefillMean: lv.prefill_tok_s_mean ?? hw.prefill_tok_s_mean ?? null,
       reuse: t.prompt_tokens ? t.reused / t.prompt_tokens : null, requests: t.requests || 0, drafts: t.drafts_offered ? t.drafts_accepted / t.drafts_offered : null,
       cacheMiB: cc.bytes ? cc.bytes / 2 ** 20 : 0, cacheBudgetMiB: cc.budget_mib || e.conversation_cache_mib || 0, expertCacheMiB: e.expert_cache_mib || 0,

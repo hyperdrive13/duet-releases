@@ -781,6 +781,9 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .ls-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border: 1px solid var(--border); border-radius: 8px; }
 .ls-cell b { font: 600 20px var(--ui); color: var(--text); font-variant-numeric: tabular-nums; }
 .ls-line { margin: 0; font-size: 12px; color: var(--muted); }
+.ls-helix { display: flex; align-items: center; gap: 7px; margin-top: 4px; }
+.ls-helix b { color: var(--text); font-weight: 600; }
+.ls-helix .hx { flex: none; width: 14px; height: 14px; background: radial-gradient(circle at 30% 30%, var(--local-hi) 0 2px, transparent 2.5px), radial-gradient(circle at 70% 70%, var(--gemini-hi) 0 2px, transparent 2.5px), linear-gradient(135deg, transparent 45%, var(--border-strong) 45% 55%, transparent 55%); border-radius: 50%; }
 .ls-cross { display: flex !important; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--text-2); }
 .ls-cross small { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .ls-cross > span { display: inline-flex; align-items: center; gap: 7px; color: var(--text); }
@@ -1179,6 +1182,9 @@ button.ml-tag { cursor: pointer; }
   .ch-trace, .ch-state { display: none; }
   .ch-name { grid-column: 1 / -1; grid-row: 1 / -1; justify-self: center; min-width: 0; max-width: 100%; }
   .ch.on .ch-name { text-shadow: 0 0 6px currentColor; }
+  .ch-name { display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .ch-name::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ch-color, var(--muted)); opacity: 0.5; transition: opacity .2s, box-shadow .2s; }
+  .ch.on .ch-name::before { opacity: 1; box-shadow: 0 0 6px var(--ch-color); }
 }
 /* A very narrow panel: a dot in the model's colour, bright while it works. */
 @container (max-width: 44px) {
@@ -1293,3 +1299,7 @@ button.ghost:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset
 .ask-row button.primary { background: var(--text); border-color: var(--text); color: #15181b; font-weight: 600; }
 /* Long chats: turns off screen skip layout and paint until scrolled near. */
 .turn { content-visibility: auto; contain-intrinsic-size: auto 400px; }
+
+/* Matrix: a group that does not apply to the engine in use, or the one that does */
+.mx-gnote { margin-left: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--muted); font-size: 11px; }
+.mx-gnote.on { color: var(--ok); }

@@ -326,9 +326,13 @@ $('#speedTest').onclick = async (e) => {
 };
 
 /** Short label for a model name: drops the hf.co/org/ prefix, -GGUF and :latest. */
+/** A model's name as the window shows it: "Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf" → "Qwen3.6-35B-A3B Heretic Q4_K_M". */
 function shortModel(n) {
   if (!n) return '';
-  return n.split('/').pop().replace(/-GGUF/i, '').replace(/:latest$/, '').replace(/-abliterated/i, '');
+  let t = String(n).split(/[\/\\]/).pop().replace(/\.gguf$/i, '').replace(/-0000\d-of-0000\d$/i, '').replace(/:latest$/, '').replace(/-GGUF/i, '');
+  t = t.replace(/[-_.]?Native-MTP-Preserved/i, '').replace(/[-_]uncensored/i, '').replace(/[-_]abliterated/i, '');
+  t = t.replace(/[-_]heretic(?=[-_]|$)/i, ' Heretic').replace(/[-_]((?:I?Q\d|F16|BF16|F32)[\w]*)$/i, ' $1');
+  return t.replace(/\s+/g, ' ').trim();
 }
 
 // Unsaved ticks survive the 20-second refresh until you save.

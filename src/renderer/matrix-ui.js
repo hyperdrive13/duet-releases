@@ -56,7 +56,7 @@ const MX_ROWS = [
   ['Memory', 'memoryHelixEpisodesK', 'Episodes per message', 'int', 3, NEXT, 'Matching earlier episodes shown to the model, and crossed to their paired memories.'],
   ['Memory', 'memoryHelixCap', 'Episodes kept', 'int', 3000, NEXT, 'The oldest go, with their pairs.'],
   ['Memory', 'memoryHelixConsolidate', 'Consolidate episodes into memories', 'bool', true, NEXT, 'The loop pass writes lasting facts from unpaired episodes as new memories (local model).'],
-  ['Local engine', 'polystrataDir', 'PolyStrata folder', 'text', '', RESTART, 'Used when Models → Server type is PolyStrata. Duet runs terminal\run-*.bat from here when you turn the local model on.'],
+  ['Local engine', 'polystrataDir', 'PolyStrata folder', 'text', '', RESTART, 'Used when Models → Server type is PolyStrata. Duet runs terminal\\run-*.bat from here when you turn the local model on.'],
   ['Local engine', 'polystrataRun', 'Run script', 'text', '', RESTART, 'Blank = the newest run-*.bat setup wrote.'],
   ['Local engine', 'polystrataPort', 'Port', 'int', 8080, RESTART, ''],
   ['Local engine', 'polystrataStartSec', 'Start timeout (s)', 'int', 900, NEXT, 'A first load of a big MoE reads tens of GB from disk.'],
@@ -146,7 +146,10 @@ function mxRender() {
   });
   let last = '';
   const body = rows.map((r) => {
-    const head = r.group + (r.sub ? ` · ${r.sub}` : '') !== last ? `<tr class="mx-group"><th colspan="4">${esc(r.group)}${r.sub ? ` · ${esc(r.sub)}` : ''}</th></tr>` : '';
+    const ps = (state.settings || {}).localKind === 'polystrata';
+    const note = ps && r.group === 'Server options' ? '<small class="mx-gnote">llama.cpp only: PolyStrata is your engine now</small>'
+      : ps && r.group === 'Local engine' ? '<small class="mx-gnote on">in use</small>' : '';
+    const head = r.group + (r.sub ? ` · ${r.sub}` : '') !== last ? `<tr class="mx-group"><th colspan="4">${esc(r.group)}${r.sub ? ` · ${esc(r.sub)}` : ''}${note}</th></tr>` : '';
     last = r.group + (r.sub ? ` · ${r.sub}` : '');
     const cells = r.roles ? MX_ROLES.map(([role]) => mxCell(`llamaRequest.${role}.${r.key}`, r)).join('') : mxCell(r.key, r).replace('<td class="mx-cell', '<td colspan="2" class="mx-cell');
     return `${head}<tr><td class="mx-name"><b>${esc(r.label)}</b>${r.roles || r.flag ? '' : ` <code>${esc(r.key)}</code>`}${r.hint ? `<small>${esc(r.hint)}</small>` : ''}</td>${cells}<td class="mx-effect">${esc(r.effect)}</td></tr>`;
