@@ -190,6 +190,20 @@ function runObjectiveSession(force = null) {
   return { ...res, chatId: chat.id };
 }
 let objectiveBusy = false;
+// Curiosity: a scan of Duet's own records (no model); with curiosityAuto 'propose' the best gap becomes one objective a day.
+let curiosityBusy = false;
+async function curiosityTick() {
+  if (curiosityBusy || !brain || running.size) return;
+  curiosityBusy = true;
+  try {
+    if (!(await admitBackground('curiosity'))) return;
+    const sh = sharedOf(brain);
+    const open = () => sh.curiosity.openKeys((id) => sh.objectives.get(id)?.state).length;
+    const r = sh.curiosity.auto({ mode: store.settings.curiosityAuto || 'off', openCount: open });
+    if (r.objective) { emit({ type: 'objectives-changed' }); console.log(`curiosity: proposed ${r.objective} for ${r.key}`); }
+    else sh.curiosity.scan();
+  } catch (e) { console.error('curiosity tick failed', e.message); } finally { curiosityBusy = false; }
+}
 async function objectiveTick() {
   if (objectiveBusy || store?.settings?.objectivesAuto === false) return;
   objectiveBusy = true;
@@ -1032,6 +1046,36 @@ function registerRest() {
     const acc = sh.world.accuracy();
     return { health: Object.entries(sh.health || {}).filter(([, h]) => !h.ok).map(([name, h]) => ({ name, error: h.error })), openCount: sh.failures.list({ open: true }).length, total: sh.failures.list().length, patterns: sh.failures.patterns().slice(0, 6), world: { subjects: sh.world.subjects().length, stale: sh.world.stale().length, accuracy: acc } };
   });
+  // ---- Curiosity and experiments (owners act from the Galaxy; the model uses its curiosity and experiment tools) ----
+  ipcMain.handle('curiosity:status', () => { const cu = sharedOf(brain).curiosity; cu.scan(); return cu.status(); });
+  ipcMain.handle('curiosity:act', (_e, by, key, action, why) => {
+    ownerGate(by);
+    const cu = sharedOf(brain).curiosity;
+    const r = action === 'investigate' ? cu.investigate(String(key), { by: String(by) }) : cu.dismiss(String(key), { by: String(by), why: String(why || '') });
+    gov().audit({ actor: String(by), action: `curiosity-${action === 'investigate' ? 'investigate' : 'dismiss'}`, detail: String(key).slice(0, 120) });
+    if (action === 'investigate') emit({ type: 'objectives-changed' });
+    return r;
+  });
+  ipcMain.handle('experiments:list', () => { const ex = sharedOf(brain).experiments; return ex.list().slice(-20).reverse().map((e) => { const { results, ...rest } = e; const next = ['experimental', 'beta', 'stable'][['experimental', 'beta', 'stable'].indexOf(e.stage) + 1]; return { ...rest, stats: ex.stats(e.id), gate: next && e.state === 'open' ? { to: next, ...ex.canPromote(e.id, next, { by: 'duet' }) } : null }; }); });
+  ipcMain.handle('experiments:act', (_e, by, id, action, arg) => {
+    ownerGate(by);
+    const ex = sharedOf(brain).experiments; by = String(by); id = String(id);
+    if (action === 'promote') ex.promote(id, String(arg), { by });
+    else if (action === 'preauthorize') ex.preauthorize(id, { by });
+    else if (action === 'backup') {
+      // a fresh backup of Duet's data, checked file by file, before anything goes stable
+      const r = backup.autoBackup(dataDir(), backupDir(), { version: appVersion, flush: () => store.flush() });
+      const v = backup.verifyBackup(r.file);
+      ex.setBackup(id, { ref: r.file, verified: v.ok && !v.unverified });
+      if (!v.ok) throw new Error(`The backup did not verify (${v.bad.length} damaged, ${v.missing.length} missing).`);
+    }
+    else if (action === 'evaluate') ex.evaluate(id, { pass: arg !== false, by, detail: 'recorded by an owner' });
+    else if (action === 'rollback') ex.rollback(id, { by, why: String(arg || 'owner rollback') });
+    else if (action === 'conclude') ex.conclude(id, { outcome: String(arg || 'inconclusive'), by, lesson: 'concluded by an owner' });
+    else throw new Error('unknown action');
+    gov().audit({ actor: by, action: `experiment-${action}`, detail: `${id} ${arg ?? ''}`.trim() });
+    return true;
+  });
   // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
   const objs = () => sharedOf(brain).objectives;
   ipcMain.handle('objectives:list', () => objs().list().map(({ calls, effects, ...o }) => ({ ...o, checkpoints: o.checkpoints.slice(-5) })));
@@ -1606,6 +1650,7 @@ app.whenReady().then(async () => {
   setInterval(() => { autonomyTick(); }, 60e3);
   setInterval(() => { evaluatorTick(); }, 5 * 60e3);
   setInterval(() => { objectiveTick(); }, 2 * 60e3);
+  setInterval(() => { curiosityTick(); }, 30 * 60e3);
   // Recurring failures become memory notes (no model needed).
   setInterval(() => { try { if (brain) sharedOf(brain).failures.consolidate(); } catch (e) { console.error('failure consolidation', e.message); } }, 10 * 60e3);
   // Trials waiting for the evaluator are measured once Duet is idle (the gate itself checks the model is on).

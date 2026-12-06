@@ -1392,7 +1392,7 @@ function sharedOf(brain) {
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null, srcRoot = null;
     try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
-    const governance = make('governance', () => new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), path.join(dir, 'private'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir, path.join(dir, 'private'), path.join(data, 'governance', 'owner-auth.json')] }), governanceDown);
+    const governance = make('governance', () => new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), path.join(dir, 'private'), path.join(dir, 'curiosity'), path.join(dir, 'experiments'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir, path.join(dir, 'private'), path.join(data, 'governance', 'owner-auth.json')] }), governanceDown);
     const ownerAuth = make('ownerAuth', () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(data, 'governance'), isOwner: (id) => governance.isOwner(id) }), () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(os.tmpdir(), 'duet-auth-fallback'), isOwner: () => false }));
     const evaluator = make('evaluator', () => new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandboxOk : null }));
     shared.set(dir, { health, ownerAuth, jobs: make('jobs', () => new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') })), plans: make('plans', () => new (require('./plan').Plans)({ dir: path.join(dir, 'plans') })),
@@ -1411,6 +1411,8 @@ function sharedOf(brain) {
       // Each owner's private memories: secret to every file tool, reached only through private_memory for the acting owner.
       privateMemory: make('privateMemory', () => new (require('./privatemem').PrivateMemory)({ dir: path.join(dir, 'private'), isOwner: (id) => governance.isOwner(id), nameOf: (id) => governance.owners().find((o) => o.id === id)?.name || id })),
       strategies: make('strategies', () => new (require('./strategies').Strategies)({ dir: path.join(dir, 'strategies') })),
+      // Experiments with release stages; promotion gates are enforced by the store, not by whoever asks.
+      experiments: make('experiments', () => new (require('./experiments').Experiments)({ dir: path.join(dir, 'experiments'), isOwner: (id) => governance.isOwner(id), sandbox: process.platform === 'win32' ? sandboxOk : null, threshold: (Number((brain?.strand?.s?.() || {}).experimentThreshold) || 97) / 100, remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) })),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: make('galaxy', () => new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandboxOk : null })) });
     // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
@@ -1418,6 +1420,10 @@ function sharedOf(brain) {
     // Registries answer the world model for their own subjects (creation:<name>, objective:<id>), live.
     sh.world.view('creation', (name) => { const c = sh.creations.list().find((x) => x.name === name); return c ? { kind: c.kind, status: c.status, version: c.version, objective: c.objective, source: c.source } : null; }, 'creation registry');
     sh.world.view('objective', (id) => { const o = sh.objectives.get(id); return o ? { title: o.title, state: o.state, priority: o.priority } : null; }, 'objectives');
+    // Curiosity reads the records above; investigating a gap makes it an objective.
+    sh.curiosity = make('curiosity', () => new (require('./curiosity').Curiosity)({ dir: path.join(dir, 'curiosity'), sources: require('./curiosity').defaultSources({ sh, brain }),
+      creatorFocus: () => sh.objectives.list().filter((o) => governance.isOwner(o.by)).map((o) => `${o.title} ${o.purpose || ''}`),
+      createObjective: (o) => sh.objectives.create({ ...o, approved: (brain?.strand?.s?.() || {}).objectivesModelStart !== false }) }));
     sh.galaxy.onEvent = (e, spec) => {
       const c = sh.creations;
       const rec = c.byName('tool', e.tool);
@@ -1440,7 +1446,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world, strategies, privateMemory } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world, strategies, privateMemory, curiosity, experiments } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1457,6 +1463,8 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(world.provider());
   box.add(strategies.provider());
   box.add(privateMemory.provider());
+  box.add(curiosity.provider());
+  box.add(experiments.provider());
   // What the system tool sees becomes observations in the world model.
   box.add(require('./sysinfo').sysProvider((r) => { try { world.ingestSystem(r); } catch { /* report only */ } }));
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity

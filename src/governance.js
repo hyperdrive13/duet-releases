@@ -32,6 +32,7 @@ const TOOL_KIND = {
   duet_self_update: 'self', duet_evolve: 'self',
   create_agent: 'agents', run_agent: 'agents', spawn_agent: 'agents', list_agents: 'read',
   duet_ui: 'ui', artifact: 'ui', plan: 'memory',
+  curiosity: 'memory', experiment: 'exec',
 };
 const SEGMENT_BYTES = 8 * 1024 * 1024;
 

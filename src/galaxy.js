@@ -230,6 +230,11 @@ class Galaxy {
     return st.score * Math.pow(0.5, (now - (st.scoreAt || now)) / (half * DAY));
   }
 
+  /** Measured reliability per tool over its last 50 calls (curiosity looks for unreliable ones). */
+  reliability() {
+    return Object.entries(this.data.stars).filter(([, st]) => st.win?.length).map(([name, st]) => ({ name, uses: st.win.length, successRate: Math.round((st.win.filter((w) => w[0]).length / st.win.length) * 100) }));
+  }
+
   /** One finished call. */
   record({ name, ok, ms = 0, args, output }) {
     if (!name || name === 'galaxy') return;
@@ -317,6 +322,7 @@ class Galaxy {
       if (!q.length) return { output: 'Give a query: what you want to do.', exitCode: -1 };
       const hits = all.map((d) => { const w = words(`${d.name.replace(/_/g, ' ')} ${d.description}`); const s = q.reduce((n, t) => n + (w.includes(t) ? 1 : 0) + (d.name.includes(t) ? 1 : 0), 0); return [d, s]; })
         .filter(([, s]) => s > 0).sort((x, y) => y[1] - x[1]).slice(0, 8);
+      if (!hits.length) { this.event('miss', null, { query: String(a.query).slice(0, 120) }); if (this.data.events.length > 500) this.data.events.splice(0, this.data.events.length - 500); this.save(); }
       return { output: hits.length ? hits.map(([d]) => `${star(d)}\n  ${String(d.description).slice(0, 300)}\n  args: ${paramLine(d)}`).join('\n') : `No star matches "${a.query}". You can forge one: galaxy forge.` };
     }
     if (act === 'inspect') {

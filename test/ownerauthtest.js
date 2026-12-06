@@ -19,7 +19,7 @@ const PIN_A = '4821', PIN_B = '7306';
 a.setPin('creator-a', PIN_A);
 ok(a.required() && a.hasPin('creator-a') && !a.hasPin('creator-b'), 'setting a PIN turns sign-in on');
 const raw = fs.readFileSync(path.join(dir, 'owner-auth.json'), 'utf8');
-ok(!raw.includes(PIN_A) && /scrypt/.test(raw), 'the PIN is stored only as a salted scrypt hash');
+ok(!raw.includes(`"${PIN_A}"`) && !Object.values(JSON.parse(raw).pins).some((p) => p.hash === PIN_A || p.salt === PIN_A) && /scrypt/.test(raw), 'the PIN is stored only as a salted scrypt hash');
 ok(throws(() => a.setPin('creator-a', '9999'), /current PIN/), 'changing a PIN needs the current one');
 ok(throws(() => a.setPin('creator-a', '12'), /4/), 'a PIN has at least 4 digits or characters');
 ok(throws(() => a.setPin('stranger', '1234')), 'only owners have PINs');

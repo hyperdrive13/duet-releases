@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null, au = null, pinMode = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null, au = null, pinMode = null, cu = null, exps = null;
   // With sign-in on, the signed-in owner acts; otherwise the owner chosen here.
   const actor = () => (au?.required ? au.signedIn : null) || localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
@@ -51,6 +51,8 @@
     try { fx = await api.failures?.summary(); } catch { fx = null; }
     try { rs = await api.resources?.status(); } catch { rs = null; }
     try { au = await api.auth?.status(); } catch { au = null; }
+    try { cu = await api.curiosity?.status(); } catch { cu = null; }
+    try { exps = await api.experiments?.list(); } catch { exps = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -320,11 +322,13 @@
       ${immuneHtml()}
       ${evalHtml()}
       ${failuresHtml()}
+      ${curiosityHtml()}
+      ${experimentsHtml()}
       ${resourcesHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
       <h4>How the galaxy changed</h4>
-      <ul class="gx-list gx-events">${(snap.events || []).slice(0, 14).map((e) => `<li><span class="ho-muted">${escH(when(e.at))}</span> <b>${escH(e.kind)}</b> <code>${escH(e.tool)}</code>${e.by ? ` <span class="ho-muted">by ${escH(e.by)}</span>` : ''}${e.why ? `<br><span class="ho-muted">${escH(e.why)}</span>` : ''}</li>`).join('') || '<li class="ho-muted">Nothing yet. Tools move in and out as the model uses them, and new ones appear when it forges them.</li>'}</ul>`;
+      <ul class="gx-list gx-events">${(snap.events || []).slice(0, 14).map((e) => `<li><span class="ho-muted">${escH(when(e.at))}</span> <b>${escH(e.kind)}</b> <code>${escH(e.tool ?? e.query ?? '')}</code>${e.by ? ` <span class="ho-muted">by ${escH(e.by)}</span>` : ''}${e.why ? `<br><span class="ho-muted">${escH(e.why)}</span>` : ''}</li>`).join('') || '<li class="ho-muted">Nothing yet. Tools move in and out as the model uses them, and new ones appear when it forges them.</li>'}</ul>`;
   }
   function sideStar(s) {
     if (!s) { sel = null; return renderSide(); }
@@ -390,6 +394,8 @@
         return;
       }
       if (a === 'evstop') { await api.evaluator.stop(); return; }
+      if (a === 'cuinv' || a === 'cudis') { await api.curiosity.act(actor(), b.dataset.id, a === 'cuinv' ? 'investigate' : 'dismiss', 'dismissed by an owner'); if (typeof toast === 'function') toast(a === 'cuinv' ? 'Now an objective.' : 'Dismissed.'); await load(); return; }
+      if (a === 'expact') { await api.experiments.act(actor(), b.dataset.id, b.dataset.act, b.dataset.act === 'evaluate' ? true : b.dataset.arg); await load(); return; }
       if (a === 'memscan') { const r = await api.immune.pass(); if (typeof toast === 'function') toast(`Scanned ${r.scanned} memories.`); await load(); return; }
       if (a === 'verify') { auditCheck = await api.governance.verify(); renderSide(); return; }
       if (a === 'setpin') { pinMode = { kind: 'set', owner: actor() }; renderSide(); setTimeout(() => side.querySelector('#gxPin')?.focus(), 0); return; }
@@ -462,6 +468,24 @@
       <p class="ho-muted">${rs.active ? 'You are using Duet' : 'Idle'}: background work ran ${pct(rs.duty)} of the last 10 minutes (budget ${pct(rs.target)}).${rs.running.length ? ` Running: ${escH(rs.running.join(', '))}.` : ''} ${Number.isFinite(s.freeRamGB) ? `RAM ${s.freeRamGB.toFixed(1)} of ${s.totalRamGB.toFixed(0)} GB free · CPU ${pct(s.cpu)}` : ''}${Number.isFinite(s.gpuTempC) ? ` · GPU ${Math.round(s.gpuTempC)} °C` : ''}${rs.lastAdmit && !rs.lastAdmit.ok ? `<br>Last background job held back: ${escH(rs.lastAdmit.reason)}.` : ''}</p>
       <p class="ho-muted">Sub-agents: ${w.running.length} running, ${w.queued} waiting (Matrix → Resources sets the limits).${Object.keys(w.stats).length ? ` By role: ${Object.entries(w.stats).slice(0, 5).map(([r, x]) => `${escH(r.slice(0, 30))} ${x.ok}/${x.n}`).join(' · ')}.` : ''}</p>
       ${rs.strategies.length ? `<p class="ho-muted">What has worked:</p><ul class="gx-list">${rs.strategies.map((x) => `<li>${escH(x.slice(0, 220))}</li>`).join('')}</ul>` : ''}`;
+  }
+  function curiosityHtml() {
+    if (!cu) return '';
+    const mode = state?.settings?.curiosityAuto || 'propose';
+    return `<h4>Curiosity</h4>
+      <p class="ho-muted">Gaps found in its own records (failures without a lesson, contradicting memories, stale facts, wrong predictions, tools it looked for and lacked, failing strategies, unreliable tools, failed objectives), ranked by usefulness, novelty, feasibility, cost and what you asked for. ${mode === 'propose' ? 'It turns the best one into an objective at most once a day.' : 'Proposals are off (Matrix → Evolution).'} ${cu.investigating} being investigated · ${cu.dismissed} dismissed.${Object.keys(cu.errors || {}).length ? ` Sources unavailable: ${escH(Object.keys(cu.errors).join(', '))}.` : ''}</p>
+      ${cu.top?.length ? `<ul class="gx-list">${cu.top.map((c) => `<li><b>${escH(c.title)}</b> <span class="ho-muted">score ${c.score}${c.priority ? ' · matches your goals' : ''}<br>${escH(c.why.slice(0, 160))}</span><br><button type="button" class="ghost-link" data-gx="cuinv" data-id="${escH(c.key)}">investigate</button> <button type="button" class="ghost-link" data-gx="cudis" data-id="${escH(c.key)}">dismiss</button></li>`).join('')}</ul>` : '<p class="ho-muted">No open gaps right now.</p>'}`;
+  }
+  function experimentsHtml() {
+    if (!exps) return '';
+    const open = exps.filter((e) => e.state === 'open'), done = exps.filter((e) => e.state !== 'open');
+    const chk = (e) => ['security', 'integrity', 'critical'].map((k) => `${k} ${e.checks[k] ? (e.checks[k].pass ? '✓' : '✗') : '–'}`).join(' · ');
+    const row = (e) => `<li><b>${escH(e.problem.slice(0, 90))}</b> <span class="ho-muted">[${escH(e.stage)}]${e.flag ? ` flag ${escH(e.flag)}` : ''} · ${e.stats.ok}/${e.stats.n} measured · ${chk(e)} · evaluation ${e.evaluation ? (e.evaluation.pass ? '✓' : '✗') : '–'}${e.preauthorized ? ' · preauthorized' : ''}${e.gate ? `<br>${e.gate.ok ? `ready for ${escH(e.gate.to)}` : `next (${escH(e.gate.to)}): ${escH(e.gate.why)}`}` : ''}</span><br>` +
+      `${e.gate?.to === 'stable' && !e.backup?.verified ? `<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="backup" title="Back up Duet's data now and check every file">verified backup</button> ` : ''}${e.gate ? `<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="promote" data-arg="${escH(e.gate.to)}">promote to ${escH(e.gate.to)}</button> ` : ''}${!e.preauthorized ? `<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="preauthorize">preauthorize</button> ` : ''}<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="evaluate">mark evaluated</button> ${e.stage !== 'experimental' ? `<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="rollback">roll back</button> ` : ''}<button type="button" class="ghost-link" data-gx="expact" data-id="${escH(e.id)}" data-act="conclude" data-arg="negative">conclude</button></li>`;
+    return `<h4>Experiments</h4>
+      <p class="ho-muted">Each change is an experiment with a hypothesis and measured runs. Promotion (experimental → beta → stable) needs ${escH(String(state?.settings?.experimentThreshold ?? 97))}% success over 30+ runs measured in the sandbox, the security, integrity and critical checks, an independent evaluation and, unless you preauthorized it, an owner. Stable also needs a verified backup. Release channel: ${escH(state?.settings?.releaseChannel || 'stable')}.</p>
+      ${open.length ? `<ul class="gx-list">${open.map(row).join('')}</ul>` : '<p class="ho-muted">None open.</p>'}
+      ${done.length ? `<p class="ho-muted">Concluded: ${done.slice(0, 6).map((e) => `${escH(e.problem.slice(0, 50))} (${escH(e.outcome)})`).join(' · ')}</p>` : ''}`;
   }
   function failuresHtml() {
     if (!fx) return '';

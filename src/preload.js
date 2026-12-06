@@ -55,6 +55,14 @@ contextBridge.exposeInMainWorld('duet', {
   resources: {
     status: () => ipcRenderer.invoke('resources:status'),
   },
+  curiosity: {
+    status: () => ipcRenderer.invoke('curiosity:status'),
+    act: (by, key, action, why) => ipcRenderer.invoke('curiosity:act', by, key, action, why),
+  },
+  experiments: {
+    list: () => ipcRenderer.invoke('experiments:list'),
+    act: (by, id, action, arg) => ipcRenderer.invoke('experiments:act', by, id, action, arg),
+  },
   failures: {
     summary: () => ipcRenderer.invoke('failures:summary'),
   },

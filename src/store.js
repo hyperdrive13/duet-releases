@@ -156,6 +156,9 @@ class Store {
       workerMaxPerTurn: 6,        // sub-agents one answer may start
       workerMinutes: 20,          // time budget of one sub-agent
       contextBudgetTokens: 4000,  // per-message context besides the message (memories, plan, lessons, world facts)
+      curiosityAuto: 'propose',   // 'propose': at most one investigation objective a day from the gaps it finds | 'off'
+      experimentThreshold: 97,    // % measured success an experiment needs before promotion (plus every mandatory check)
+      releaseChannel: 'stable',   // which experiment stages are switched on: 'stable' | 'beta' | 'experimental'
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews
