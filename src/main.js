@@ -858,6 +858,29 @@ function registerRest() {
     const folds = (chat?.sessions?.local?.messages || []).filter((m) => m.role === 'user' && /^\[Folded task \d+\]/.test(String(m.content || ''))).map((m) => String(m.content).replace(/^\[Folded task (\d+)\]\s*/, '#$1 ').slice(0, 140));
     return { ...snap, model: brain.state?.localIdentity?.name || 'Local', helix: { memories: mems, episodes: eps, pairs, stats: helix?.stats() || null }, folds, chatTitle: chat?.title || null };
   });
+  // ---- Governance: equal owners, emergency stop, holds, policy, audit ----
+  const gov = () => sharedOf(brain).governance;
+  ipcMain.handle('governance:status', () => ({ ...gov().status(), sandbox: process.platform === 'win32' }));
+  ipcMain.handle('governance:stop', (_e, by, reason) => {
+    const s = gov().stop(String(by), String(reason || ''));
+    for (const r of running.values()) { try { r.stop(); } catch { /* already ending */ } }
+    try { const jobs = sharedOf(brain).jobs; for (const j of jobs.list()) if (j.running) jobs.stop(j.id); } catch { /* no jobs */ }
+    emit({ type: 'governance-changed', stopped: s });
+    return s;
+  });
+  ipcMain.handle('governance:resume', (_e, by) => { gov().resume(String(by)); emit({ type: 'governance-changed', stopped: null }); return true; });
+  ipcMain.handle('governance:hold', (_e, by, kind, reason) => { gov().hold(String(by), String(kind), String(reason || '')); emit({ type: 'governance-changed' }); return gov().status(); });
+  ipcMain.handle('governance:release', (_e, by, kind) => { const r = gov().release(String(by), String(kind)); emit({ type: 'governance-changed' }); return r; });
+  ipcMain.handle('governance:policy', (_e, by, kind, value) => { gov().setPolicy(String(by), String(kind), String(value)); emit({ type: 'governance-changed' }); return gov().status(); });
+  ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
+  ipcMain.handle('governance:verify', () => gov().verify());
+  ipcMain.handle('governance:recent', (_e, n) => gov().recent(Math.min(200, Number(n) || 50)));
+  ipcMain.handle('galaxy:trust', (_e, name, trust, by) => {
+    if (!gov().isOwner(String(by))) throw new Error('only an owner can change how a tool runs');
+    const t = sharedOf(brain).galaxy.setTrust(String(name), String(trust), String(by));
+    gov().audit({ actor: String(by), action: 'tool-trust', tool: String(name), detail: String(trust) });
+    return t;
+  });
   ipcMain.handle('galaxy:pin', (_e, name, on) => { const g = sharedOf(brain).galaxy; if (on) g.pin(String(name), 'you'); else g.unpin(String(name), 'you'); return true; });
   ipcMain.handle('galaxy:retire', (_e, name) => sharedOf(brain).galaxy.unforge(String(name), 'you'));
   ipcMain.handle('galaxy:growNow', async () => {
@@ -1270,6 +1293,14 @@ app.whenReady().then(async () => {
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
   sharedOf(brain).galaxy.emit = (ev) => emit(ev);
+  // Duet's private data becomes unreadable for sandboxed code (Windows mandatory labels; reversible with unprotect).
+  if (process.platform === 'win32') setTimeout(() => {
+    try {
+      const sh = sharedOf(brain);
+      const res = sh.sandbox.protect(sh.readProtected);
+      sh.governance.audit({ actor: 'duet', action: 'protect', detail: res.map((r) => `${require('path').basename(r.path)}:${r.ok ? 'ok' : r.error}`).join(' ').slice(0, 800) });
+    } catch (e) { console.error('sandbox protect failed', e.message); }
+  }, 4000);
   local.protect = (p) => strand.isProtected(p);
   // Deleted chats are compressed into a memory of their key points (local model if loaded, else Claude's small model).
   chatMemory = new (require('./chat-memory').ChatMemory)({

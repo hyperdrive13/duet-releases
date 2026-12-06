@@ -1290,8 +1290,14 @@ function sharedOf(brain) {
   const dir = brain?.dir || require('path').join(os.tmpdir(), 'duet-brain');
   if (!shared.has(dir)) {
     const path = require('path');
-    shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(path.dirname(dir), 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
-      galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {} }) });
+    const data = path.dirname(dir);
+    const sandbox = new (require('./sandbox').Sandbox)({ dir: path.join(data, 'sandbox') });
+    // Governance: the model may never write these. readProtected: what the sandbox labels unreadable for sandboxed code.
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin')] });
+    shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
+      sandbox, governance,
+      readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
+      galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
   }
   return shared.get(dir);
 }
@@ -1305,7 +1311,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1317,6 +1323,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(plans.provider());
   box.add(require('./sysinfo').sysProvider());
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
+  governance.attach(box); // every call checked (emergency stop, holds, protected paths) and written to the audit chain
   return box;
 }
 

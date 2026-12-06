@@ -36,12 +36,14 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null;
+  const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
   const flash = new Map();    // tool -> time
 
   async function load() {
+    try { gov = await api.governance.status(); } catch { gov = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -299,6 +301,7 @@
       </div>
       <p class="ho-muted">Tools: ${snap.mode === 'flat' ? 'flat (every tool declared)' : 'galaxy (core orbit + the galaxy tool)'} · growth check in ${Math.max(0, (state?.settings?.galaxyGrowEvery || 6) - (snap.sinceGrow || 0))} answers · last grew ${escH(when(snap.lastGrow))}</p>
       <div class="gx-actions"><button type="button" data-gx="grow" title="Ask the model now whether one new tool would make it better">Grow now</button><button type="button" data-gx="matrix">Matrix: Tool galaxy</button></div>
+      ${govHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
       <h4>How the galaxy changed</h4>
@@ -312,10 +315,12 @@
       <div class="gx-stats"><div><b>${s.uses}</b><span>calls</span></div><div><b>${s.fails}</b><span>failed</span></div><div><b>${s.gravity}</b><span>gravity</span></div></div>
       <p>${escH(s.description)}</p>
       ${s.params.length ? `<p class="ho-muted">Arguments: <code>${escH(s.params.join(', '))}</code></p>` : ''}
+      ${s.forged ? `<p class="ho-muted"><b>${s.forged.trust === 'host' ? 'Runs with full rights (an owner allowed it)' : 'Runs in the sandbox: no admin rights, no access to Duet private data'}</b></p>` : ''}
       ${s.forged ? `<p class="ho-muted">Forged by ${escH(s.forged.by)} · v${s.forged.version} · ${escH(s.forged.language)} · ${escH(when(s.forged.created))}${s.forged.why ? `<br>${escH(s.forged.why)}` : ''}</p><p class="ho-muted"><code>${escH(s.forged.file)}</code></p>` : ''}
       <p class="ho-muted">Last used ${escH(when(s.last))}${s.ms ? ` · about ${s.ms < 1000 ? `${s.ms} ms` : `${(s.ms / 1000).toFixed(1)} s`}` : ''}</p>
       <div class="gx-actions">
         ${s.base ? '' : s.pinned ? '<button type="button" data-gx="unpin">Release to outer galaxy</button>' : '<button type="button" data-gx="pin">Pull into core orbit</button>'}
+        ${s.forged ? (s.forged.trust === 'host' ? '<button type="button" data-gx="sandbox">Back to the sandbox</button>' : '<button type="button" data-gx="host" title="Owner decision: it then runs with your full rights">Allow full rights</button>') : ''}
         ${s.forged ? '<button type="button" class="danger" data-gx="retire">Retire</button>' : ''}
         <button type="button" data-gx="back">Back</button>
       </div>`;
@@ -330,6 +335,16 @@
       if (a === 'brain') { close(); document.getElementById('openBrain')?.click(); return; }
       if (a === 'pin' || a === 'unpin') { await api.galaxy.pin(sel.ref.name, a === 'pin'); await load(); return; }
       if (a === 'retire') { if (!confirm(`Retire ${sel.ref.name}? It moves to brain\\galaxy\\retired.`)) return; await api.galaxy.retire(sel.ref.name); sel = null; await load(); return; }
+      if (a === 'host' || a === 'sandbox') {
+        if (a === 'host' && !confirm(`Let ${sel.ref.name} run with full rights (admin, all your files)? Only do this after checking its code.`)) return;
+        await api.galaxy.trust(sel.ref.name, a, actor()); await load(); return;
+      }
+      if (a === 'estop') { const why = prompt('Emergency stop: every tool call is refused, running answers and jobs stop. Reason (optional):', ''); if (why === null) return; await api.governance.stop(actor(), why); await load(); return; }
+      if (a === 'resume') { await api.governance.resume(actor()); await load(); return; }
+      if (a === 'hold') { await api.governance.hold(actor(), b.dataset.kind, ''); await load(); return; }
+      if (a === 'release') { const done = await api.governance.release(actor(), b.dataset.kind); if (!done && typeof toast === 'function') toast('Your agreement is recorded; the owner who placed the hold lifts it.'); await load(); return; }
+      if (a === 'verify') { auditCheck = await api.governance.verify(); renderSide(); return; }
+      if (a === 'rename') { const o = gov.owners.find((x) => x.id === b.dataset.id); const n = prompt('Name for this owner:', o?.name || ''); if (n) { await api.governance.renameOwner(actor(), b.dataset.id, n); await load(); } return; }
       if (a === 'grow') {
         b.disabled = true; b.textContent = 'Growing…';
         const r = await api.galaxy.growNow();
@@ -339,7 +354,48 @@
     } catch (err) { if (typeof toast === 'function') toast(String(err.message || err)); else alert(err.message || err); }
   });
 
+  side.addEventListener('change', (e) => { if (e.target.id === 'gxActor') { localStorage.setItem('duetActor', e.target.value); renderSide(); } });
+
+  const KIND_LABEL = { exec: 'Commands', write: 'File writes', network: 'Network', self: 'Self-update', forge: 'Forging', agents: 'Agents' };
+  const ownerName = (id) => gov?.owners.find((o) => o.id === id)?.name || id;
+  function govHtml() {
+    if (!gov) return '';
+    const me = actor();
+    const st = gov.stopped;
+    const holds = ['exec', 'write', 'network', 'forge', 'self', 'agents'].map((k) => {
+      const h = gov.holds?.[k]?.[0];
+      return h ? `<button type="button" class="gx-hold on" data-gx="release" data-kind="${k}" title="On hold by ${escH(ownerName(h.by))}. Click to release.">${KIND_LABEL[k]}: held</button>`
+        : `<button type="button" class="gx-hold" data-gx="hold" data-kind="${k}" title="Pause this kind of action until you release it">${KIND_LABEL[k]}</button>`;
+    }).join('');
+    const check = auditCheck ? (auditCheck.ok ? '<b class="gx-ok">intact</b>' : `<b class="gx-bad">broken: ${escH(auditCheck.brokenAt?.why || '')}</b>`) : '';
+    return `<h4>Governance</h4>
+      <p class="ho-muted">Owners are equal. Acting as <select id="gxActor">${gov.owners.map((o) => `<option value="${escH(o.id)}" ${o.id === me ? 'selected' : ''}>${escH(o.name)}</option>`).join('')}</select>
+        <button type="button" class="ghost-link" data-gx="rename" data-id="${escH(me)}">rename</button></p>
+      ${st ? `<p class="gx-stopped">Stopped by ${escH(ownerName(st.by))}${st.reason ? `: ${escH(st.reason)}` : ''}</p><div class="gx-actions"><button type="button" data-gx="resume">Resume</button></div>`
+        : '<div class="gx-actions"><button type="button" class="danger gx-estop" data-gx="estop" title="Refuse every tool call, stop running answers and jobs">Emergency stop</button></div>'}
+      <p class="ho-muted">Hold a kind of action:</p><div class="gx-holds">${holds}</div>
+      <p class="ho-muted">Audit log: ${gov.audit.entries} entries, hash-chained. <button type="button" class="ghost-link" data-gx="verify">Verify</button> ${check}</p>
+      <p class="ho-muted">Forged tools: ${gov.sandbox ? 'sandboxed (Low integrity, no admin, Duet private data unreadable)' : 'sandbox not available on this system'}.</p>`;
+  }
+
+  // App-wide banner while an emergency stop is on.
+  const banner = document.createElement('div');
+  banner.className = 'gov-banner';
+  banner.hidden = true;
+  document.body.appendChild(banner);
+  async function syncBanner() {
+    try {
+      const g = await api.governance.status();
+      gov = g;
+      banner.hidden = !g.stopped;
+      if (g.stopped) banner.innerHTML = `Emergency stop: the model's tools are off (${escH(ownerName(g.stopped.by))}${g.stopped.reason ? `: ${escH(g.stopped.reason)}` : ''}). <button type="button">Open Galaxy</button>`;
+    } catch { banner.hidden = true; }
+  }
+  banner.addEventListener('click', (e) => { if (e.target.closest('button')) open(); });
+  syncBanner();
+
   api.onTurnEvent((ev) => {
+    if (ev.type === 'governance-changed') { syncBanner(); if (dlg.open) load(); }
     if (ev.type === 'galaxy-pulse') { if (dlg.open && !RM.matches) pulses.push({ tool: ev.tool, ok: ev.ok, start: performance.now() }); else if (dlg.open) flash.set(ev.tool, performance.now()); }
     if (ev.type === 'galaxy-changed') {
       if (dlg.open) load();

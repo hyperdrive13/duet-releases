@@ -252,3 +252,15 @@ html.cyber .send.stop { background: linear-gradient(135deg, var(--neon-2), #ff6b
 html.cyber .gx-side h3 { color: var(--neon); text-shadow: 0 0 10px rgba(0, 240, 255, 0.35); }
 html.cyber .gx-stats b { color: var(--neon); }
 @media (max-width: 900px) { .gx-body { grid-template-columns: 1fr; grid-template-rows: minmax(420px, 1fr) auto; } .gx-side { max-height: 26vh; } .galaxy-modal .brain-sub { display: none; } }
+
+/* ---------- governance: emergency stop, holds, banner ---------- */
+.gx-estop { font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.gx-holds { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 8px; }
+.gx-hold { font-size: 12px; padding: 3px 8px; }
+.gx-hold.on { color: #07080f; background: #fcee0a; border-color: #fcee0a; }
+.gx-stopped { color: #ff4d6d; font-weight: 700; }
+.gx-ok { color: #39ff9c; } .gx-bad { color: #ff4d6d; }
+.gx-side select { max-width: 150px; }
+.gov-banner { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 9999; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #fff; background: #b3123a; border: 1px solid #ff4d6d; border-top: 0; border-radius: 0 0 6px 6px; box-shadow: 0 0 18px rgba(255, 77, 109, .45); }
+.gov-banner button { margin-left: 8px; }
+.gov-banner[hidden] { display: none; }

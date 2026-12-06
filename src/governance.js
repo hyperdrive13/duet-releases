@@ -1,0 +1,194 @@
+'use strict';
+/**
+ * Governance: the rules every tool call passes, enforced in Duet's code (the Toolbox seam), never by the model.
+ *
+ *   const gov = new Governance({ dir, protectedPaths });
+ *   gov.check({ tool, args, scope, actor, provider })   → { allow, reason, kind }   (also writes the audit log)
+ *   gov.stop(by, reason) / gov.resume(by)              emergency stop: every tool call is refused while stopped
+ *   gov.hold(by, kind, reason) / gov.release(by, kind) an owner pauses a kind of action (exec, write, network,
+ *                                                       self, forge, agents); it stays paused until the owner who
+ *                                                       held it releases it (the other owner's release is recorded as agreement)
+ *   gov.verify()                                        → { ok, entries, brokenAt? }   the audit chain is intact
+ *   gov.attach(toolbox)                                 sets box.guard
+ *
+ * Owners are equal: there is no primary creator. Model actions are attributed to the agent that made them.
+ * Protected paths (governance, audit log, credentials, backups, the evaluator) cannot be written by any model tool,
+ * and the sandbox labels them unreadable for sandboxed code.
+ *
+ * Limits (stated, not hidden): there is no login yet, so "who" is whoever acts in the UI; and a model with an
+ * unrestricted admin shell (run_command) could still alter files outside this check by obfuscation. The audit log
+ * is tamper-evident (a hash chain with an anchored head), not tamper-proof.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const KINDS = ['read', 'write', 'exec', 'network', 'self', 'forge', 'agents', 'memory', 'ui'];
+const TOOL_KIND = {
+  read_file: 'read', list_dir: 'read', system: 'read',
+  write_file: 'write', edit_file: 'write',
+  run_command: 'exec', job: 'exec',
+  web_search: 'network', fetch_url: 'network',
+  duet_self_update: 'self', duet_evolve: 'self',
+  create_agent: 'agents', run_agent: 'agents', spawn_agent: 'agents', list_agents: 'read',
+  duet_ui: 'ui', artifact: 'ui', plan: 'memory',
+};
+const SEGMENT_BYTES = 8 * 1024 * 1024;
+
+class Governance {
+  constructor({ dir, protectedPaths = [], now = () => Date.now() }) {
+    this.dir = dir; this.now = now;
+    fs.mkdirSync(dir, { recursive: true });
+    this.file = path.join(dir, 'governance.json');
+    this.headFile = path.join(dir, 'audit-head.json');
+    this.state = {
+      owners: [{ id: 'creator-a', name: 'Creator A', role: 'owner' }, { id: 'creator-b', name: 'Creator B', role: 'owner' }],
+      stopped: null, holds: {}, policy: {},
+    };
+    try { Object.assign(this.state, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { this.saveState(); }
+    this.protectedPaths = [dir, ...protectedPaths].map((p) => path.resolve(p).toLowerCase());
+    this.head = this.readHead();
+  }
+
+  saveState() { const tmp = `${this.file}.tmp`; fs.writeFileSync(tmp, JSON.stringify(this.state, null, 1)); fs.renameSync(tmp, this.file); }
+  owners() { return this.state.owners.map((o) => ({ ...o })); }
+  isOwner(id) { return this.state.owners.some((o) => o.id === id && o.role === 'owner'); }
+  renameOwner(by, id, name) {
+    if (!this.isOwner(by)) throw new Error('only an owner can do that');
+    const o = this.state.owners.find((x) => x.id === id); if (!o) throw new Error(`no owner ${id}`);
+    o.name = String(name || '').trim().slice(0, 60) || o.name; this.saveState();
+    this.audit({ actor: by, action: 'owner-renamed', detail: id });
+  }
+
+  // ---- what a call is ----
+  kindOf(tool, provider, args = {}) {
+    if (tool === 'galaxy') return args.action === 'forge' || args.action === 'retire' ? 'forge' : args.action === 'use' ? this.kindOf(String(args.tool || ''), null, args.args || {}) : 'read';
+    if (provider === 'forged') return 'exec';
+    if (provider === 'memory') return 'memory';
+    return TOOL_KIND[tool] || (provider === 'agents' ? 'agents' : 'exec');
+  }
+  isProtected(p) {
+    if (!p) return false;
+    const r = path.resolve(String(p)).toLowerCase();
+    return this.protectedPaths.some((q) => r === q || r.startsWith(q + path.sep));
+  }
+  /** Paths a call would write (best effort for shell commands: any protected path named in the command). */
+  touchesProtected(tool, args = {}, workspace) {
+    if (tool === 'write_file' || tool === 'edit_file') return this.isProtected(path.resolve(workspace || '.', String(args.path || args.file || '')));
+    if (tool === 'run_command' || tool === 'job') {
+      const cmd = String(args.command || '').toLowerCase().replace(/\//g, '\\');
+      return this.protectedPaths.some((q) => cmd.includes(q) || cmd.includes(path.basename(q) + '\\') && cmd.includes('duet'));
+    }
+    if (tool === 'galaxy' && args.action === 'use') return this.touchesProtected(String(args.tool || ''), args.args || {}, workspace);
+    return false;
+  }
+
+  /** The decision for one call. Owners' own UI actions don't come through here; model tool calls do. */
+  check({ tool, args = {}, scope = 'head', actor = 'model', provider = null, workspace = null }) {
+    const kind = this.kindOf(tool, provider, args);
+    let allow = true, reason = '';
+    if (this.state.stopped) { allow = false; reason = `emergency stop by ${this.ownerName(this.state.stopped.by)}${this.state.stopped.reason ? `: ${this.state.stopped.reason}` : ''}`; }
+    else if (this.touchesProtected(tool, args, workspace)) { allow = false; reason = 'it would change a protected path (governance, audit, credentials, backups or the evaluator)'; }
+    else if (this.state.holds[kind]?.length) { const h = this.state.holds[kind][0]; allow = false; reason = `${kind} actions are on hold by ${this.ownerName(h.by)}${h.reason ? `: ${h.reason}` : ''}`; }
+    else if (this.state.policy[kind] === 'deny') { allow = false; reason = `${kind} actions are switched off by the owners`; }
+    this.audit({ actor, action: 'tool', tool, kind, scope, decision: allow ? 'allow' : 'deny', reason: reason || undefined, args: digest(args) });
+    return { allow, reason, kind };
+  }
+
+  ownerName(id) { return this.state.owners.find((o) => o.id === id)?.name || id; }
+
+  // ---- emergency stop and holds ----
+  stop(by, reason = '') {
+    if (!this.isOwner(by)) throw new Error('only an owner can stop');
+    this.state.stopped = { by, reason: String(reason).slice(0, 300), at: new Date(this.now()).toISOString() };
+    this.saveState(); this.audit({ actor: by, action: 'emergency-stop', detail: reason });
+    return this.state.stopped;
+  }
+  resume(by) {
+    if (!this.isOwner(by)) throw new Error('only an owner can resume');
+    const was = this.state.stopped; this.state.stopped = null;
+    this.saveState(); this.audit({ actor: by, action: 'resume', detail: was ? `stopped by ${was.by}` : 'was not stopped' });
+    return true;
+  }
+  stopped() { return this.state.stopped; }
+  hold(by, kind, reason = '') {
+    if (!this.isOwner(by)) throw new Error('only an owner can hold');
+    if (!KINDS.includes(kind)) throw new Error(`kind must be one of ${KINDS.join(', ')}`);
+    const list = this.state.holds[kind] ||= [];
+    if (!list.some((h) => h.by === by)) list.push({ by, reason: String(reason).slice(0, 300), at: new Date(this.now()).toISOString(), agree: [] });
+    this.saveState(); this.audit({ actor: by, action: 'hold', kind, detail: reason });
+  }
+  /** The owner who placed a hold lifts it; another owner's release is recorded as agreement (a dispute stays paused, neither owner overrides the other). */
+  release(by, kind) {
+    if (!this.isOwner(by)) throw new Error('only an owner can release');
+    const list = this.state.holds[kind] || [];
+    for (const h of [...list]) {
+      if (h.by === by) list.splice(list.indexOf(h), 1);
+      else if (!h.agree.includes(by)) h.agree.push(by); // agreement is recorded; the hold ends when its owner lifts it
+    }
+    if (!list.length) delete this.state.holds[kind];
+    this.saveState(); this.audit({ actor: by, action: 'release', kind, detail: list.length ? 'agreement recorded, still held' : 'released' });
+    return !this.state.holds[kind];
+  }
+  setPolicy(by, kind, value) {
+    if (!this.isOwner(by)) throw new Error('only an owner can change the policy');
+    if (!KINDS.includes(kind) || !['allow', 'deny'].includes(value)) throw new Error('bad policy');
+    this.state.policy[kind] = value; this.saveState(); this.audit({ actor: by, action: 'policy', kind, detail: value });
+  }
+
+  // ---- the audit log: a hash chain over segments, with the head anchored in audit-head.json ----
+  segFile(n) { return path.join(this.dir, `audit-${String(n).padStart(5, '0')}.jsonl`); }
+  readHead() { try { return JSON.parse(fs.readFileSync(this.headFile, 'utf8')); } catch { return { seq: 0, hash: 'genesis', segment: 1 }; } }
+  audit(entry) {
+    const h = this.head;
+    let seg = h.segment;
+    try { if (fs.statSync(this.segFile(seg)).size > SEGMENT_BYTES) seg += 1; } catch { /* new segment */ }
+    const e = { seq: h.seq + 1, at: new Date(this.now()).toISOString(), ...entry, prev: h.hash };
+    e.hash = sha(JSON.stringify(e));
+    fs.appendFileSync(this.segFile(seg), JSON.stringify(e) + '\n');
+    this.head = { seq: e.seq, hash: e.hash, segment: seg };
+    fs.writeFileSync(this.headFile, JSON.stringify(this.head));
+    return e;
+  }
+  /** Re-walks the whole chain: every entry's hash, every link, the sequence, and the anchored head. */
+  verify() {
+    let prev = 'genesis', seq = 0, n = 0;
+    const segs = fs.readdirSync(this.dir).filter((f) => /^audit-\d{5}\.jsonl$/.test(f)).sort();
+    for (const f of segs) {
+      for (const line of fs.readFileSync(path.join(this.dir, f), 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        let e; try { e = JSON.parse(line); } catch { return { ok: false, entries: n, brokenAt: { segment: f, seq: seq + 1, why: 'unreadable line' } }; }
+        const { hash, ...rest } = e;
+        if (e.prev !== prev || e.seq !== seq + 1 || sha(JSON.stringify({ ...rest })) !== hash) return { ok: false, entries: n, brokenAt: { segment: f, seq: e.seq, why: e.prev !== prev ? 'link broken' : e.seq !== seq + 1 ? 'sequence gap' : 'entry changed' } };
+        prev = hash; seq = e.seq; n++;
+      }
+    }
+    const head = this.readHead();
+    if (head.seq !== seq || head.hash !== prev) return { ok: false, entries: n, brokenAt: { why: 'entries removed from the end (head does not match)' } };
+    return { ok: true, entries: n, head: prev };
+  }
+  recent(n = 50) {
+    const segs = fs.readdirSync(this.dir).filter((f) => /^audit-\d{5}\.jsonl$/.test(f)).sort().slice(-2);
+    const lines = segs.flatMap((f) => fs.readFileSync(path.join(this.dir, f), 'utf8').split('\n').filter(Boolean));
+    return lines.slice(-n).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse();
+  }
+
+  /** The Toolbox seam: every call is checked before its provider runs. */
+  attach(box) {
+    box.guard = (name, args, ctx) => this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace });
+    return box;
+  }
+
+  status() { return { owners: this.owners(), stopped: this.state.stopped, holds: this.state.holds, policy: this.state.policy, kinds: KINDS, audit: { entries: this.head.seq } }; }
+}
+
+function sha(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
+/** Audit keeps a fingerprint of the arguments and their short shape, not the full text (privacy, size). */
+function digest(args) {
+  const s = JSON.stringify(args || {});
+  const keys = Object.keys(args || {}).slice(0, 8);
+  const brief = keys.map((k) => `${k}=${String(typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]).slice(0, 60)}`).join(' ');
+  return { sha: sha(s).slice(0, 16), brief: brief.slice(0, 240) };
+}
+
+module.exports = { Governance, KINDS };

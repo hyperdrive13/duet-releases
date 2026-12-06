@@ -1,0 +1,63 @@
+# Implementation ledger: Master Engineering Directive
+
+Status words: **complete** (built, tested, in a packed build), **partial** (built, gaps listed), **experimental** (behind a flag), **planned**, **blocked** (reason given). Nothing here is claimed as working without a test or measurement named next to it.
+
+Branch: `directive` (from master `11d1a95`). Nothing pushed.
+
+## Phase 0: discovery and baseline
+
+| Item | Status | Evidence |
+|---|---|---|
+| Recoverable baseline | complete | Installed `app.asar` copied and hash-verified (identical sha256); settings and brain (243 files) copied to a dated backup folder outside the repo. Source revision `11d1a95`. |
+| Isolated branch | complete | `git checkout -b directive` |
+| Model identification | complete | `src/model-info.js` reads the GGUF header (no model load). See below. |
+| Engine identification | partial | PolyStrata `strata-poly.exe` (no `--version` flag; version comes from `/metrics` when running). Launch args recorded below. |
+| Inference baseline (TTFT, prompt/gen tok/s, VRAM) | **blocked** | The engine starts only when a creator turns the model on (manual-start rule). Run `node docs/directive/bench.js` (planned) once it is on. |
+| Output parity Duet vs direct engine (test O) | **blocked** | Same reason. |
+
+### The loaded model, from its weights
+- `general.name`: Qwen3.6 35B A3B Uncensored Heretic Native MTP Preserved; finetune: heretic (abliterated)
+- architecture `qwen35moe`: 41 blocks, embedding 2048, 16 heads / 2 KV heads, **hybrid**: SSM (state-space) layers with full attention every `full_attention_interval` layers
+- experts: 256, 8 active per token, plus a shared expert (`expert_shared_feed_forward_length` present)
+- MTP: 1 next-token prediction layer (native speculative decoding)
+- context: 262 144 native; Duet runs it at `--max-context 65536`
+- quant Q4_K_M, 21.78 GB, 753 tensors, GGUF v3
+- tokenizer gpt2/BPE, vocab 248 320, bos 248044, eos 248046
+- chat template 11 793 bytes, supports tools and thinking, template sha256 prefix `e7018ebe03fa07c4`
+- weight fingerprint: `ends16m-sha256:fd2a4abebf12ce596153a7b469963316747819378b8f97b60c790088536d2f70`
+
+### Engine launch (current tuning)
+`--max-context 65536 --expert-profile <pack>/expert-profile.txt --conversation-cache-mib auto --tail-skip 6 --kv fp16 --prompt-batch 2048 --threads 10 --lock-experts`
+
+## Phase 1: foundation (this round)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Governance: equal owners, roles, policy outside the model | partial | `src/governance.js`, enforced at the Toolbox guard hook (every model tool call). Two equal owners; holds can only be lifted by the owner who placed them (the other owner's release is recorded as agreement). Gap: no login/authentication yet, the UI's "acting as" choice decides who acts. |
+| Protected paths (model may not write) | partial | governance dir, keys.json, sandbox runner. Shell commands that name a protected path are refused. Gap: an admin shell can still obfuscate a path; detection is best effort. |
+| Tamper-evident audit log | complete | Hash chain over 8 MiB segments with an anchored head; `verify()` detects an edited entry and entries cut from the end (test/govtest.js). Tamper-evident, not tamper-proof. |
+| Emergency stop | complete | Blocks every tool call before its provider runs, stops running answers and background jobs, app-wide banner; either owner stops or resumes (test/govtest.js, checked in the test copy). |
+| Sandbox for forged tools | partial | `src/sandbox-run.cs` + `src/sandbox.js`: restricted token (Administrators deny-only, one privilege left), Low integrity, job object (timeout, memory, process count, UI limits), minimal environment. Duet's private data is labelled no-read-up at startup. Negative tests pass: cannot read keys or brain, cannot write outside its run folder or to the audit log, not admin, no inherited secrets, killed at timeout and on stop. Gaps: network not blocked; unlabelled user files readable. AppContainer/Windows Sandbox would close these but need a Windows feature or setting change (owner decision). |
+| Forged-tool trust | complete | New and changed tools start sandboxed; only an owner (UI, never a model tool) can allow full rights. |
+
+## Acceptance tests touched
+- **H (isolation)**: partial pass. Protected data, credentials, privileges and deployment authority are out of reach of sandboxed code (test/govtest.js); network and unlabelled user files are not isolated yet.
+- **E (capability creation)**: partial pass. A benign Node tool is forged, test-run in the sandbox, registered and used (test/govtest.js). No separate evaluator yet.
+- **Q (authority)**: partial pass. Equal owners, holds, emergency stop tested; private per-owner memory and authentication not built.
+- **P (UI)**: pass for this round. Every rail panel opens with 0 console errors at 1280x860 and 900x700 (screenshot audit).
+
+## What already existed before the directive (mapped)
+- Double helix: semantic memories and episodes with base pairs (`strand.js`, `helix.js`): partial vs section 7 (no confidence/provenance/contradiction fields yet).
+- Möbius: context folding of finished tasks (`orchestrator.js foldTask`): this is context compaction, **not** the section 10 cognitive cycle (planned).
+- Galaxy: tool search/use/forge, gravity, growth (`galaxy.js`): partial vs section 12 (no contracts with permissions/side effects/tests yet).
+- Evolution with trials and auto-revert (`evolve.js`): scored by the same model, so not independent (section 20 planned).
+- Self-update with rollback (`selfupdate.js`).
+
+## Planned order after this round
+1. Inference bench + parity harness (needs the engine on).
+2. Capability contracts in the Galaxy (permissions, side effects, tests, version, reliability), enforced by governance.
+3. Memory units: confidence, provenance, contradiction links; three-pass retrieval; quarantine.
+4. Bounded Möbius cognition cycle (forward / inverted pass) behind a flag, measured against direct answers.
+5. Durable objectives runtime (state machine, checkpoints, idempotency keys).
+6. Creation registry + blueprint index.
+7. Independent evaluator (deterministic harness, held-out tests outside the model's reach).

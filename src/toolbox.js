@@ -19,9 +19,11 @@
  *   box.lens = (defs, scope, ctx, owner) => declared   which tools are declared to the model; set.all keeps every
  *       tool, and set.run routes any of them, declared or not
  *   box.observe(fn)   fn({ name, scope, ok, ms, args, output }) after every call
+ *   box.guard = (name, args, ctx) => { allow, reason }   checked before every call (governance); a refused call
+ *       never reaches its provider
  */
 class Toolbox {
-  constructor() { this.providers = []; this.observers = []; this.lens = null; }
+  constructor() { this.providers = []; this.observers = []; this.lens = null; this.guard = null; }
   observe(fn) { this.observers.push(fn); return this; }
 
   /** Adds (or replaces, by id) a provider. */
@@ -55,6 +57,10 @@ class Toolbox {
       run: async (name, args, call = {}) => {
         const p = owner.get(name);
         if (!p) return { output: `Tool ${name} is not available here. Available: ${shown.map((d) => d.name).join(', ')}.`, exitCode: -1 };
+        if (this.guard) {
+          const g = this.guard(name, args || {}, { ...ctx, ...call, scope, provider: p.id });
+          if (g && !g.allow) return { output: `Blocked: ${g.reason}.`, exitCode: -1, blocked: true };
+        }
         const t0 = Date.now();
         let r;
         try {

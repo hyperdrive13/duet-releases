@@ -30,6 +30,18 @@ contextBridge.exposeInMainWorld('duet', {
     pin: (name, on) => ipcRenderer.invoke('galaxy:pin', name, on),
     retire: (name) => ipcRenderer.invoke('galaxy:retire', name),
     growNow: () => ipcRenderer.invoke('galaxy:growNow'),
+    trust: (name, trust, by) => ipcRenderer.invoke('galaxy:trust', name, trust, by),
+  },
+  governance: {
+    status: () => ipcRenderer.invoke('governance:status'),
+    stop: (by, reason) => ipcRenderer.invoke('governance:stop', by, reason),
+    resume: (by) => ipcRenderer.invoke('governance:resume', by),
+    hold: (by, kind, reason) => ipcRenderer.invoke('governance:hold', by, kind, reason),
+    release: (by, kind) => ipcRenderer.invoke('governance:release', by, kind),
+    policy: (by, kind, value) => ipcRenderer.invoke('governance:policy', by, kind, value),
+    renameOwner: (by, id, name) => ipcRenderer.invoke('governance:renameOwner', by, id, name),
+    verify: () => ipcRenderer.invoke('governance:verify'),
+    recent: (n) => ipcRenderer.invoke('governance:recent', n),
   },
   evolve: {
     status: () => ipcRenderer.invoke('evolve:status'),

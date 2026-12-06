@@ -32,8 +32,8 @@ const NAME_RE = /^[a-z][a-z0-9_]{2,40}$/;
 const DAY = 864e5;
 
 class Galaxy {
-  constructor({ dir, getSettings = () => ({}), emit = () => {} }) {
-    Object.assign(this, { dir, getSettings, emit });
+  constructor({ dir, getSettings = () => ({}), emit = () => {}, sandbox = null }) {
+    Object.assign(this, { dir, getSettings, emit, sandbox });
     this.toolsDir = path.join(dir, 'tools');
     this.file = path.join(dir, 'galaxy.json');
     fs.mkdirSync(this.toolsDir, { recursive: true });
@@ -98,6 +98,7 @@ class Galaxy {
       constellation: String(spec.constellation || '').trim().slice(0, 30) || 'Forged',
       timeoutSec: Math.max(0, Math.min(86400, Number(spec.timeout_sec ?? spec.timeoutSec ?? 600) || 0)),
       by: prev?.by || by, created: prev?.created || new Date().toISOString(), updated: new Date().toISOString(),
+      trust: 'sandbox', // new or changed code always starts in the sandbox
       version: (prev?.version || 0) + 1, why: String(spec.why || '').slice(0, 400) || prev?.why || '',
     };
     fs.writeFileSync(path.join(dir, 'tool.json'), JSON.stringify(out, null, 1));
@@ -123,6 +124,7 @@ class Galaxy {
   /** Runs a forged tool: its arguments as JSON in DUET_ARGS (and on stdin); stdout+stderr is the result. */
   runForged(name, args = {}, ctx = {}) {
     const spec = this.forged.get(name);
+    if (spec && spec.trust !== 'host' && this.sandbox) return this.runSandboxed(spec, args, ctx);
     if (!spec) return Promise.resolve({ output: `No forged tool ${name}.`, exitCode: -1 });
     const dir = path.join(this.toolsDir, name);
     const file = path.join(dir, LANGS[spec.language]);
@@ -155,6 +157,30 @@ class Galaxy {
       child.on('error', (e) => finish(-1, `Could not start ${cmd}: ${e.message}${spec.language === 'python' ? ' (is Python installed? winget install Python.Python.3.12)' : ''}`));
       child.on('close', (code) => finish(code));
     });
+  }
+
+  /** A forged tool in the sandbox: its code is copied into a fresh Low run folder; Duet's data is out of its reach. */
+  async runSandboxed(spec, args, ctx) {
+    const file = LANGS[spec.language];
+    const code = fs.readFileSync(path.join(this.toolsDir, spec.name, file), 'utf8');
+    const json = JSON.stringify(args || {});
+    const command = spec.language === 'node' ? [process.execPath, file] : spec.language === 'python' ? ['python', '-u', file] : ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file];
+    const env = { DUET_ARGS: json, DUET_TOOL: spec.name, ...(spec.language === 'node' ? { ELECTRON_RUN_AS_NODE: '1' } : {}), ...(spec.language === 'python' ? { PYTHONIOENCODING: 'utf-8' } : {}) };
+    const timeout = Number(args?.timeout_sec) > 0 ? Number(args.timeout_sec) : spec.timeoutSec;
+    const r = await this.sandbox.run({ files: { [file]: code }, command, env, timeoutSec: timeout, stdin: json, signal: ctx.signal, onOutput: ctx.onOutput });
+    return { output: r.output, exitCode: r.exitCode };
+  }
+
+  /** Owners only (never a model tool): let a tested tool run with full rights, or send it back to the sandbox. */
+  setTrust(name, trust, by) {
+    const t = this.forged.get(name);
+    if (!t) throw new Error(`no forged tool ${name}`);
+    if (!['host', 'sandbox'].includes(trust)) throw new Error('trust is host or sandbox');
+    t.trust = trust;
+    fs.writeFileSync(path.join(this.toolsDir, name, 'tool.json'), JSON.stringify(t, null, 1));
+    this.event(trust === 'host' ? 'promoted to full rights' : 'sent back to the sandbox', name, { by });
+    this.save();
+    return t;
   }
 
   // ---- gravity ----
@@ -276,7 +302,7 @@ class Galaxy {
         test = `\nTest run (exit ${r.exitCode}):\n${String(r.output).slice(0, 4000)}`;
       }
       return { output: `Forged ${t.name} v${t.version} (${t.language}) into ${t.constellation}. It is a star in your galaxy now: galaxy use {tool: "${t.name}", args}. ` +
-        `It moves into your core orbit by itself once you use it often.${test}` };
+        `It runs in the sandbox (no admin rights, no access to Duet's private data, only its own folder writable) until an owner promotes it. It moves into your core orbit by itself once you use it often.${test}` };
     }
     if (act === 'retire' || act === 'unforge') return this.unforge(String(a.tool || a.name || '')) ? { output: `Retired ${a.tool || a.name} (kept in brain/galaxy/retired).` } : { output: `${a.tool || a.name} is not a forged tool.`, exitCode: -1 };
     if (act === 'pin') { if (!find(a.tool)) return { output: `No tool ${a.tool}.`, exitCode: -1 }; this.pin(a.tool, 'self'); return { output: `${a.tool} joins your core orbit from your next message.` }; }
@@ -360,7 +386,7 @@ class Galaxy {
         const f = this.forged.get(d.name);
         const pid = set.ownerOf?.(d.name);
         return { name: d.name, constellation: this.constellationOf(d.name, pid), provider: pid, declared: declared.has(d.name), base: pid ? BASE.has(pid) : false,
-          pinned: this.data.pinned[d.name] || null, forged: f ? { by: f.by, version: f.version, language: f.language, created: f.created, why: f.why, file: path.join(this.toolsDir, d.name, LANGS[f.language]) } : null,
+          pinned: this.data.pinned[d.name] || null, forged: f ? { trust: f.trust || 'sandbox', by: f.by, version: f.version, language: f.language, created: f.created, why: f.why, file: path.join(this.toolsDir, d.name, LANGS[f.language]) } : null,
           uses: st.uses || 0, fails: st.fails || 0, last: st.last || null, gravity: Math.round(this.score(d.name, now) * 100) / 100, ms: st.ms || 0,
           description: String(d.description || '').slice(0, 600), params: Object.keys(d.parameters?.properties || {}) };
       }),
@@ -375,7 +401,7 @@ const GALAXY_DEF = {
   name: 'galaxy',
   description: 'Your tool galaxy: every tool you have beyond the ones declared here, including tools you forged yourself, and the way to grow new ones. ' +
     'search {query} finds tools by what they do; inspect {tool} shows one tool\'s parameters; use {tool, args} runs any tool in the galaxy; ' +
-    'forge {name, description, parameters, language, code, test_args?} writes a new tool (a PowerShell, Node or Python script that reads its arguments as JSON from env DUET_ARGS and prints its result) that you can use at once; ' +
+    'forge {name, description, parameters, language, code, test_args?} writes a new tool (a PowerShell, Node or Python script that reads its arguments as JSON from env DUET_ARGS and prints its result) that you can use at once; forged tools run in a sandbox (no admin, no Duet private data, network allowed) until an owner promotes them, so for device or admin work use run_command; ' +
     'retire {tool} removes a forged tool; pin/unpin {tool} moves a tool into or out of your declared list; map lists every star; events shows how your galaxy changed. ' +
     'Tools you use often move into your declared list by themselves. When something takes you the same several steps again and again, forge a tool for it.',
   parameters: { type: 'object', properties: {
