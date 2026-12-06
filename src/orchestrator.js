@@ -567,6 +567,20 @@ class TurnRunner {
       try { const open = sharedOf(this.brain).plans.render(this.chat.id, { openOnly: true }); if (open) strandText += `${open}\n(Your open plan for this chat: continue it, update steps as you go.)\n\n`; } catch { /* no plan */ }
     }
     let prompt = takeover + delta + strandText + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
+    // Inverted Möbius cognition (setting cognitionCycle, off by default): deep and critical requests get a forward
+    // pass first (facts, unknowns, plan, a prediction and how to verify it), and an inverted pass instead of the plain
+    // self-check after the draft. Depth is decided by code; fast requests go straight through.
+    const cog = require('./cognition');
+    const depth = this.settings.cognitionCycle === true || this.settings.cognitionCycle === 'auto' ? cog.classify(body) : 'off';
+    let forward = null;
+    if ((depth === 'deep' || depth === 'critical') && entry.kind !== 'debate' && !this.abort.signal.aborted) {
+      const act = this.activity(`${this.localLabel()} is thinking it through (forward pass)`, { model: 'local', chatId: this.chat.id });
+      try {
+        const fr = await this.local.chatOnce({ messages: [{ role: 'system', content: cog.FORWARD_SYSTEM }, { role: 'user', content: cog.forwardPrompt(body) }], tools: null, role: 'head', signal: this.abort.signal });
+        forward = cog.parseForward(require('./local').cleanModelText(fr.content));
+        if (forward) { prompt += `\n\n${cog.forwardBlock(forward)}`; entry.cognition = { depth, forward }; }
+      } catch (e) { if (this.abort.signal.aborted) throw e; } finally { act.end(); }
+    }
     // Images go in once per turn, with the message that first carries the user's request.
     let images = [];
     if (!this.imagesSent && this.attached.some((a) => a.image) && prompt.includes(this.noteLocal)) {
@@ -607,13 +621,14 @@ class TurnRunner {
     let text = r.text;
 
     // Active self-questioning: the model interrogates its own draft (and may verify with tools) before answering.
-    const selfCheck = this.settings.localSelfCheck !== false && entry.kind !== 'debate' || (entry.kind === 'debate' && entry.label === 'Initial answer' && this.settings.localSelfCheck !== false);
+    const cycleOn = (depth === 'deep' || depth === 'critical') && entry.kind !== 'debate';
+    const selfCheck = cycleOn || this.settings.localSelfCheck !== false && entry.kind !== 'debate' || (entry.kind === 'debate' && entry.label === 'Initial answer' && this.settings.localSelfCheck !== false);
     // Nothing to question when the draft is only memory notes (or a word or two around them): the self-check would
     // review the previous answer instead, and its final text would drop the notes.
     const draftOps = extractMemoryOps(text);
     const worthChecking = draftOps.clean.length >= 80 || (!draftOps.ops.length && draftOps.clean.length > 0);
     if (selfCheck && worthChecking && !this.abort.signal.aborted) {
-      const act = this.activity(`${this.localLabel()} is questioning its answer`, { model: 'local', chatId: this.chat.id });
+      const act = this.activity(cycleOn ? `${this.localLabel()} is testing its answer from the other side (inverted pass)` : `${this.localLabel()} is questioning its answer`, { model: 'local', chatId: this.chat.id });
       try {
         entry.draft = text;
         entry.text = '';
@@ -622,7 +637,10 @@ class TurnRunner {
         const r2 = await this.local.runAgent({
           ...common, system: this.localSystem(takingOverFor),
           history: [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }],
-          prompt: selfCheckPrompt(this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body, text) + actionLogNote(entry.tools), maxSteps: Number(this.settings.selfCheckSteps) || 15,
+          prompt: cycleOn
+            ? cog.invertedPrompt(this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body, text, forward, actionLogNote(entry.tools))
+            : selfCheckPrompt(this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body, text) + actionLogNote(entry.tools),
+          maxSteps: Number(this.settings.selfCheckSteps) || 15,
         });
         add(r2.usage);
         this.recordUsage('local', entry, { modelName: r2.modelName, input: r2.usage.input, output: r2.usage.output });
@@ -1296,15 +1314,30 @@ function sharedOf(brain) {
     // The independent evaluator: its held-out tests and history are protected (no writes) and secret (no reads) for the model.
     const evalDir = path.join(data, 'evaluator');
     // The source's test suites gate every self-update build, so the model may not change them either.
-    let testDir = null;
-    try { const a = require('./selfupdate').appDir(); if (a) testDir = path.join(a, 'test'); } catch { /* no source folder */ }
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
+    let testDir = null, srcRoot = null;
+    try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
     const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
       sandbox, governance, evaluator,
+      // The living blueprint of Duet's own source (only where the source folder exists).
+      blueprint: new (require('./blueprint').Blueprint)({ root: srcRoot, cacheFile: path.join(data, 'blueprint.json') }),
       objectives: new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) }),
+      // Every creation leaves a memory note (recalled after a restart, so it is reused rather than rebuilt).
+      creations: new (require('./creations').Creations)({ dir: path.join(dir, 'creations'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
+    // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
+    const sh = shared.get(dir);
+    sh.galaxy.onEvent = (e, spec) => {
+      const c = sh.creations;
+      const rec = c.byName('tool', e.tool);
+      if ((e.kind === 'forged' || e.kind === 'reforged') && spec) {
+        c.register({ name: e.tool, kind: 'tool', objective: spec.description, rationale: spec.why || '', by: spec.by || e.by || 'self', source: path.join(sh.galaxy.toolsDir, e.tool), implementation: `${spec.language} forged tool, ${spec.trust === 'host' ? 'full rights' : 'sandboxed'}`, status: 'built', recovery: 'galaxy retire (kept in brain/galaxy/retired)' });
+      } else if (rec && e.kind === 'tests passing') c.setStatus(rec.id, 'tested', { note: 'its own tests pass in the sandbox', by: 'duet', tests: 'passing' });
+      else if (rec && e.kind === 'tests failing') c.setStatus(rec.id, 'built', { note: 'its own tests fail', by: 'duet', tests: 'failing' });
+      else if (rec && e.kind === 'retired') c.retire(rec.id, { why: 'retired from the galaxy', by: e.by || 'self' });
+    };
   }
   return shared.get(dir);
 }
@@ -1318,7 +1351,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance, objectives } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives, creations, blueprint } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1328,6 +1361,8 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add({ id: 'artifacts', defs: () => (artifacts ? [require('./artifacts').TOOL_DEF] : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add(jobs.provider());
   box.add(plans.provider());
+  box.add(creations.provider());
+  box.add(blueprint.provider());
   box.add(objectives.provider({ canStart: () => (brain?.strand?.s?.() || {}).objectivesModelStart !== false }));
   box.add(require('./sysinfo').sysProvider());
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity

@@ -961,6 +961,23 @@ function registerRest() {
     } finally { evalRun = null; }
   });
   ipcMain.handle('evaluator:stop', () => { evalRun?.abort(); return true; });
+  // Möbius cycle vs direct answers on the same fresh items (owner; the model must already be on).
+  const cogFile = () => path.join(sharedOf(brain).evaluator.dir, 'cognition.json');
+  ipcMain.handle('cognition:last', () => { try { return JSON.parse(require('fs').readFileSync(cogFile(), 'utf8')); } catch { return null; } });
+  ipcMain.handle('cognition:measure', async (_e, by) => {
+    if (!gov().isOwner(String(by))) throw new Error('only an owner can run the comparison');
+    if (evalRun) throw new Error('an evaluation is already running');
+    if (!(await idleUp(0)())) throw new Error('Turn the model on first (and let the current answer finish): the comparison never starts it by itself.');
+    const ctl = new AbortController();
+    evalRun = ctl;
+    try {
+      const ask = async (system, user) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: user }], tools: null, role: 'head', signal: ctl.signal })).content);
+      const m = await require('./cognition').measure({ evaluator: sharedOf(brain).evaluator, ask, n: Number(store.settings.evolveEvalN) || 30 });
+      require('fs').writeFileSync(cogFile(), JSON.stringify(m, null, 1));
+      gov().audit({ actor: String(by), action: 'cognition-measure', detail: `${m.verdict}: ${m.why}` });
+      return m;
+    } finally { evalRun = null; }
+  });
   ipcMain.handle('evaluator:compare', (_e, a, b) => sharedOf(brain).evaluator.compare(String(a), String(b)));
   // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
   const objs = () => sharedOf(brain).objectives;
@@ -1391,6 +1408,8 @@ app.whenReady().then(async () => {
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
   selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings,
     // The evaluator's newest run is the baseline the new version is measured against after the restart.
+    // Each build is a new version of the "duet" creation; its install result is recorded as a deployment at start-up.
+    onBuild: (info) => sharedOf(brain).creations.register({ name: 'duet', kind: 'duet-update', objective: info.message || 'Duet update', source: `app @ ${info.commit}`, status: 'tested', tests: selfupdate.testsGate(info).why, by: 'duet', recovery: 'duet_self_update rollback (restores app.asar.prev)' }),
     onBeforeApply: (b) => require('fs').writeFileSync(updateEvalFile(), JSON.stringify({ commit: b.commit, baselineId: sharedOf(brain).evaluator.history(1)[0]?.id || null, at: new Date().toISOString() })) });
   selfupdate.installSkill(brain.dir);
   require('./build-skill').installSkill(brain.dir);
@@ -1516,6 +1535,11 @@ app.whenReady().then(async () => {
       const r = JSON.parse(require('fs').readFileSync(f, 'utf8').replace(/^﻿/, ''));
       if (!r.shown) { emit({ type: 'self-update-result', result: r }); r.shown = true; require('fs').writeFileSync(f, JSON.stringify(r)); }
     } catch { /* no update yet */ }
+    // The creation registry records how the last install went (once per updater result).
+    try {
+      const r = selfupdate.readResult(), cr = sharedOf(brain).creations, d = cr.byName('duet-update', 'duet');
+      if (r && d && r.commit !== 'rollback' && d.source.endsWith(r.commit) && !d.deployments.some((x) => x.note.includes(r.at))) cr.deploy(d.id, { where: 'installed Duet', ok: !!r.ok, note: `${r.ok ? 'started healthy' : r.reason || 'failed'} (${r.at})`, by: 'duet' });
+    } catch (e) { console.error('creation deploy record failed', e.message); }
     // A self-evolution code run that restarted Duet (apply) ends here: the updater's result says how it went.
     try {
       const r = selfupdate.readResult();

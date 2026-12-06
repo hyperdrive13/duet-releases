@@ -25,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const BASE = new Set(['core', 'memory', 'agents', 'jobs', 'plan', 'objectives', 'galaxy']);
+const BASE = new Set(['core', 'memory', 'agents', 'jobs', 'plan', 'objectives', 'creations', 'galaxy']);
 const CONSTELLATION = { core: 'Hands', memory: 'Helix', agents: 'Agents', jobs: 'Build', plan: 'Build', system: 'Senses', 'self-update': 'Self', evolve: 'Self', ui: 'Interface', artifacts: 'Interface', galaxy: 'Core' };
 const LANGS = { powershell: 'main.ps1', node: 'main.js', python: 'main.py' };
 const NAME_RE = /^[a-z][a-z0-9_]{2,40}$/;
@@ -54,6 +54,7 @@ class Galaxy {
     const e = { at: new Date().toISOString(), kind, tool, ...extra };
     this.data.events.push(e);
     try { this.emit({ type: 'galaxy-changed', event: e }); } catch { /* no window */ }
+    try { this.onEvent?.(e, this.forged.get(tool) || null); } catch (err) { console.error('galaxy event hook', err.message); }
     return e;
   }
 

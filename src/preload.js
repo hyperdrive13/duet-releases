@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('duet', {
     act: (by, id, action) => ipcRenderer.invoke('objectives:act', by, id, action),
   },
   evaluator: {
+    cognitionLast: () => ipcRenderer.invoke('cognition:last'),
+    cognitionMeasure: (by) => ipcRenderer.invoke('cognition:measure', by),
     status: () => ipcRenderer.invoke('evaluator:status'),
     run: (by, opts) => ipcRenderer.invoke('evaluator:run', by, opts),
     stop: () => ipcRenderer.invoke('evaluator:stop'),

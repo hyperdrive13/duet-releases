@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null;
   const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
@@ -46,6 +46,7 @@
     try { gov = await api.governance.status(); } catch { gov = null; }
     try { evst = await api.evaluator?.status(); } catch { evst = null; }
     try { objs = await api.objectives?.list(); } catch { objs = null; }
+    try { cogLast = await api.evaluator?.cognitionLast(); } catch { cogLast = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -376,6 +377,12 @@
         finally { evBusy = false; await load(); }
         return;
       }
+      if (a === 'cogrun') {
+        evBusy = true; renderSide();
+        try { const m = await api.evaluator.cognitionMeasure(actor()); if (typeof toast === 'function') toast(`Möbius cycle: ${m.verdict}. ${m.advice}`); }
+        finally { evBusy = false; await load(); }
+        return;
+      }
       if (a === 'evstop') { await api.evaluator.stop(); return; }
       if (a === 'memscan') { const r = await api.immune.pass(); if (typeof toast === 'function') toast(`Scanned ${r.scanned} memories.`); await load(); return; }
       if (a === 'verify') { auditCheck = await api.governance.verify(); renderSide(); return; }
@@ -419,7 +426,8 @@
     const pct = (x) => `${Math.round(x * 100)}%`;
     return `<h4>Independent evaluator</h4>
       <p class="ho-muted">Fresh tests every run (math, logic, sorting, letters, code with hidden tests), scored by code, never by a model. The model cannot read them. Next level ${evst.nextLevel}. History ${evst.verify?.ok ? '<b class="gx-ok">intact</b>' : '<b class="gx-bad">broken</b>'}.</p>
-      <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button>'}</div>
+      <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button><button type="button" data-gx="cogrun" title="Same fresh tests answered directly and with the inverted Möbius cycle; shows the score and the cost of each">Compare Möbius cycle vs direct</button>'}</div>
+      ${cogLast ? `<p class="ho-muted">Möbius cycle (${escH(when(cogLast.at))}): <b>${escH(cogLast.verdict)}</b>, ${escH(cogLast.why)}. Cost per item: ${cogLast.cost.callsPerItem.direct} vs ${cogLast.cost.callsPerItem.cycle} calls. ${escH(cogLast.advice)} Cycle is ${state?.settings?.cognitionCycle ? 'on' : 'off'} (Matrix → Evolution).</p>` : ''}
       ${h.length ? `<ul class="gx-list">${h.slice(0, 6).map((r) => `<li><span class="ho-muted">${escH(when(r.at))}</span> level ${r.level}: <b>${pct(r.rate)}</b> (${r.passed}/${r.n}, 95% ${pct(r.ci[0])}–${pct(r.ci[1])}) <span class="ho-muted">${Object.entries(r.byFamily || {}).map(([f, x]) => `${f} ${x.passed}/${x.n}`).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="ho-muted">No runs yet.</p>'}`;
   }
   function immuneHtml() {

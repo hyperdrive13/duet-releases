@@ -142,7 +142,8 @@ class Store {
       evolveTrial: 8,             // answers a change is measured over before it is kept or reverted
       evolveEvalGate: true,       // the independent evaluator must measure no regression before a trial is kept
       evolveEvalN: 30,            // evaluator items per side of a trial (without / with)
-      evaluatorDaily: true,       // one evaluator run a day, while the model is on and Duet is idle
+      cognitionCycle: false,      // inverted Möbius cycle for deep/critical requests (forward pass + inverted pass); measure first
+      evaluatorDaily: true,      // one evaluator run a day, while the model is on and Duet is idle
       updateEvalRollback: true,   // roll back a self-update the evaluator measures as a regression
       objectivesAuto: true,       // objectives run by themselves while the model is on and Duet is idle
       objectivesModelStart: true, // objectives the model creates start without an owner's approval

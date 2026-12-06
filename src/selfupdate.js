@@ -30,9 +30,11 @@ function onTurnDone() {
 }
 let userData = path.join(os.homedir(), 'AppData', 'Roaming', 'Duet');
 let getSettings = () => ({});
+let onBuilt = null;    // (build info) → called after a successful build (the creation registry records it)
 let beforeApply = null; // (build info) → called just before the updater starts (the evaluator notes its baseline)
 
-function setup({ quit, dataDir, settings, onBeforeApply }) {
+function setup({ quit, dataDir, settings, onBeforeApply, onBuild }) {
+  if (onBuild) onBuilt = onBuild;
   if (quit) quitApp = quit;
   if (dataDir) userData = dataDir;
   if (settings) getSettings = settings;
@@ -139,9 +141,19 @@ async function buildOnce({ message } = {}) {
   // Executable gate: the test suites must pass before anything is committed or packed.
   const tests = await runTests(appDir());
   if (!tests.ok) return { output: `Build stopped: these test suites fail. Fix the code (not the tests), then build again.\n${tests.files.filter((f) => !f.ok).map((f) => `--- ${f.file}\n${f.tail}`).join('\n')}`, exitCode: 1 };
-  let commit;
+  let commit, impact = '';
   try {
     await gitAsync(['add', '-A']);
+    // What this build changes, and what that reaches (the living blueprint).
+    try {
+      const files = (await gitAsync(['diff', '--cached', '--name-only'])).split('\n').map((s) => s.trim()).filter((f) => /^(src|test)\/.*\.js$/.test(f));
+      if (files.length) {
+        const { Blueprint } = require('./blueprint');
+        const bp = new Blueprint({ root: appDir(), cacheFile: path.join(root(), 'blueprint.json') });
+        bp.index();
+        impact = bp.impactText(files);
+      }
+    } catch { /* report only */ }
     const changed = await gitAsync(['status', '--porcelain']);
     if (changed) await gitAsync(['-c', 'user.name=Duet head model', '-c', 'user.email=local@duet', 'commit', '-q', '-m', String(message || 'Update from the head model').slice(0, 300)]);
     commit = await gitAsync(['rev-parse', '--short', 'HEAD']);
@@ -157,9 +169,10 @@ async function buildOnce({ message } = {}) {
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
   await asar.createPackageWithOptions(stage, distAsar(), { unpackDir: 'node_modules/node-pty' });
   const hash = sha(distAsar());
-  const info = { commit, hash, at: Date.now(), message: String(message || ''), tests: { ok: tests.ok, skipped: tests.skipped, files: tests.files.map(({ file, ok, ms }) => ({ file, ok, ms })) } };
+  const info = { commit, hash, at: Date.now(), message: String(message || ''), impact, tests: { ok: tests.ok, skipped: tests.skipped, files: tests.files.map(({ file, ok, ms }) => ({ file, ok, ms })) } };
   fs.writeFileSync(buildInfoFile(), JSON.stringify(info, null, 1));
-  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check; ${testsGate(info).why}. Call duet_self_update with action "apply" to install it (Duet restarts).` };
+  try { onBuilt?.(info); } catch (e) { console.error('on-build hook failed', e.message); }
+  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check; ${testsGate(info).why}.${impact ? `\n${impact}\n` : ' '}Call duet_self_update with action "apply" to install it (Duet restarts).` };
 }
 
 // The updater runs outside Duet's process tree (started through WMI) so nothing that closes Duet can stop it halfway.
