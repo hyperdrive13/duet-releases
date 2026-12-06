@@ -115,6 +115,17 @@ function solve(prompt) {
     ok(ev.compare(mk(null), mk(['arithmetic', 'modpow', 'sorting', 'ordering', 'letters', 'code'])).verdict !== 'inconclusive', 'an old run compares with a run of the same six families');
     ok(ev.compare(mk(null), mk(['arithmetic', 'memory'])).why === 'different test families', 'but not with a run of other families');
   }
+  // runs answered with a different budget (thinking or direct, token cap) are not compared
+  {
+    const ev2 = new Evaluator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'evb-')), budget: () => 'direct/1024' });
+    const right = (p) => { const m = /What is ([\d+\-* ()]+)\?/.exec(p); return m ? `ANSWER: ${Function(`return ${m[1]}`)()}` : 'ANSWER: x'; };
+    const r = await ev2.run({ ask: right, n: 3, families: ['arithmetic'] });
+    ok(r.budget === 'direct/1024', 'each run records how its answers were produced');
+    const mk = (budget) => ({ n: 40, passed: 30, rate: 0.75, level: 2, families: ['arithmetic'], ...(budget ? { budget } : {}) });
+    ok(/answered differently/.test(ev2.compare(mk(null), mk('direct/1024')).why), 'a run from before budgets were recorded is not compared with a direct run');
+    ok(/answered differently/.test(ev2.compare(mk('think/1024'), mk('direct/1024')).why), 'nor a thinking run with a direct run');
+    ok(ev2.compare(mk('direct/1024'), mk('direct/1024')).verdict === 'same', 'the same budget compares');
+  }
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('ERR', e); process.exit(1); });

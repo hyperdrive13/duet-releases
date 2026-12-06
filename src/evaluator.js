@@ -117,6 +117,8 @@ const FAMILIES = {
 /** The families every run used before memory, tools and planning existed (old runs are compared only with these). */
 const LEGACY_FAMILIES = ['arithmetic', 'modpow', 'sorting', 'ordering', 'letters', 'code'];
 const familiesOf = (run) => (run?.families?.length ? run.families : LEGACY_FAMILIES).slice().sort().join(',');
+/** How the answers were produced (thinking or direct, token cap); runs from before this was recorded share one value. */
+const budgetOf = (run) => run?.budget || 'unrecorded';
 
 // ---------- scoring (code, never a model) ----------
 function finalAnswer(text) {
@@ -159,8 +161,9 @@ function wilson(k, n, z = 1.96) {
 }
 
 class Evaluator {
-  constructor({ dir, sandbox = null, minSamples = 30 }) {
-    this.dir = dir; this.sandbox = sandbox; this.minSamples = minSamples;
+  /** budget() → a short label of how answers are produced (e.g. "direct/1024"), recorded with every run. */
+  constructor({ dir, sandbox = null, minSamples = 30, budget = null }) {
+    this.dir = dir; this.sandbox = sandbox; this.minSamples = minSamples; this.budget = budget;
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, 'history.jsonl');
   }
@@ -203,10 +206,12 @@ class Evaluator {
       results.push({ id: it.id, family: it.family, pass: sc.pass, ms: Date.now() - t, detail: sc.detail });
     }
     const passed = results.filter((x) => x.pass).length;
+    let budget = null;
+    try { budget = this.budget ? String(this.budget()).slice(0, 40) : null; } catch { /* unrecorded */ }
     const byFamily = {};
     for (const x of results) { const f = (byFamily[x.family] ||= { n: 0, passed: 0 }); f.n++; if (x.pass) f.passed++; }
     const run = { id: `ev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`, label: String(label).slice(0, 80), at: new Date().toISOString(),
-      level: s.level, seed: s.seed, families: [...new Set(s.items.map((x) => x.family))], n: results.length, passed, rate: results.length ? passed / results.length : 0, ci: wilson(passed, results.length), byFamily, ms: Date.now() - t0, results };
+      level: s.level, seed: s.seed, families: [...new Set(s.items.map((x) => x.family))], ...(budget ? { budget } : {}), n: results.length, passed, rate: results.length ? passed / results.length : 0, ci: wilson(passed, results.length), byFamily, ms: Date.now() - t0, results };
     this.append(run);
     return run;
   }
@@ -219,6 +224,7 @@ class Evaluator {
     if (a.n < minN || b.n < minN) return { verdict: 'inconclusive', delta, why: `needs at least ${minN} items per run (have ${a.n} and ${b.n})` };
     if (a.level !== b.level) return { verdict: 'inconclusive', delta, why: `different difficulty levels (${a.level} vs ${b.level})` };
     if (familiesOf(a) !== familiesOf(b)) return { verdict: 'inconclusive', delta, why: 'different test families' };
+    if (budgetOf(a) !== budgetOf(b)) return { verdict: 'inconclusive', delta, why: `answered differently (${budgetOf(a)} vs ${budgetOf(b)})` };
     const p = (a.passed + b.passed) / (a.n + b.n);
     const se = Math.sqrt(p * (1 - p) * (1 / a.n + 1 / b.n)) || 1e-9;
     const z = (b.rate - a.rate) / se;

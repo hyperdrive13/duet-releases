@@ -144,6 +144,8 @@ class Store {
       evolveEvalN: 30,            // evaluator items per side of a trial (without / with)
       cognitionCycle: false,      // inverted Möbius cycle for deep/critical requests (forward pass + inverted pass); measure first
       evaluatorDaily: true,      // one evaluator run a day, while the model is on and Duet is idle
+      evaluatorThink: false,      // evaluator items answered without thinking (a fixed budget keeps runs comparable and short)
+      evaluatorMaxTokens: 1024,   // token cap for each evaluator answer
       updateEvalRollback: true,   // roll back a self-update the evaluator measures as a regression
       objectivesAuto: true,       // objectives run by themselves while the model is on and Duet is idle
       objectivesModelStart: true, // objectives the model creates start without an owner's approval

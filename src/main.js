@@ -140,7 +140,12 @@ const resources = new (require('./resources').Resources)({
 });
 let lastAdmit = null;
 async function admitBackground(kind) { const a = await resources.admit(kind); lastAdmit = { ...a, kind, at: Date.now() }; return a.ok; }
-const evalAsk = (signal) => async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal })).content);
+// Every evaluator request has the same fixed budget: thinking off and a token cap unless set otherwise. Without it a
+// model that thinks writes thousands of tokens per short item (a 45-item run took hours and held the engine), and runs
+// with different budgets would not be comparable.
+const evalOpts = () => ({ ...(store.settings.evaluatorThink === true ? {} : { quick: true }), maxTokens: Math.max(64, Number(store.settings.evaluatorMaxTokens) || 1024) });
+const evalBudget = () => `${store.settings.evaluatorThink === true ? 'think' : 'direct'}/${evalOpts().maxTokens}`;
+const evalAsk = (signal) => async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal, ...evalOpts() })).content);
 let evalTickBusy = false;
 async function evaluatorTick() {
   if (evalTickBusy || !brain) return;
@@ -221,7 +226,7 @@ async function experimentEvalTick() {
       let llamaRequest;
       if (v?.kind === 'setting') { const [, role, field] = v.key.split('.'); llamaRequest = JSON.parse(JSON.stringify(store.settings.llamaRequest || {})); (llamaRequest[role] ||= {})[field] = v.value; }
       const system = v?.kind === 'prompt' ? v.text : null;
-      return require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role: 'background', ...(llamaRequest ? { llamaRequest } : {}) })).content);
+      return require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role: 'background', ...evalOpts(), ...(llamaRequest ? { llamaRequest } : {}) })).content);
     };
     const end = resources.track('experiment evaluation');
     let r;
@@ -1032,7 +1037,7 @@ function registerRest() {
     evalRun = ctl;
     gov().audit({ actor: String(by), action: 'evaluate', detail: `n ${opts.n || 30}` });
     try {
-      const ask = async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal: ctl.signal })).content);
+      const ask = evalAsk(ctl.signal);
       const run = await ev.run({ ask, n: Math.max(5, Math.min(200, Number(opts.n) || 30)), level: opts.level ? Number(opts.level) : undefined, label: String(opts.label || 'manual'), signal: ctl.signal });
       const { results, seed, ...summary } = run;
       return summary;
@@ -1049,7 +1054,7 @@ function registerRest() {
     const ctl = new AbortController();
     evalRun = ctl;
     try {
-      const ask = async (system, user) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: user }], tools: null, role: 'head', signal: ctl.signal })).content);
+      const ask = async (system, user) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'system', content: system }, { role: 'user', content: user }], tools: null, role: 'head', signal: ctl.signal, ...evalOpts() })).content);
       const m = await require('./cognition').measure({ evaluator: sharedOf(brain).evaluator, ask, n: Number(store.settings.evolveEvalN) || 30 });
       require('fs').writeFileSync(cogFile(), JSON.stringify(m, null, 1));
       try {
@@ -1592,7 +1597,7 @@ app.whenReady().then(async () => {
   // score no worse with it than without. It measures only while the model is already on and Duet is idle.
   evolution.gate = require('./evaluator').trialGate({
     evaluator: sharedOf(brain).evaluator,
-    chat: async ({ system, prompt, role, llamaRequest }) => require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role, llamaRequest })).content),
+    chat: async ({ system, prompt, role, llamaRequest }) => require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role, llamaRequest, ...evalOpts() })).content),
     promptFor: (exclude) => evolution.promptSection(exclude),
     getSettings: () => store.settings,
     isUp: async () => !running.size && Date.now() - lastUserTurnAt > 2 * 60e3 && !!local?.configured() && (await local.loaded()).length > 0,
@@ -1611,6 +1616,7 @@ app.whenReady().then(async () => {
   // Background news (objectives, curiosity, experiments, identity, updates) goes through the notification policy;
   // what passes it becomes a Windows notification, and Duet's own window shows it as a toast.
   { const sh = sharedOf(brain);
+    try { sh.evaluator.budget = evalBudget; } catch (e) { console.error('evaluator budget', e.message); }
     sh.notifier.deliver = (x) => {
       emit({ type: 'toast', text: `${x.title}${x.body && x.kind !== 'digest' ? ` — ${x.body.slice(0, 160)}` : ''}` });
       if (!win || win.isDestroyed() || (win.isFocused() && !win.isMinimized())) return;
