@@ -31,14 +31,21 @@ function cleanEnv() {
   return env;
 }
 
+// where.exe blocks the main process (~0.1-0.5 s each, four per message), so a found path is reused for 10 minutes
+// while the file is still there; a miss is retried after 30 s (a CLI installed meanwhile is picked up).
+const exeCache = new Map(); // name -> { path, at }
 function resolveExe(name, configured) {
   if (configured && fs.existsSync(configured)) return configured;
+  const hit0 = exeCache.get(name);
+  if (hit0 && Date.now() - hit0.at < (hit0.path ? 600e3 : 30e3) && (!hit0.path || fs.existsSync(hit0.path))) return hit0.path;
+  let found = null;
   try {
-    const out = execFileSync('where.exe', [name], { env: cleanEnv(), windowsHide: true, encoding: 'utf8' });
-    const hit = out.split(/\r?\n/).map((s) => s.trim()).find((s) => /\.(exe|cmd|bat)$/i.test(s));
-    if (hit) return hit;
+    const out = execFileSync('where.exe', [name], { env: cleanEnv(), windowsHide: true, encoding: 'utf8', timeout: 5000 });
+    found = out.split(/\r?\n/).map((s) => s.trim()).find((s) => /\.(exe|cmd|bat)$/i.test(s)) || null;
   } catch { /* not on PATH */ }
-  return (FALLBACKS[name] || []).find((p) => fs.existsSync(p)) || null;
+  found ||= (FALLBACKS[name] || []).find((p) => fs.existsSync(p)) || null;
+  exeCache.set(name, { path: found, at: Date.now() });
+  return found;
 }
 
 const stripAnsi = (s) =>
@@ -327,21 +334,31 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
 /** Quick health check: finds both executables, reads versions and Claude's auth status. */
 async function checkClis(settings) {
   const env = cleanEnv();
-  const run = (exe, args) => {
-    try {
-      return execFileSync(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }).trim();
-    } catch (e) {
-      return ((e.stdout || '') + (e.stderr || '')).trim() || null;
-    }
-  };
+  // Asynchronous: these used to run one after another with execFileSync and froze Duet for up to ~2 minutes.
+  const run = (exe, args) => new Promise((resolve) => {
+    require('child_process').execFile(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }, (err, stdout, stderr) => {
+      if (!err) return resolve(String(stdout).trim());
+      resolve(((stdout || '') + (stderr || '')).trim() || null);
+    });
+  });
   const claudeExe = resolveExe('claude', settings.claudePath);
   const agyExe = resolveExe('agy', settings.agyPath);
   const out = { claude: { path: claudeExe, ok: false }, agy: { path: agyExe, ok: false } };
+  const { enabledModels, viaOf } = require('./providers');
+  const on = enabledModels(settings);
+  const codexExe = on.includes('chatgpt') && viaOf('chatgpt', settings) === 'cli' ? resolveExe('codex', settings.codexPath) : undefined;
+  const grokExe = on.includes('grok') && viaOf('grok', settings) === 'cli' ? resolveExe('grok', settings.grokPath) : undefined;
+  // Every check at once.
+  const [cVer, cAuth, aVer, xVer, xSt, gVer] = await Promise.all([
+    claudeExe ? run(claudeExe, ['--version']) : null, claudeExe ? run(claudeExe, ['auth', 'status']) : null,
+    agyExe ? run(agyExe, ['--version']) : null,
+    codexExe ? run(codexExe, ['--version']) : null, codexExe ? run(codexExe, ['login', 'status']) : null,
+    grokExe ? run(grokExe, ['--version']) : null,
+  ]);
   if (claudeExe) {
-    out.claude.version = run(claudeExe, ['--version']);
-    const auth = run(claudeExe, ['auth', 'status']);
+    out.claude.version = cVer;
     try {
-      const j = JSON.parse(auth);
+      const j = JSON.parse(cAuth);
       out.claude.loggedIn = !!j.loggedIn;
       out.claude.ok = !!j.loggedIn;
       if (!j.loggedIn) out.claude.problem = 'Not signed in. Run `claude auth login` in a terminal.';
@@ -350,28 +367,24 @@ async function checkClis(settings) {
     }
   } else out.claude.problem = 'Not found. Set the path in Settings.';
   if (agyExe) {
-    out.agy.version = run(agyExe, ['--version']);
+    out.agy.version = aVer;
     out.agy.ok = !!out.agy.version;
   } else out.agy.problem = 'Not found. Set the path in Settings.';
   // ChatGPT and Grok through their CLIs: only checked when switched on that way.
-  const { enabledModels, viaOf } = require('./providers');
-  const on = enabledModels(settings);
-  if (on.includes('chatgpt') && viaOf('chatgpt', settings) === 'cli') {
-    const exe = resolveExe('codex', settings.codexPath);
-    out.codex = { path: exe, ok: false };
-    if (exe) {
-      out.codex.version = run(exe, ['--version']);
-      const st = run(exe, ['login', 'status']) || '';
+  if (codexExe !== undefined) {
+    out.codex = { path: codexExe, ok: false };
+    if (codexExe) {
+      out.codex.version = xVer;
+      const st = xSt || '';
       out.codex.loggedIn = /logged in/i.test(st) && !/not logged in/i.test(st);
       out.codex.ok = !!out.codex.version && out.codex.loggedIn;
       if (!out.codex.loggedIn) out.codex.problem = 'Not signed in. Run `codex login` in a terminal.';
     } else out.codex.problem = 'Not found. Install it with `npm install -g @openai/codex`.';
   }
-  if (on.includes('grok') && viaOf('grok', settings) === 'cli') {
-    const exe = resolveExe('grok', settings.grokPath);
-    out.grok = { path: exe, ok: false };
-    if (exe) {
-      out.grok.version = run(exe, ['--version']);
+  if (grokExe !== undefined) {
+    out.grok = { path: grokExe, ok: false };
+    if (grokExe) {
+      out.grok.version = gVer;
       out.grok.ok = !!out.grok.version;
       const home = process.env.GROK_HOME || path.join(HOME, '.grok');
       if (!fs.existsSync(path.join(home, 'auth.json')) && !process.env.XAI_API_KEY) out.grok.note = 'If Grok says it is not signed in, run `grok login` in a terminal.';

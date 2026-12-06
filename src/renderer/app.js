@@ -69,16 +69,24 @@ function renderMarkdown(el, text) {
 
 // Throttled markdown re-render while text streams in.
 const pending = new Map();
+// Each redraw re-renders the whole reply's markdown, so a long reply is redrawn less often (every frame while short,
+// up to every 250 ms when very long); the final text is always drawn when the reply finishes.
+const lastBody = new Map(); // entry id -> time of its last redraw
 function scheduleBody(entry) {
   if (pending.has(entry.id)) { pending.set(entry.id, entry); return; }
   pending.set(entry.id, entry);
-  requestAnimationFrame(() => {
+  const len = (entry.text || '').length;
+  const gap = len > 40000 ? 250 : len > 12000 ? 120 : 0;
+  const wait = Math.max(0, gap - (performance.now() - (lastBody.get(entry.id) || 0)));
+  const draw = () => {
     const e = pending.get(entry.id);
     pending.delete(entry.id);
     if (!e) return; // the reply finished (entry-done) before this frame
+    lastBody.set(e.id, performance.now());
     updateEntryBody(e);
     autoScroll();
-  });
+  };
+  if (wait > 16) setTimeout(() => requestAnimationFrame(draw), wait); else requestAnimationFrame(draw);
 }
 
 // ---------- scrolling ----------

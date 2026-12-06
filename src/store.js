@@ -144,6 +144,8 @@ class Store {
       memoryMode: 'recall',       // 'recall': core memories briefed, the rest recalled per message; 'full': every memory briefed (stock)
       memoryRecallK: 6,           // memories recalled per message
       chatDeleteToMemory: true,   // deleting a chat first compresses its key points into one memory
+      liveUi: true,               // the head model can patch Duet's window live (duet_ui); Ctrl+Shift+Alt+U turns patches off
+      localStallSec: 300,         // a local reply with no new text for this long is cut and the server restarted once
       chatFolders: [],            // sidebar folders for projects: { id, name, dir (optional project folder), collapsed }
       chatFilter: null,           // the chat list filter you last used (when, who, pinned, hide self-evolution)
       memoryRecallBytes: 6000,    // most bytes of recalled memory per message

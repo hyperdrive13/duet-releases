@@ -48,7 +48,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 nativeTheme.themeSource = 'dark';
 
-let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory;
+let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory, liveUi;
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -183,10 +183,32 @@ function createWindow() {
   if (process.env.DUET_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
 }
 
+// Streaming text (reply tokens, a command's live output) arrives a few characters at a time; sending each piece as
+// its own IPC message made the window do hundreds of updates a second. Pieces for the same reply or command are
+// joined and sent every ~30 ms; any other event first flushes them, so the order stays the same.
+const joined = new Map();
+let joinTimer = null;
+function flushJoined() {
+  clearTimeout(joinTimer); joinTimer = null;
+  const evs = [...joined.values()];
+  joined.clear();
+  for (const ev of evs) sendNow(ev);
+}
+function sendNow(ev) { if (win && !win.isDestroyed()) win.webContents.send('turn:event', ev); }
 const emit = (ev) => {
-  if (win && !win.isDestroyed()) win.webContents.send('turn:event', ev);
+  const streamy = ev.type === 'delta' || (ev.type === 'term-model' && typeof ev.text === 'string' && !ev.start && !ev.end);
+  if (streamy) {
+    const k = `${ev.type}|${ev.chatId}|${ev.turnId}|${ev.entryId || ev.id}`;
+    const p = joined.get(k);
+    if (p) p.text += ev.text; else joined.set(k, { ...ev });
+    joinTimer ||= setTimeout(flushJoined, 30);
+    return;
+  }
+  if (joined.size) flushJoined();
+  sendNow(ev);
   if (ev.type === 'handoff') { try { handoff?.record(ev); if (win && !win.isDestroyed()) win.webContents.send('turn:event', { type: 'handoff-changed' }); } catch { /* log only */ } }
   if (ev.type === 'turn-done') { try { selfupdate.onTurnDone(); } catch { /* not loaded yet */ } }
+  if (ev.type === 'turn-done' && liveUi?.pendingReload) { liveUi.pendingReload = false; setTimeout(() => liveUi.reload(), 1500); }
   if (ev.type === 'turn-done') { notifyTurnDone(ev); autoTitle(ev).catch((err) => console.error('auto title failed', err.message)); }
 };
 
@@ -1108,6 +1130,21 @@ app.whenReady().then(() => {
   updater = createUpdater({ emit, getSettings: () => store.settings });
   registerIpc();
   createWindow();
+  // Live UI: the model's style and script patches for this window (brain/ui), re-applied on every load.
+  liveUi = new (require('./live-ui').LiveUI)({ dir: path.join(brain.dir, 'ui'), getWin: () => win, getSettings: () => store.settings,
+    onChange: () => emit({ type: 'live-ui-changed' }) });
+  brain.liveUi = liveUi;
+  win.webContents.on('did-finish-load', () => { liveUi.applyAll().catch(() => {}); });
+  const uiTrouble = (why) => { if (liveUi.onWindowTrouble(why)) setTimeout(() => { try { win.webContents.reload(); } catch { /* closed */ } }, 500); };
+  win.webContents.on('render-process-gone', () => uiTrouble('crashed'));
+  win.on('unresponsive', () => uiTrouble('froze'));
+  // Escape hatch: Ctrl+Shift+Alt+U switches every patch off and reloads the window.
+  win.webContents.on('before-input-event', (e, i) => {
+    if (i.type !== 'keyUp' && i.control && i.shift && i.alt && String(i.key).toLowerCase() === 'u') { e.preventDefault(); uiOff(); }
+  });
+  let uiOffAt = 0;
+  function uiOff() { if (Date.now() - uiOffAt < 2000) return; uiOffAt = Date.now(); liveUi.allOff(); win.webContents.reload(); }
+  ipcMain.on('liveui:allOff', uiOff);
   handoff.watch();
   // Tell a waiting updater this version started fine, and show the result of the last self-update once.
   win.webContents.once('did-finish-load', () => setTimeout(() => {

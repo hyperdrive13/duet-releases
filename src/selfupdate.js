@@ -10,7 +10,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const vm = require('vm');
-const { execFileSync, spawn } = require('child_process');
+const { spawn } = require('child_process');
 
 // Electron's fs treats .asar files as folders; the plain one reads and writes them as files.
 let fs;
@@ -50,7 +50,6 @@ const installedAsar = () => path.join(process.resourcesPath || '', 'app.asar');
 
 function available() { return fs.existsSync(path.join(appDir(), 'package.json')) && fs.existsSync(path.join(appDir(), 'src')); }
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const git = (...args) => execFileSync('git', ['-C', appDir(), ...args], { encoding: 'utf8', windowsHide: true, timeout: 60000 }).trim();
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch { return null; } };
 
 /** Every .js under src must parse (CommonJS modules and renderer scripts alike). */
@@ -78,11 +77,11 @@ function syntaxCheck() {
   return errors;
 }
 
-function status() {
+async function status() {
   if (!available()) return { output: `Duet's source isn't at ${appDir()}. Set duetSourceDir in settings to the build folder that holds app\\ (with git), stage\\ and dist\\.`, exitCode: -1 };
   const lines = [`Source: ${appDir()} (edit files under app\\src, then build).`];
-  try { const st = git('status', '--short'); lines.push(st ? `Uncommitted changes:\n${st}` : 'No uncommitted changes.'); } catch (e) { lines.push(`git status failed: ${e.message}`); }
-  try { lines.push(`Recent commits:\n${git('log', '-8', '--format=%h %ad %s', '--date=short')}`); } catch { /* no history */ }
+  try { const st = await gitAsync(['status', '--short'], 60000); lines.push(st ? `Uncommitted changes:\n${st}` : 'No uncommitted changes.'); } catch (e) { lines.push(`git status failed: ${e.message}`); }
+  try { lines.push(`Recent commits:\n${await gitAsync(['log', '-8', '--format=%h %ad %s', '--date=short'], 60000)}`); } catch { /* no history */ }
   const b = readJson(buildInfoFile());
   let installed = '';
   try { installed = sha(installedAsar()); } catch { /* dev run */ }
@@ -99,14 +98,17 @@ async function build({ message } = {}) {
   if (errors.length) return { output: `Build stopped: fix these first.\n${errors.join('\n')}`, exitCode: 1 };
   let commit;
   try {
-    git('add', '-A');
-    const changed = git('status', '--porcelain');
-    if (changed) git('-c', 'user.name=Duet head model', '-c', 'user.email=local@duet', 'commit', '-q', '-m', String(message || 'Update from the head model').slice(0, 300));
-    commit = git('rev-parse', '--short', 'HEAD');
+    await gitAsync(['add', '-A']);
+    const changed = await gitAsync(['status', '--porcelain']);
+    if (changed) await gitAsync(['-c', 'user.name=Duet head model', '-c', 'user.email=local@duet', 'commit', '-q', '-m', String(message || 'Update from the head model').slice(0, 300)]);
+    commit = await gitAsync(['rev-parse', '--short', 'HEAD']);
   } catch (e) { return { output: `git failed: ${e.message}`, exitCode: 1 }; }
   const stage = path.join(root(), 'stage');
-  fs.rmSync(stage, { recursive: true, force: true });
-  fs.cpSync(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) });
+  // Asynchronous: the synchronous copy (node_modules included) froze Duet for the whole build.
+  try {
+    await fs.promises.rm(stage, { recursive: true, force: true });
+    await fs.promises.cp(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) });
+  } catch (e) { return { output: `Copying the source to ${stage} failed: ${e.message}. Close anything using that folder (an Explorer window, a terminal) and build again.`, exitCode: 1 }; }
   // @electron/asar 4 is an ES module.
   const asar = await import(require('url').pathToFileURL(path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).href);
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
@@ -170,7 +172,7 @@ Done $false $true "the new version did not start within 150 seconds"
 const logFile = () => path.join(userData, 'self-update.log');
 
 /** Writes the job and starts the updater outside Duet's process tree. Returns its process id (0 if it couldn't start). */
-function launchUpdater(src, commit) {
+async function launchUpdater(src, commit) {
   const file = path.join(userData, 'duet-updater.ps1');
   const job = path.join(userData, 'duet-updater.json');
   fs.writeFileSync(file, UPDATER, 'utf8');
@@ -182,9 +184,9 @@ function launchUpdater(src, commit) {
   const cmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Job "${job}"`;
   // WMI starts it as a child of the WMI service: outside the job object Duet runs in, so it outlives Duet.
   try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    const out = (await new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command',
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}' }; "$($r.ReturnValue) $($r.ProcessId)"`],
-    { encoding: 'utf8', windowsHide: true, timeout: 30000 }).trim().split(/\s+/);
+    { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => (err ? reject(err) : resolve(String(so)))))).trim().split(/\s+/);
     if (out[0] === '0' && Number(out[1]) > 0) return Number(out[1]);
   } catch { /* fall back below */ }
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file, '-Job', job], { detached: true, stdio: 'ignore', windowsHide: true });
@@ -205,20 +207,20 @@ async function apply() {
   const b = readJson(buildInfoFile());
   if (!b || !fs.existsSync(distAsar())) return { output: 'No build yet: call duet_self_update with action "build" first.', exitCode: -1 };
   if (sha(distAsar()) !== b.hash) return { output: 'dist\\app.asar changed since the last build: build again.', exitCode: -1 };
-  try { if (git('rev-parse', '--short', 'HEAD') !== b.commit || git('status', '--porcelain')) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
+  try { if ((await gitAsync(['rev-parse', '--short', 'HEAD'])) !== b.commit || (await gitAsync(['status', '--porcelain']))) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
   // A second apply in the same answer replaces the first (one updater, the newest build).
   if (updaterPid && pidAlive(updaterPid)) { try { process.kill(updaterPid); } catch { /* gone */ } }
-  updaterPid = launchUpdater(distAsar(), b.commit);
+  updaterPid = await launchUpdater(distAsar(), b.commit);
   if (!(await updaterAlive(updaterPid))) { updaterPid = 0; return { output: `The updater stopped straight away, so nothing will be installed. Duet keeps running; see ${logFile()} (and .transcript.txt next to it) and tell the user.`, exitCode: 1 }; }
   scheduleQuit();
   return { output: `Applying ${b.commit}: when you finish this reply Duet closes, the new version is installed and Duet starts again. If it doesn't come up healthy within 150 s the previous version is restored automatically. After the restart, call duet_self_update with action "status" to see the result.` };
 }
 
-function rollback() {
+async function rollback() {
   if (!require('electron').app.isPackaged) return { output: 'This Duet is running from source, so there is nothing to roll back.', exitCode: -1 };
   const prev = installedAsar() + '.prev';
   if (!fs.existsSync(prev)) return { output: 'There is no previous version to go back to.', exitCode: -1 };
-  launchUpdater(prev, 'rollback');
+  await launchUpdater(prev, 'rollback');
   scheduleQuit();
   return { output: 'Rolling back to the previous version: when you finish this reply Duet closes and starts again.' };
 }
@@ -242,8 +244,8 @@ async function run(args = {}) {
   try {
     if (args.action === 'build') return await build(args);
     if (args.action === 'apply') return await apply();
-    if (args.action === 'rollback') return rollback();
-    return status();
+    if (args.action === 'rollback') return await rollback();
+    return await status();
   } catch (e) {
     return { output: `duet_self_update ${args.action || ''} failed: ${e.message}`, exitCode: 1 };
   }

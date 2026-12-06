@@ -144,6 +144,9 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     cfg.tools === 'off' ? '' : ENGINEER_SECTION,
     cfg.tools !== 'off' && require('./selfupdate').available() ? `## Updating Duet itself
 Duet's own source code is at ${require('./selfupdate').appDir()} (a git repo). You can improve Duet itself: change its source, then use duet_self_update (build, then apply; it restarts Duet and rolls back by itself if the new version won't start). Follow your updating-duet skill.` : '',
+    cfg.tools !== 'off' && brain?.liveUi?.on() ? `## Changing Duet's window live
+You have full control of Duet's own window. With duet_ui you can restyle it (css patches, instant), add buttons, panels and behaviour (js patches that run on every load; the page's \`api\` object is Duet's bridge), and inspect or test the live page (eval). Look at the page with eval before changing it, keep each patch small and named for what it does, and check the result. Use duet_self_update only for permanent source changes.
+With the artifact tool you can create, update, read and open interactive pages in the artifact panel, including an .html file you built on disk.` : '',
     cfg.tools !== 'off' && brain?.evolve && brain.evolve.mode() !== 'off' ? `## Evolving yourself
 You evolve over time: when you notice a problem in how you work, answer or remember (a failed tool call, the user correcting you, too many steps), fix its cause with duet_evolve (rules, your own settings, or a change to Duet's code). Duet scores every change and keeps only what helps. Follow your evolving-yourself skill.` : '',
     brain?.evolve ? brain.evolve.promptSection() : '',
@@ -410,7 +413,8 @@ class TurnRunner {
   /** The head model's extra tools: agents, plus the strand's memory search, mailbox and registry. */
   headToolDefs() {
     const su = require('./selfupdate');
-    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : []), ...(this.brain?.evolve && this.brain.evolve.mode() !== 'off' ? [require('./evolve').TOOL_DEF] : [])];
+    return [...AGENT_TOOL_DEFS, ...(this.brain?.strand ? this.brain.strand.toolDefs({ head: true }) : []), ...(su.available() ? [su.TOOL_DEF] : []), ...(this.brain?.evolve && this.brain.evolve.mode() !== 'off' ? [require('./evolve').TOOL_DEF] : []),
+      ...(this.brain?.liveUi && this.brain.liveUi.on() ? [require('./live-ui').TOOL_DEF] : []), ...(this.artifacts ? [require('./artifacts').TOOL_DEF] : [])];
   }
 
   localSystem(takingOverFor) {
@@ -603,6 +607,8 @@ class TurnRunner {
   async agentTool(name, args, entry) {
     try {
       if (name === 'duet_self_update') return await require('./selfupdate').run(args);
+      if (name === 'duet_ui' && this.brain?.liveUi) return await this.brain.liveUi.run(args, 'local');
+      if (name === 'artifact' && this.artifacts) return require('./artifacts').runTool(this.artifacts, args, { model: 'local', chatId: this.chat.id, emit: this.emit });
       if (name === 'duet_evolve') { const r = await this.brain.evolve.run(args); if (args.action && args.action !== 'status') this.emit({ type: 'evolve-changed' }); return r; }
       if (this.brain?.strand && ['search_memory', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {

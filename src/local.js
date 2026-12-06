@@ -829,6 +829,11 @@ class LocalModel {
    */
   async chatOnce(opts) {
     try { return await this.chatOnceRaw(opts); } catch (e) {
+      // A hung server: restart it once and ask again (text already shown is replaced by the retry).
+      if (e.hint === 'stalled' && !opts.signal?.aborted && this.cfg().kind === 'llamacpp') {
+        try { await this.llama.stop(); } catch { /* already down */ }
+        return this.chatOnceRaw(opts);
+      }
       if (!isRunnerCrash(e) || opts.signal?.aborted) throw e;
       await new Promise((r) => setTimeout(r, Number(process.env.DUET_CRASH_RETRY_MS) || 3000));
       try { return await this.chatOnceRaw(opts); } catch (e2) {
@@ -914,8 +919,20 @@ class LocalModel {
         if (ev.usage) oaUsage = ev.usage;
       }
     };
+    // Stall watchdog (llama.cpp streams every token, tool-call arguments included): no data for localStallSec
+    // (default 300 s; 900 s before the first token, while a long prompt is read) means the server hung, so the
+    // request is dropped and chatOnce retries it instead of the answer waiting forever.
+    let stalled = false, stallTimer = null;
+    const stallSec = Number(this.getSettings().localStallSec) || 300;
+    const arm = (first) => {
+      if (c.kind !== 'llamacpp' || stallSec <= 0) return;
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => { stalled = true; try { r.body.destroy(new Error('stalled')); } catch { /* gone */ } }, (first ? Math.max(stallSec, 900) : stallSec) * 1000);
+    };
+    arm(true);
     try {
       for await (const chunk of r.body) {
+        arm(false);
         buf += Buffer.from(chunk).toString('utf8');
         let i;
         while ((i = buf.indexOf('\n')) >= 0) {
@@ -926,8 +943,9 @@ class LocalModel {
       if (buf.trim()) handle(buf.trim());
     } catch (e) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
+      if (stalled) throw new LocalError(`The local model stopped responding (no output for ${stallSec} s).`, { hint: 'stalled', detail: content ? 'after-text' : undefined });
       throw e instanceof LocalError ? e : new LocalError(`Local model stream failed: ${e.message}`);
-    }
+    } finally { clearTimeout(stallTimer); }
     for (const t of Object.values(oaTools)) toolCalls.push({ id: t.id, name: t.name, args: safeJson(t.args) });
     if (!isOllama && (oaUsage || oaTimings)) {
       const t = oaTimings || {};
@@ -988,6 +1006,19 @@ class LocalModel {
       // Last resort: the newest results too (the model can read them again).
       for (const m of results.slice(-2)) if (size() > budget && typeof m.content === 'string' && m.content.length > 6000) m.content = m.content.slice(0, 3000) + '\n[… trimmed to fit the context; read a smaller part]';
     };
+    // Anti-stuck: the same call (name + arguments) a third time isn't run again, and three failures in a row get a
+    // nudge to change approach. When the step budget runs out, one last call without tools writes the best answer.
+    const seen = new Map(); // call key -> { n, output }
+    let failStreak = 0;
+    const guard = (call) => {
+      let key;
+      try { key = `${call.name}:${JSON.stringify(call.args || {})}`; } catch { return null; }
+      const s = seen.get(key) || { n: 0, output: '' };
+      s.n++;
+      seen.set(key, s);
+      if (s.n < 3) return { key };
+      return { key, repeat: { output: `You already ran this exact call ${s.n - 1} times. Its last result was:\n${String(s.output).slice(0, 1500)}\n\nDon't run it again: use that result, change the arguments, or try a different approach. If you're blocked, say what blocks you.`, exitCode: 1 } };
+    };
     for (let step = 1; step <= maxSteps; step++) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
       shrink();
@@ -1016,7 +1047,11 @@ class LocalModel {
         const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
         onTool?.({ id, name: call.name, args: call.args, status: 'running' });
         let result;
-        if (c.tools === 'ask' && approve && !(await approve({ id, name: call.name, args: call.args }))) {
+        const g = guard(call);
+        if (g?.repeat) {
+          result = g.repeat;
+          onTool?.({ id, name: call.name, args: call.args, status: 'error', output: 'Skipped: the same call was already made twice.', exitCode: 1 });
+        } else if (c.tools === 'ask' && approve && !(await approve({ id, name: call.name, args: call.args }))) {
           result = { output: 'The user declined to run this.', exitCode: -1 };
           onTool?.({ id, name: call.name, args: call.args, status: 'denied', output: result.output });
         } else {
@@ -1027,13 +1062,28 @@ class LocalModel {
           if (call.name === 'run_command') onOutput?.({ id, end: true, exitCode: result.exitCode });
           onTool?.({ id, name: call.name, args: call.args, status: result.exitCode && result.exitCode !== 0 ? 'error' : 'done', output: result.output, exitCode: result.exitCode });
         }
-        const content = (result.exitCode != null ? `exit code ${result.exitCode}\n` : '') + result.output;
+        if (g?.key && !g.repeat) seen.get(g.key).output = result.output;
+        failStreak = result.exitCode && result.exitCode !== 0 ? failStreak + 1 : 0;
+        let content = (result.exitCode != null ? `exit code ${result.exitCode}\n` : '') + result.output;
+        if (failStreak === 3) content += '\n\n[Duet: three tool calls in a row have failed. Stop and rethink: re-read the error, check your assumptions (paths, names, what the tool expects), and try a different approach instead of a variation of the same one.]';
+        if (step === maxSteps - 2) content += `\n\n[Duet: ${maxSteps - step} tool steps left in this answer. Finish the essential part now, then write your answer.]`;
         if (viaText) textResults.push(`<tool_response>\n${content}\n</tool_response>`);
         else messages.push(isOllama ? { role: 'tool', content, tool_name: call.name } : { role: 'tool', tool_call_id: call.id, content });
       }
       if (viaText) messages.push({ role: 'user', content: textResults.join('\n') });
     }
-    return { text: (cleanModelText(text) + '\n\n_(Stopped after the maximum number of tool steps.)_').trim(), usage, steps: maxSteps, modelName: c.model };
+    // Out of steps: instead of stopping mid-work, one more call without tools writes the best answer it can.
+    try {
+      shrink();
+      messages.push({ role: 'user', content: `[Duet: the tool budget for this answer (${maxSteps} steps) is used up.] Write your best final answer now from what you found, without calling tools. Say clearly what is done, what is not, and the next step to finish it.` });
+      if (text && !text.endsWith('\n')) { text += '\n\n'; onDelta?.('\n\n'); }
+      const r = await this.chatOnce({ messages, tools: null, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
+      usage.input += r.usage.input; usage.output += r.usage.output;
+      return { text: cleanModelText(text).trim(), usage, steps: maxSteps, modelName: c.model, budgetUsed: true };
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      return { text: (cleanModelText(text) + '\n\n_(Stopped after the maximum number of tool steps.)_').trim(), usage, steps: maxSteps, modelName: c.model };
+    }
   }
 
   /** Summarises text with the local model (used for compaction). Falls back to keeping the end of the text. */

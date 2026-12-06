@@ -216,4 +216,55 @@ Duet shows in its Artifacts panel, where the user can click, tick and type. Writ
 - In a debate, only the combined final answer's artifacts are saved; a draft may include one for the others to critique.
 `;
 
-module.exports = { Artifacts, extractArtifacts, SCHEME, CSP, slugify, ARTIFACT_GUIDE };
+// The head model's artifact tool: make, update, read and open artifacts directly (no need to put the page in the reply),
+// including from an HTML file it built on disk.
+const TOOL_DEF = {
+  name: 'artifact',
+  description: 'Duet\'s artifact panel (interactive HTML pages shown beside the chat). save: create or update an artifact (same id = new version) from html or from an .html file you built (path); ' +
+    'it opens in the panel. list: every artifact with its versions. read: an artifact\'s HTML (latest or version v). open: show one in the panel. Pages can use duet.state (kept data) and duet.send(text).',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['list', 'read', 'save', 'open'] },
+      id: { type: 'string', description: 'Artifact id: lowercase, digits, dashes (save, read, open)' },
+      title: { type: 'string', description: 'save: title shown in the panel' },
+      html: { type: 'string', description: 'save: the complete HTML page' },
+      path: { type: 'string', description: 'save: instead of html, an .html file on disk to use' },
+      v: { type: 'number', description: 'read / open: a version number (default: latest)' },
+    },
+    required: ['action'],
+  },
+};
+
+function runTool(artifacts, a = {}, { model = 'local', chatId = null, emit = () => {} } = {}) {
+  try {
+    const action = a.action || 'list';
+    if (action === 'list') {
+      const l = artifacts.list();
+      return { output: l.length ? l.map((x) => `${x.id} — ${x.title || ''} (v${x.version}, ${new Date(x.updatedAt).toISOString().slice(0, 16)}${x.hasData ? ', has saved data' : ''})`).join('\n') : 'No artifacts yet.' };
+    }
+    if (action === 'read') {
+      const r = artifacts.html(String(a.id || ''), a.v);
+      return r ? { output: `${r.meta.title} v${r.v} of ${r.meta.versions.length}\n\n${r.html.slice(0, 60000)}` } : { output: `No artifact ${a.id}.`, exitCode: 1 };
+    }
+    if (action === 'open') {
+      const m = artifacts.meta(String(a.id || ''));
+      if (!m) return { output: `No artifact ${a.id}.`, exitCode: 1 };
+      emit({ type: 'artifacts-changed', saved: [{ id: m.id, version: Math.min(Number(a.v) || m.versions.length, m.versions.length) }], chatId });
+      return { output: `Opened ${m.id} in the panel.` };
+    }
+    if (action === 'save') {
+      let html = a.html;
+      if (!html && a.path) html = fs.readFileSync(String(a.path), 'utf8');
+      html = String(html || '');
+      if (!html.trim()) return { output: 'Give html or path.', exitCode: 1 };
+      if (html.length > 5e6) return { output: 'The page is over 5 MB.', exitCode: 1 };
+      const r = artifacts.save({ id: a.id, title: a.title || a.id || 'Artifact', html, model, chatId });
+      emit({ type: 'artifacts-changed', saved: [r], chatId });
+      return { output: `${r.isNew ? 'Created' : 'Updated'} artifact ${r.id} (v${r.version}); it is open in the panel.` };
+    }
+    return { output: `Unknown action ${action}.`, exitCode: 1 };
+  } catch (e) { return { output: e.message, exitCode: 1 }; }
+}
+
+module.exports = { Artifacts, extractArtifacts, SCHEME, CSP, slugify, ARTIFACT_GUIDE, TOOL_DEF, runTool };

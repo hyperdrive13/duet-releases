@@ -206,3 +206,9 @@ contextBridge.exposeInMainWorld('duet', {
     return () => ipcRenderer.removeListener('turn:event', handler);
   },
 });
+
+// Live UI escape hatch: Ctrl+Shift+Alt+U switches every live UI patch off and reloads. Registered here, before any
+// patch runs, in the capture phase, so a broken patch can't swallow the keys.
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.shiftKey && e.altKey && e.code === 'KeyU') { e.preventDefault(); e.stopImmediatePropagation(); ipcRenderer.send('liveui:allOff'); }
+}, true);
