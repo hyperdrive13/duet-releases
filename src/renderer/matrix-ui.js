@@ -103,6 +103,7 @@ const MX_ROWS = [
   ['Evolution', 'objectivesModelStart', 'Model-created objectives start without approval', 'bool', true, NEXT, 'Off: an objective the model creates waits until an owner approves it in the Galaxy.'],
   ['Resources', 'bgTargetActive', 'Background budget while you use Duet (%)', 'int', 10, NEXT, 'Share of the last 10 minutes background work (evaluator, objectives, self-evolution) may run while you are using Duet. A workload target, not exact.'],
   ['Resources', 'bgTargetIdle', 'Background budget when idle (%)', 'int', 100, NEXT, ''],
+  ['Resources', 'backgroundModelSlots', 'Model slots for background work', 'int', 1, NEXT, 'How many background model requests (reflection, memory loop, evaluator, curiosity, titles) may run at once. Keep it below the engine\'s parallel slots so your next message never waits: with two slots and two background requests, the first token took 8.8 s instead of 0.12 s. 0 = no limit.'],
   ['Resources', 'bgActiveMin', 'Counts as using Duet for (min)', 'int', 5, NEXT, 'After your last message.'],
   ['Resources', 'bgMinFreeRamGB', 'Pause background work below free RAM (GB)', 'int', 4, NEXT, ''],
   ['Resources', 'bgMaxGpuTempC', 'Pause background work at GPU temperature (°C)', 'int', 85, NEXT, 'Read with nvidia-smi where it exists.'],

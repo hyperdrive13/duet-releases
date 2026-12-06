@@ -151,6 +151,7 @@ class Store {
       objectivesModelStart: true, // objectives the model creates start without an owner's approval
       bgTargetActive: 10,         // % of time background work may run while you are using Duet (last 10 minutes)
       bgTargetIdle: 100,          // % when you are not
+      backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)
       bgActiveMin: 5,             // minutes after your last message that still count as using Duet
       bgMinFreeRamGB: 4,          // no new background work below this much free RAM
       bgMaxGpuTempC: 85,          // or at this GPU temperature (where a sensor exists)

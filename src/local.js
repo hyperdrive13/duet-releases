@@ -910,6 +910,17 @@ class LocalModel {
    * terminated … CUDA error"), Ollama starts a fresh one on the next request, which usually works: one more try.
    */
   async chatOnce(opts) {
+    // Background requests (role background, or quick jobs such as chat titles) share backgroundModelSlots engine slots,
+    // so the next message a creator sends never waits behind background work (src/slotgate.js).
+    if (opts?.role === 'background' || (opts?.quick && !opts?.role)) {
+      this.bgGate ||= new (require('./slotgate').SlotGate)({ limit: () => this.getSettings().backgroundModelSlots ?? 1 });
+      const release = await this.bgGate.acquire(opts.signal);
+      try { return await this.chatOnceGated(opts); } finally { release(); }
+    }
+    return this.chatOnceGated(opts);
+  }
+
+  async chatOnceGated(opts) {
     this.inflight = (this.inflight || 0) + 1;
     let counted = true;
     const done = () => { if (counted) { counted = false; this.inflight--; } };
