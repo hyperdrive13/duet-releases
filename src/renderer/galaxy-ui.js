@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false;
   const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
@@ -44,6 +44,7 @@
 
   async function load() {
     try { gov = await api.governance.status(); } catch { gov = null; }
+    try { evst = await api.evaluator?.status(); } catch { evst = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -177,7 +178,7 @@
     }
     for (const m of mems) {
       const p = memPos.get(m.name);
-      ctx.fillStyle = C.neon; ctx.globalAlpha = 0.55 + 0.45 * (p.d > 0 ? 1 : 0.4);
+      ctx.fillStyle = m.quarantine ? C.red : C.neon; ctx.globalAlpha = 0.55 + 0.45 * (p.d > 0 ? 1 : 0.4);
       ctx.beginPath(); ctx.arc(p.x, p.y, 2 + Math.min(3, (m.links || 0) * 0.5), 0, Math.PI * 2); ctx.fill();
       nodes.push({ x: p.x, y: p.y, r: 6, kind: 'memory', ref: m });
     }
@@ -287,7 +288,14 @@
   function renderSide() {
     if (!snap) return;
     if (sel?.kind === 'star') return sideStar(sel.ref);
-    if (sel?.kind === 'memory') { side.innerHTML = `<h3>Memory</h3><p class="gx-name">${escH(sel.ref.name)}</p><p>${escH(sel.ref.description || '')}</p><p class="ho-muted">${escH(sel.ref.type || '')} · ${sel.ref.links} links</p><button type="button" data-gx="back">Back</button> <button type="button" data-gx="brain">Open in Memory</button>`; return; }
+    if (sel?.kind === 'memory') {
+      const m = sel.ref, q = m.quarantine;
+      side.innerHTML = `<h3>Memory</h3><p class="gx-name">${escH(m.name)}</p><p>${escH(m.description || '')}</p><p class="ho-muted">${escH(m.type || '')} · ${m.links} links</p>
+        ${m.confidence != null ? `<p class="ho-muted">Confidence <b>${Math.round(m.confidence * 100)}%</b> · ${escH(m.basis || '')}</p>` : ''}
+        ${q ? `<p class="gx-stopped">Quarantined: ${escH((q.reasons || []).join('; '))}</p><p class="ho-muted">No model reads it until an owner releases it. The text and its history are kept.</p>` : ''}
+        <div class="gx-actions">${q ? `<button type="button" data-gx="memrelease" data-name="${escH(m.name)}">Release (as ${escH(ownerName(actor()))})</button>` : ''}<button type="button" data-gx="back">Back</button> <button type="button" data-gx="brain">Open in Memory</button></div>`;
+      return;
+    }
     if (sel?.kind === 'episode') { side.innerHTML = `<h3>Episode</h3><p class="ho-muted">${escH(when(sel.ref.at))} · ${escH(sel.ref.chat || 'a chat')}</p><p>${escH(sel.ref.prompt)}</p><button type="button" data-gx="back">Back</button>`; return; }
     if (sel?.kind === 'fold') { side.innerHTML = `<h3>Folded task</h3><p>${escH(sel.ref)}</p><p class="ho-muted">A finished task, folded back into the start of the next message (the inverted Möbius twist), so the chat never runs out of room.</p><button type="button" data-gx="back">Back</button>`; return; }
     const stars = snap.stars || [];
@@ -302,6 +310,8 @@
       <p class="ho-muted">Tools: ${snap.mode === 'flat' ? 'flat (every tool declared)' : 'galaxy (core orbit + the galaxy tool)'} · growth check in ${Math.max(0, (state?.settings?.galaxyGrowEvery || 6) - (snap.sinceGrow || 0))} answers · last grew ${escH(when(snap.lastGrow))}</p>
       <div class="gx-actions"><button type="button" data-gx="grow" title="Ask the model now whether one new tool would make it better">Grow now</button><button type="button" data-gx="matrix">Matrix: Tool galaxy</button></div>
       ${govHtml()}
+      ${immuneHtml()}
+      ${evalHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
       <h4>How the galaxy changed</h4>
@@ -343,6 +353,19 @@
       if (a === 'resume') { await api.governance.resume(actor()); await load(); return; }
       if (a === 'hold') { await api.governance.hold(actor(), b.dataset.kind, ''); await load(); return; }
       if (a === 'release') { const done = await api.governance.release(actor(), b.dataset.kind); if (!done && typeof toast === 'function') toast('Your agreement is recorded; the owner who placed the hold lifts it.'); await load(); return; }
+      if (a === 'memrelease') {
+        const n = b.dataset.name;
+        if (!confirm(`Release ${n} from quarantine? Every model can read it again.`)) return;
+        await api.immune.release(n, actor()); if (sel?.kind === 'memory') sel = null; await load(); return;
+      }
+      if (a === 'evrun') {
+        evBusy = true; renderSide();
+        try { const r = await api.evaluator.run(actor(), { n: 30 }); if (typeof toast === 'function') toast(`Evaluator: ${r.passed}/${r.n} at level ${r.level}.`); }
+        finally { evBusy = false; await load(); }
+        return;
+      }
+      if (a === 'evstop') { await api.evaluator.stop(); return; }
+      if (a === 'memscan') { const r = await api.immune.pass(); if (typeof toast === 'function') toast(`Scanned ${r.scanned} memories.`); await load(); return; }
       if (a === 'verify') { auditCheck = await api.governance.verify(); renderSide(); return; }
       if (a === 'rename') { const o = gov.owners.find((x) => x.id === b.dataset.id); const n = prompt('Name for this owner:', o?.name || ''); if (n) { await api.governance.renameOwner(actor(), b.dataset.id, n); await load(); } return; }
       if (a === 'grow') {
@@ -358,6 +381,24 @@
 
   const KIND_LABEL = { exec: 'Commands', write: 'File writes', network: 'Network', self: 'Self-update', forge: 'Forging', agents: 'Agents' };
   const ownerName = (id) => gov?.owners.find((o) => o.id === id)?.name || id;
+  function evalHtml() {
+    if (!evst) return '';
+    const h = evst.history || [];
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    return `<h4>Independent evaluator</h4>
+      <p class="ho-muted">Fresh tests every run (math, logic, sorting, letters, code with hidden tests), scored by code, never by a model. The model cannot read them. Next level ${evst.nextLevel}. History ${evst.verify?.ok ? '<b class="gx-ok">intact</b>' : '<b class="gx-bad">broken</b>'}.</p>
+      <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button>'}</div>
+      ${h.length ? `<ul class="gx-list">${h.slice(0, 6).map((r) => `<li><span class="ho-muted">${escH(when(r.at))}</span> level ${r.level}: <b>${pct(r.rate)}</b> (${r.passed}/${r.n}, 95% ${pct(r.ci[0])}–${pct(r.ci[1])}) <span class="ho-muted">${Object.entries(r.byFamily || {}).map(([f, x]) => `${f} ${x.passed}/${x.n}`).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="ho-muted">No runs yet.</p>'}`;
+  }
+  function immuneHtml() {
+    const im = snap.immune;
+    if (!im) return '';
+    const q = im.quarantine || [], c = im.contradictions || [];
+    return `<h4>Memory immune system</h4>
+      <p class="ho-muted">Last scan ${escH(when(im.at))} · ${im.scanned} memories · ${q.length} quarantined · ${c.length} possible contradictions <button type="button" class="ghost-link" data-gx="memscan">Scan now</button></p>
+      ${q.length ? `<ul class="gx-list">${q.map((x) => `<li><code>${escH(x.name)}</code> ${escH((x.reasons || []).join('; ').slice(0, 120))} <button type="button" class="ghost-link" data-gx="memrelease" data-name="${escH(x.name)}">release</button></li>`).join('')}</ul>` : ''}
+      ${c.length ? `<p class="ho-muted">These pairs give one thing two values. Fix the wrong one in Memory:</p><ul class="gx-list">${c.map((x) => `<li><code>${escH(x.a)}</code> says ${escH(x.term)} ${escH(x.valueA)}, <code>${escH(x.b)}</code> says ${escH(x.valueB)}</li>`).join('')}</ul>` : ''}`;
+  }
   function govHtml() {
     if (!gov) return '';
     const me = actor();

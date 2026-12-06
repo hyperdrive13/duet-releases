@@ -1293,10 +1293,13 @@ function sharedOf(brain) {
     const data = path.dirname(dir);
     const sandbox = new (require('./sandbox').Sandbox)({ dir: path.join(data, 'sandbox') });
     // Governance: the model may never write these. readProtected: what the sandbox labels unreadable for sandboxed code.
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin')] });
+    // The independent evaluator: its held-out tests and history are protected (no writes) and secret (no reads) for the model.
+    const evalDir = path.join(data, 'evaluator');
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir], secretPaths: [evalDir] });
+    const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
-      sandbox, governance,
-      readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
+      sandbox, governance, evaluator,
+      readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
   }
   return shared.get(dir);

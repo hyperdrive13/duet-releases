@@ -157,6 +157,7 @@ class Store {
       // The Möbius strand (memory core)
       memoryMode: 'recall',       // 'recall': core memories briefed, the rest recalled per message; 'full': every memory briefed (stock)
       memoryRecallK: 6,           // memories recalled per message
+      memoryRecallPasses: 3,      // 1 direct, 2 + linked context, 3 + contradicting memories
       chatDeleteToMemory: true,   // deleting a chat first compresses its key points into one memory
       liveUi: true,               // the head model can patch Duet's window live (duet_ui); Ctrl+Shift+Alt+U turns patches off
       localStallSec: 300,         // a local reply with no new text for this long is cut and the server restarted once

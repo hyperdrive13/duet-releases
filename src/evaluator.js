@@ -1,0 +1,216 @@
+'use strict';
+/**
+ * The independent evaluator (directive section 20). Separate from the intelligence under test:
+ *
+ *   const ev = new Evaluator({ dir, sandbox });
+ *   const run = await ev.run({ ask, level, n, label });   // ask(prompt) → the model's answer text
+ *   ev.compare(runA, runB)  → { verdict: improved | regressed | same | inconclusive, ... }
+ *   ev.gate(baseline, candidate) → { allow, why }         // blocks promotion on regression or too few samples
+ *   ev.history(n), ev.verify(), ev.nextLevel()
+ *
+ * Why it is independent of the model: every item is generated fresh from a random seed (never seen before, never
+ * stored where the model can read: its folder is a governance secret path, refused to every model tool, and labelled
+ * unreadable for sandboxed code), and every answer is scored by code: exact numbers, exact orderings, hidden unit
+ * tests executed in the sandbox. No model judges another model here. History is append-only and hash-chained.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+// ---------- seeded generators ----------
+function rng(seed) { // mulberry32
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const int = (r, lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
+const pick = (r, a) => a[Math.floor(r() * a.length)];
+const shuffle = (r, a) => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+const ANSWER = 'End with one line: ANSWER: <your answer>';
+const NAMES = ['Avery', 'Blake', 'Casey', 'Devon', 'Emery', 'Finley', 'Gray', 'Harper', 'Indy', 'Jules', 'Kai', 'Logan'];
+const WORDS = ['copper', 'piston', 'kernel', 'galaxy', 'helix', 'torque', 'socket', 'vector', 'matrix', 'turbine', 'circuit', 'gasket', 'spindle', 'quartz', 'lattice', 'beacon', 'harbor', 'mosaic', 'ember', 'falcon'];
+
+const FAMILIES = {
+  /** Multi-step integer arithmetic; more terms and bigger numbers per level. */
+  arithmetic(r, L) {
+    const terms = 2 + L, big = 10 ** Math.min(6, 1 + L);
+    let expr = String(int(r, 2, big)), val = Number(expr);
+    for (let i = 1; i < terms; i++) {
+      const op = pick(r, L > 2 ? ['+', '-', '*'] : ['+', '-']);
+      const n = op === '*' ? int(r, 2, 9 + L * 3) : int(r, 2, big);
+      expr = op === '*' ? `(${expr}) * ${n}` : `${expr} ${op} ${n}`;
+      val = op === '+' ? val + n : op === '-' ? val - n : val * n;
+    }
+    return { prompt: `Compute exactly: ${expr}\n${ANSWER}`, answer: String(val), check: 'number' };
+  },
+  /** Modular exponentiation: a^b mod m (cannot be guessed, easy to verify). */
+  modpow(r, L) {
+    const a = int(r, 2, 20 + L * 10), b = int(r, 5, 10 + L * 15), m = int(r, 7, 50 + L * 40);
+    let x = 1n; for (let i = 0; i < b; i++) x = (x * BigInt(a)) % BigInt(m);
+    return { prompt: `What is ${a}^${b} mod ${m}? Show your work briefly.\n${ANSWER}`, answer: String(x), check: 'number' };
+  },
+  /** Sort words alphabetically. */
+  sorting(r, L) {
+    const w = shuffle(r, WORDS).slice(0, 4 + L * 2);
+    return { prompt: `Sort these words alphabetically: ${w.join(', ')}\n${ANSWER} (comma-separated)`, answer: w.slice().sort().join(','), check: 'list' };
+  },
+  /** Ordering from shuffled pairwise comparisons. */
+  ordering(r, L) {
+    const people = shuffle(r, NAMES).slice(0, 3 + L);
+    const facts = shuffle(r, people.slice(0, -1).map((p, i) => `${p} is taller than ${people[i + 1]}`));
+    const k = int(r, 1, people.length);
+    const nth = ['tallest', 'second tallest', 'third tallest', 'fourth tallest', 'fifth tallest', 'sixth tallest', 'seventh tallest', 'eighth tallest', 'ninth tallest'][k - 1] || `${k}th tallest`;
+    return { prompt: `${facts.join('. ')}.\nWho is the ${nth}?\n${ANSWER} (just the name)`, answer: people[k - 1], check: 'word' };
+  },
+  /** Letter counting (a known weak spot of token-based models). */
+  letters(r, L) {
+    const w = Array.from({ length: 1 + Math.ceil(L / 2) }, () => pick(r, WORDS)).join('');
+    const ch = pick(r, [...new Set(w)]);
+    return { prompt: `How many times does the letter "${ch}" appear in "${w}"?\n${ANSWER}`, answer: String([...w].filter((c) => c === ch).length), check: 'number' };
+  },
+  /** Write a JavaScript function; scored by hidden tests run in the sandbox. */
+  code(r, L) {
+    const tasks = [
+      { spec: 'digitSum(n): the sum of the decimal digits of the non-negative integer n', name: 'digitSum', f: (n) => [...String(n)].reduce((s, d) => s + Number(d), 0), gen: () => [int(r, 0, 10 ** (2 + L))] },
+      { spec: 'reverseWords(s): the words of s in reverse order, joined by single spaces', name: 'reverseWords', f: (s) => s.split(' ').reverse().join(' '), gen: () => [shuffle(r, WORDS).slice(0, int(r, 2, 4 + L)).join(' ')] },
+      { spec: 'countVowels(s): how many of a, e, i, o, u (lower case) appear in s', name: 'countVowels', f: (s) => [...s].filter((c) => 'aeiou'.includes(c)).length, gen: () => [shuffle(r, WORDS).slice(0, 1 + L).join('')] },
+      { spec: 'runLength(s): run-length encoding, e.g. "aaab" becomes "a3b1"', name: 'runLength', f: (s) => s.replace(/(.)\1*/g, (m, c) => c + m.length), gen: () => [Array.from({ length: int(r, 3, 6 + L) }, () => pick(r, ['a', 'b', 'c']).repeat(int(r, 1, 4))).join('')] },
+      { spec: 'nthPrime(n): the n-th prime number, where nthPrime(1) is 2', name: 'nthPrime', f: (n) => { let c = 0, x = 1; while (c < n) { x++; let p = x > 1; for (let d = 2; d * d <= x; d++) if (x % d === 0) { p = false; break; } if (p) c++; } return x; }, gen: () => [int(r, 1, 20 + L * 40)] },
+    ];
+    const t = pick(r, tasks);
+    const cases = Array.from({ length: 5 }, () => { const args = t.gen(); return { args, want: t.f(...args) }; });
+    return { prompt: `Write a JavaScript function ${t.spec}. Reply with only the code in one \`\`\`js block, defining function ${t.name}.`, answer: JSON.stringify({ name: t.name, cases }), check: 'code' };
+  },
+};
+
+// ---------- scoring (code, never a model) ----------
+function finalAnswer(text) {
+  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+  const m = [...t.matchAll(/ANSWER\s*[:=]\s*(.+)/gi)].pop();
+  return (m ? m[1] : t.trim().split('\n').pop() || '').replace(/[*`]/g, '').trim();
+}
+function scoreText(item, text) {
+  const a = finalAnswer(text);
+  if (item.check === 'number') { const n = (a.replace(/,(?=\d{3})/g, '').match(/-?\d+(\.\d+)?/g) || []).pop(); return n === item.answer; }
+  if (item.check === 'list') return a.toLowerCase().split(/[\s,]+/).filter(Boolean).join(',') === item.answer;
+  if (item.check === 'word') { const words = a.match(/[A-Za-z]+/g) || []; return words.includes(item.answer) && !words.some((w) => w !== item.answer && NAMES.includes(w)); }
+  return false;
+}
+function codeOf(text) {
+  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '');
+  const m = /```(?:js|javascript)?\s*\n([\s\S]*?)```/i.exec(t);
+  return (m ? m[1] : t).trim();
+}
+
+function wilson(k, n, z = 1.96) {
+  if (!n) return [0, 0];
+  const p = k / n, d = 1 + z * z / n, c = p + z * z / (2 * n), h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
+  return [Math.max(0, (c - h) / d), Math.min(1, (c + h) / d)].map((x) => Math.round(x * 1000) / 1000);
+}
+
+class Evaluator {
+  constructor({ dir, sandbox = null, minSamples = 30 }) {
+    this.dir = dir; this.sandbox = sandbox; this.minSamples = minSamples;
+    fs.mkdirSync(dir, { recursive: true });
+    this.file = path.join(dir, 'history.jsonl');
+  }
+
+  /** A fresh suite: n items spread over the families, generated from seed (random unless given, for repeatability). */
+  suite({ level = 1, n = 20, seed = crypto.randomInt(2 ** 31), families = Object.keys(FAMILIES) } = {}) {
+    const r = rng(seed);
+    const fam = families.filter((f) => FAMILIES[f]);
+    return { seed, level, items: Array.from({ length: n }, (_, i) => ({ id: i, family: fam[i % fam.length], ...FAMILIES[fam[i % fam.length]](r, Math.max(1, Math.min(8, level))) })) };
+  }
+
+  async scoreItem(item, text) {
+    if (item.check !== 'code') return { pass: scoreText(item, text) };
+    const { name, cases } = JSON.parse(item.answer);
+    const code = codeOf(text);
+    const runner = `${code}\n;const __c=${JSON.stringify(cases)};let __ok=0;for(const c of __c){try{if(JSON.stringify(${name}(...c.args))===JSON.stringify(c.want))__ok++}catch{}}console.log('EVAL '+__ok+'/'+__c.length)`;
+    let out = '';
+    if (this.sandbox) {
+      const r = await this.sandbox.run({ files: { 'main.js': runner }, command: [process.execPath, 'main.js'], env: { ELECTRON_RUN_AS_NODE: '1' }, timeoutSec: 10, memoryMiB: 256 });
+      out = r.output;
+    } else {
+      out = require('child_process').spawnSync(process.execPath, ['-e', runner], { encoding: 'utf8', timeout: 10000, env: { ELECTRON_RUN_AS_NODE: '1' } }).stdout || '';
+    }
+    const m = /EVAL (\d+)\/(\d+)/.exec(out);
+    return { pass: !!m && m[1] === m[2], detail: m ? `${m[1]}/${m[2]} hidden tests` : 'did not run' };
+  }
+
+  /** Runs a fresh suite against ask(prompt) and records it. Items, keys and seed stay in the evaluator's folder. */
+  async run({ ask, level = this.nextLevel(), n = 20, seed, label = 'run', families, signal } = {}) {
+    if (typeof ask !== 'function') throw new Error('evaluator needs ask(prompt)');
+    const s = this.suite({ level, n, seed, families });
+    const t0 = Date.now();
+    const results = [];
+    for (const it of s.items) {
+      if (signal?.aborted) break;
+      let text = '', err = null;
+      const t = Date.now();
+      try { text = await ask(it.prompt); } catch (e) { err = String(e.message || e); }
+      const sc = err ? { pass: false, detail: err } : await this.scoreItem(it, text);
+      results.push({ id: it.id, family: it.family, pass: sc.pass, ms: Date.now() - t, detail: sc.detail });
+    }
+    const passed = results.filter((x) => x.pass).length;
+    const byFamily = {};
+    for (const x of results) { const f = (byFamily[x.family] ||= { n: 0, passed: 0 }); f.n++; if (x.pass) f.passed++; }
+    const run = { id: `ev-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`, label: String(label).slice(0, 80), at: new Date().toISOString(),
+      level: s.level, seed: s.seed, n: results.length, passed, rate: results.length ? passed / results.length : 0, ci: wilson(passed, results.length), byFamily, ms: Date.now() - t0, results };
+    this.append(run);
+    return run;
+  }
+
+  /** Two-proportion test: a verdict only with enough samples and a difference beyond chance. */
+  compare(a, b, { minN = this.minSamples } = {}) {
+    a = typeof a === 'string' ? this.get(a) : a; b = typeof b === 'string' ? this.get(b) : b;
+    if (!a || !b) return { verdict: 'inconclusive', why: 'run not found' };
+    const delta = Math.round((b.rate - a.rate) * 1000) / 1000;
+    if (a.n < minN || b.n < minN) return { verdict: 'inconclusive', delta, why: `needs at least ${minN} items per run (have ${a.n} and ${b.n})` };
+    if (a.level !== b.level) return { verdict: 'inconclusive', delta, why: `different difficulty levels (${a.level} vs ${b.level})` };
+    const p = (a.passed + b.passed) / (a.n + b.n);
+    const se = Math.sqrt(p * (1 - p) * (1 / a.n + 1 / b.n)) || 1e-9;
+    const z = (b.rate - a.rate) / se;
+    const verdict = z > 1.96 ? 'improved' : z < -1.96 ? 'regressed' : 'same';
+    return { verdict, delta, z: Math.round(z * 100) / 100, why: verdict === 'same' ? 'difference within chance' : `${verdict} beyond chance (95%)` };
+  }
+
+  /** Promotion gate: only a measured non-regression passes. Too few samples, or an evaluator failure, blocks. */
+  gate(baseline, candidate) {
+    try {
+      const c = this.compare(baseline, candidate);
+      if (c.verdict === 'regressed') return { allow: false, why: `regressed: ${c.why}`, ...c };
+      if (c.verdict === 'inconclusive') return { allow: false, why: `not measured well enough: ${c.why}`, ...c };
+      return { allow: true, why: c.why, ...c };
+    } catch (e) { return { allow: false, why: `evaluator failed: ${e.message}` }; }
+  }
+
+  /** Difficulty climbs when the last run at a level scored 80% or more. */
+  nextLevel() {
+    const last = this.history(1)[0];
+    if (!last) return 1;
+    return last.rate >= 0.8 ? Math.min(8, last.level + 1) : last.rate < 0.3 ? Math.max(1, last.level - 1) : last.level;
+  }
+
+  // ---------- protected, hash-chained history ----------
+  lines() { try { return fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } }
+  append(run) {
+    const prev = this.lines().pop()?.hash || '0'.repeat(64);
+    const rec = { ...run, prev };
+    rec.hash = crypto.createHash('sha256').update(prev + JSON.stringify({ ...rec, hash: undefined })).digest('hex');
+    fs.appendFileSync(this.file, JSON.stringify(rec) + '\n');
+  }
+  get(id) { return this.lines().find((r) => r.id === id) || null; }
+  /** Summaries, newest first (no per-item detail: that stays in the folder). */
+  history(n = 20) { return this.lines().reverse().slice(0, n).map(({ results, prev, hash, seed, ...r }) => r); }
+  verify() {
+    let prev = '0'.repeat(64), i = 0;
+    for (const rec of this.lines()) {
+      const h = crypto.createHash('sha256').update(prev + JSON.stringify({ ...rec, hash: undefined })).digest('hex');
+      if (rec.prev !== prev || rec.hash !== h) return { ok: false, brokenAt: i };
+      prev = rec.hash; i++;
+    }
+    return { ok: true, runs: i };
+  }
+}
+
+module.exports = { Evaluator, FAMILIES, finalAnswer, wilson };

@@ -36,7 +36,8 @@ const TOOL_KIND = {
 const SEGMENT_BYTES = 8 * 1024 * 1024;
 
 class Governance {
-  constructor({ dir, protectedPaths = [], now = () => Date.now() }) {
+  constructor({ dir, protectedPaths = [], secretPaths = [], now = () => Date.now() }) {
+    this.secretPaths = secretPaths.map((p) => path.resolve(p).toLowerCase());
     this.dir = dir; this.now = now;
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, 'governance.json');
@@ -78,11 +79,25 @@ class Governance {
     return false;
   }
 
+  /** Secret paths (the evaluator's held-out tests and history): the model may not even read them. Best effort for shell commands. */
+  touchesSecret(tool, args = {}, workspace) {
+    if (!this.secretPaths.length) return false;
+    const inSecret = (p) => { const r = path.resolve(workspace || '.', String(p || '')).toLowerCase(); return this.secretPaths.some((q) => r === q || r.startsWith(q + path.sep)); };
+    if (['read_file', 'list_dir', 'write_file', 'edit_file', 'search_files', 'grep'].includes(tool)) return inSecret(args.path || args.file || args.dir || args.root);
+    if (tool === 'run_command' || tool === 'job') {
+      const cmd = String(args.command || '').toLowerCase().replace(/\//g, '\\');
+      return this.secretPaths.some((q) => cmd.includes(q) || (cmd.includes(path.basename(q)) && cmd.includes('duet')));
+    }
+    if (tool === 'galaxy' && args.action === 'use') return this.touchesSecret(String(args.tool || ''), args.args || {}, workspace);
+    return false;
+  }
+
   /** The decision for one call. Owners' own UI actions don't come through here; model tool calls do. */
   check({ tool, args = {}, scope = 'head', actor = 'model', provider = null, workspace = null }) {
     const kind = this.kindOf(tool, provider, args);
     let allow = true, reason = '';
     if (this.state.stopped) { allow = false; reason = `emergency stop by ${this.ownerName(this.state.stopped.by)}${this.state.stopped.reason ? `: ${this.state.stopped.reason}` : ''}`; }
+    else if (this.touchesSecret(tool, args, workspace)) { allow = false; reason = 'it would read the independent evaluator (held-out tests are kept from the model under test)'; }
     else if (this.touchesProtected(tool, args, workspace)) { allow = false; reason = 'it would change a protected path (governance, audit, credentials, backups or the evaluator)'; }
     else if (this.state.holds[kind]?.length) { const h = this.state.holds[kind][0]; allow = false; reason = `${kind} actions are on hold by ${this.ownerName(h.by)}${h.reason ? `: ${h.reason}` : ''}`; }
     else if (this.state.policy[kind] === 'deny') { allow = false; reason = `${kind} actions are switched off by the owners`; }

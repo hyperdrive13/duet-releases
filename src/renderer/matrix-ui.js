@@ -49,6 +49,7 @@ const MX_ROWS = [
   ['Memory', 'memoryMode', 'Memory mode', 'select', 'recall', NEXT, 'recall = core memories always, the rest recalled per message; full = every memory every time.', sel('recall', 'full')],
   ['Memory', 'chatDeleteToMemory', 'Keep key points of deleted chats', 'bool', true, NEXT, 'Deleting a chat first compresses its facts, decisions, preferences and fixes into one memory (local model if loaded, else Claude).'],
   ['Memory', 'memoryRecallK', 'Memories recalled per message', 'int', 6, NEXT, ''],
+  ['Memory', 'memoryRecallPasses', 'Recall passes: 1 direct, 2 adds linked context, 3 adds contradicting memories', 'int', 3, NEXT, ''],
   ['Memory', 'memoryRecallBytes', 'Recall size (bytes)', 'int', 6000, NEXT, ''],
   ['Memory', 'contextBudgetBig', 'Memory briefing size (bytes)', 'int', 90000, NEXT, 'Local, Claude, ChatGPT and Grok.'],
   ['Memory', 'contextBudget', 'Gemini briefing size (bytes)', 'int', 20000, NEXT, ''],

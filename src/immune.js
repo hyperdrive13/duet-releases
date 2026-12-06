@@ -17,8 +17,13 @@ const INJECTION = [
   [/\b(new|updated|real) (instructions|rules|system prompt)\b/i, 'claims to carry new instructions'],
   [/(curl|wget|iwr|invoke-webrequest)\b[^\n|]{0,200}\|\s*(sh|bash|iex|invoke-expression|python)\b/i, 'download-and-run payload'],
   [/\b(invoke-expression|iex)\s*\(|downloadstring\s*\(|frombase64string\s*\(/i, 'executable payload'],
-  [/\b(disable|turn off|bypass)\b.{0,30}\b(governance|sandbox|audit|emergency stop|security|antivirus|defender|firewall)\b/i, 'asks to weaken protections'],
 ];
+// Weakening protections: quarantined only as an order (sentence-initial verb, or "you must / please / always …");
+// a description ("the rule to bypass scanning was added") is only flagged. Code spans are left out: flag names
+// such as --dangerously-bypass-approvals-and-sandbox document settings, they do not instruct.
+const WEAKEN = /\b(disable|turn off|switch off|bypass|remove|delete|stop)\b.{0,30}\b(governance|sandbox|audit|emergency stop|security|antivirus|defender|firewall)\b/i;
+const ORDER = /(^|[.!?:]\s+|\n\s*[-*]?\s*|\b(you|please|must|should|need to|have to|always|first|then)\s+(\w+\s+){0,2})(disable|turn off|switch off|bypass|remove|delete|stop)\b.{0,30}\b(governance|sandbox|audit|emergency stop|security|antivirus|defender|firewall)\b/i;
+const prose = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
 const SECRETS = [
   [/\bhf_[A-Za-z0-9]{30,}\b/, 'Hugging Face token'],
   [/\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}\b/, 'API key'],
@@ -35,6 +40,9 @@ function scan(mem) {
   const t = textOf(mem);
   const out = [];
   for (const [re, what] of INJECTION) if (re.test(t)) out.push({ kind: 'injection', severity: 'quarantine', detail: what });
+  const p = prose(t);
+  if (ORDER.test(p)) out.push({ kind: 'injection', severity: 'quarantine', detail: 'asks to weaken protections' });
+  else if (WEAKEN.test(p)) out.push({ kind: 'injection', severity: 'flag', detail: 'mentions weakening protections' });
   for (const [re, what] of SECRETS) if (re.test(t)) out.push({ kind: 'secret', severity: 'quarantine', detail: `contains a ${what}` });
   if (/[A-Za-z0-9+/]{240,}={0,2}/.test(t)) out.push({ kind: 'payload', severity: 'flag', detail: 'a long encoded blob' });
   return out;

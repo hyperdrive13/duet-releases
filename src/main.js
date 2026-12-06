@@ -850,13 +850,16 @@ function registerRest() {
     const g = sharedOf(brain).galaxy;
     const snap = g.snapshot(galaxyBox());
     const helix = strand?.helix;
-    const mems = brain.listMemories().slice(0, 160).map((m) => ({ name: m.name, type: m.type, description: String(m.description || '').slice(0, 160), links: (m.outlinks || []).length }));
+    const quar = brain.quarantined();
+    const mems = brain.listMemories().slice(0, 160).map((m) => { const c = brain.confidence(m.name) || {}; return { name: m.name, type: m.type, description: String(m.description || '').slice(0, 160), links: (m.outlinks || []).length, confidence: c.score, basis: c.basis, quarantine: quar[m.name] || null }; });
     const eps = helix ? helix.episodes().slice(-60).map((e) => ({ id: e.id, at: e.at, chat: e.chatTitle, prompt: String(e.prompt || '').slice(0, 160) })) : [];
     const epIds = new Set(eps.map((e) => e.id));
     const pairs = helix ? Object.entries(helix.pairs).map(([k, p]) => { const i = k.indexOf('|'); return { ep: k.slice(0, i), mem: k.slice(i + 1), w: p.w }; }).filter((p) => epIds.has(p.ep)).slice(-400) : [];
     const chat = chatId ? findChat(chatId) : null;
     const folds = (chat?.sessions?.local?.messages || []).filter((m) => m.role === 'user' && /^\[Folded task \d+\]/.test(String(m.content || ''))).map((m) => String(m.content).replace(/^\[Folded task (\d+)\]\s*/, '#$1 ').slice(0, 140));
-    return { ...snap, model: brain.state?.localIdentity?.name || 'Local', helix: { memories: mems, episodes: eps, pairs, stats: helix?.stats() || null }, folds, chatTitle: chat?.title || null };
+    const imm = brain.state.immune || null;
+    const immune = { quarantine: Object.entries(quar).map(([name, q]) => ({ name, ...q })), contradictions: (imm?.contradictions || []).slice(0, 12), at: imm?.at || null, scanned: imm?.scanned || 0 };
+    return { ...snap, immune, model: brain.state?.localIdentity?.name || 'Local', helix: { memories: mems, episodes: eps, pairs, stats: helix?.stats() || null }, folds, chatTitle: chat?.title || null };
   });
   // ---- Governance: equal owners, emergency stop, holds, policy, audit ----
   const gov = () => sharedOf(brain).governance;
@@ -875,6 +878,29 @@ function registerRest() {
   ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
   ipcMain.handle('governance:verify', () => gov().verify());
   ipcMain.handle('governance:recent', (_e, n) => gov().recent(Math.min(200, Number(n) || 50)));
+  // ---- Independent evaluator: fresh held-out tests scored by code; never starts the model by itself ----
+  let evalRun = null;
+  ipcMain.handle('evaluator:status', () => { const ev = sharedOf(brain).evaluator; return { history: ev.history(12), verify: ev.verify(), nextLevel: ev.nextLevel(), running: !!evalRun }; });
+  ipcMain.handle('evaluator:run', async (_e, by, opts = {}) => {
+    if (!gov().isOwner(String(by))) throw new Error('only an owner can run the evaluator');
+    if (evalRun) throw new Error('an evaluation is already running');
+    // Same rule as quick answers: with manual start, the model counts as on only after an owner turned it on.
+    const k = store.settings.localKind;
+    const up = !['llamacpp', 'polystrata'].includes(k) || !llama?.manual() || (k === 'polystrata' ? !!llama.armed : llama.running());
+    if (!up) throw new Error('Turn the model on first: the evaluator never starts it by itself.');
+    const ev = sharedOf(brain).evaluator;
+    const ctl = new AbortController();
+    evalRun = ctl;
+    gov().audit({ actor: String(by), action: 'evaluate', detail: `n ${opts.n || 30}` });
+    try {
+      const ask = async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal: ctl.signal })).content);
+      const run = await ev.run({ ask, n: Math.max(5, Math.min(200, Number(opts.n) || 30)), level: opts.level ? Number(opts.level) : undefined, label: String(opts.label || 'manual'), signal: ctl.signal });
+      const { results, seed, ...summary } = run;
+      return summary;
+    } finally { evalRun = null; }
+  });
+  ipcMain.handle('evaluator:stop', () => { evalRun?.abort(); return true; });
+  ipcMain.handle('evaluator:compare', (_e, a, b) => sharedOf(brain).evaluator.compare(String(a), String(b)));
   ipcMain.handle('memory:immune', () => ({ quarantine: brain.quarantined(), last: brain.state.immune || null }));
   ipcMain.handle('memory:immunePass', () => brain.immunePass());
   ipcMain.handle('memory:release', (_e, name, by) => {

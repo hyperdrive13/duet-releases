@@ -431,7 +431,15 @@ class Brain {
     for (const m of mems) {
       const f = imm.scan(m);
       if (f.length) findings[m.name] = f;
-      if (f.some((x) => x.severity === 'quarantine') && !this.isQuarantined(m.name) && !this.state.quarantineReleased?.[m.name]) this.quarantine(m.name, f.filter((x) => x.severity === 'quarantine').map((x) => x.detail), 'immune pass');
+      const severe = f.some((x) => x.severity === 'quarantine');
+      if (severe && !this.isQuarantined(m.name) && !this.state.quarantineReleased?.[m.name]) this.quarantine(m.name, f.filter((x) => x.severity === 'quarantine').map((x) => x.detail), 'immune pass');
+      // The immune system lifts its own quarantine when the memory now scans clean (its rules got better); an owner's stays.
+      const q = this.state.quarantine?.[m.name];
+      if (!severe && q && /^immune/.test(String(q.by))) {
+        delete this.state.quarantine[m.name];
+        this.saveState(); this.invalidate();
+        this.noteHistory(m.name, { by: 'immune pass', how: 'released', what: 'released from quarantine (scans clean now)' });
+      }
     }
     const contradictions = imm.contradictions(mems.filter((m) => !this.isQuarantined(m.name)));
     this.state.immune = { at: nowIso(), findings, contradictions, scanned: mems.length };

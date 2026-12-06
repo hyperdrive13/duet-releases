@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('duet', {
     growNow: () => ipcRenderer.invoke('galaxy:growNow'),
     trust: (name, trust, by) => ipcRenderer.invoke('galaxy:trust', name, trust, by),
   },
+  evaluator: {
+    status: () => ipcRenderer.invoke('evaluator:status'),
+    run: (by, opts) => ipcRenderer.invoke('evaluator:run', by, opts),
+    stop: () => ipcRenderer.invoke('evaluator:stop'),
+    compare: (a, b) => ipcRenderer.invoke('evaluator:compare', a, b),
+  },
   immune: {
     status: () => ipcRenderer.invoke('memory:immune'),
     pass: () => ipcRenderer.invoke('memory:immunePass'),

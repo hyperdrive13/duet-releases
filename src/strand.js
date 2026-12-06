@@ -150,7 +150,8 @@ class Strand {
         (h.m.backlinks?.length ? `\nLinked from: ${h.m.backlinks.slice(0, 8).join(', ')}` : '') +
         (h.m.outlinks?.length ? `\nLinks to: ${h.m.outlinks.slice(0, 8).join(', ')}` : '') +
         (h.episodes?.length ? `\nSeen in: ${h.episodes.map((x) => this.helix.line(x.ep, 120)).join(' | ')}` : '') +
-        `\n(score ${h.score.toFixed(2)}${h.via ? `, via ${h.via}` : ''})`).join('\n\n') : 'Nothing in memory matches.' };
+        (h.conflicts?.length ? `\nConflict: ${h.conflicts.map((c) => `${c.term} is ${c.mine} here but ${c.theirs} in ${c.with}`).join('; ')}` : '') +
+        `\n(pass ${h.pass || 1}, score ${h.score.toFixed(2)}${h.via ? `, via ${h.via}` : ''})`).join('\n\n') : 'Nothing in memory matches (all three passes). Ask the user only if it matters.' };
     }
     if (name === 'search_episodes') {
       const hits = this.helix.search(String(args.query || ''), Math.min(20, Number(args.k) || 5));
@@ -216,7 +217,11 @@ class Strand {
   }
 
   /**
-   * The memories that matter for a text. Returns [{ m, score, via }] best first.
+   * The memories that matter for a text, in three passes (directive section 7):
+   *   1 direct: keyword + semantic + strength;
+   *   2 cross-linked context: links, backlinks, rare tags, and memories paired with matching episodes;
+   *   3 historical / contradictory / relational: memories that give a hit's facts a different value.
+   * Returns [{ m, score, via, pass, conflicts? }]; direct hits first. memoryRecallPasses (1-3, default 3) limits it.
    * @param {string} query @param {{k?: number, scope?: string, exclude?: Set<string>}} [o]
    */
   async recall(query, { k, scope = 'local', exclude = null } = {}) {
@@ -233,7 +238,9 @@ class Strand {
       const score = wKey * ((kw.get(m.name) || 0) / maxKw) + wVec * Math.max(0, vec.get(m.name) || 0) + wStr * this.strength(m);
       return { m, score };
     }).filter((x) => x.score > 0.05).sort((a, b) => b.score - a.score);
-    const top = scored.slice(0, k);
+    const passes = Math.max(1, Math.min(3, Number(s.memoryRecallPasses) || 3));
+    const top = scored.slice(0, k).map((x) => ({ ...x, pass: 1 }));
+    if (passes < 2) return top;
     // One hop along the strand: memories a hit links to ([[name]], [[alias]], [[name|text]], [[name#part]]),
     // memories that link to the hit (backlinks), and memories sharing a rare tag with it.
     if (s.memoryFollowLinks !== false) {
@@ -250,7 +257,7 @@ class Strand {
           for (const m of mems) if ((m.tags || []).includes(t) && !have.has(m.name)) { have.add(m.name); extra.push({ m, score: h.score * 0.35, via: `#${t}` }); }
         }
       }
-      top.push(...extra.slice(0, Math.max(1, Math.round(k / 2))));
+      top.push(...extra.slice(0, Math.max(1, Math.round(k / 2))).map((x) => ({ ...x, pass: 2 })));
     }
     // Across the helix: episodes that match the text bring in the memories they are paired with, and every hit
     // carries the episodes it is paired with (where and when it came up).
@@ -266,9 +273,37 @@ class Strand {
           extra.push({ m: byName.get(p.name), score: best * 0.45 * e.score * Math.min(1, p.w / 2), via: `episode ${e.ep.at.slice(0, 10)} in ${e.ep.chatTitle || 'a chat'}` });
         }
       }
-      top.push(...extra.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.round(k / 3))));
+      top.push(...extra.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.round(k / 3))).map((x) => ({ ...x, pass: 2 })));
       for (const h of top) h.episodes = this.helix.episodesOf(h.m.name, 2);
     }
+    if (passes >= 3) this.contradictionPass(top, mems, k);
+    return top;
+  }
+
+  /**
+   * Pass 3: for each direct hit, memories of the same kind that give one of its facts a different value ("port 8080"
+   * vs "port 8081"). They come in marked as contradictions, and the hit carries the conflict, so the model checks
+   * before relying on either. Bounded: compares against at most 400 memories.
+   */
+  contradictionPass(top, mems, k) {
+    const { contradictions } = require('./immune');
+    const have = new Map(top.map((x) => [x.m.name, x]));
+    const pool = mems.length > 400 ? mems.filter((m) => have.has(m.name) || m.type === top[0]?.m.type).slice(0, 400) : mems;
+    const extra = [];
+    for (const h of top.filter((x) => x.pass === 1)) {
+      for (const m of pool) {
+        if (m.name === h.m.name) continue;
+        const [c] = contradictions([h.m, m], { max: 1 });
+        if (!c) continue;
+        const conflict = { with: m.name, term: c.term, mine: c.valueA, theirs: c.valueB };
+        (h.conflicts ||= []).push(conflict);
+        const o = have.get(m.name);
+        if (o) { (o.conflicts ||= []).push({ with: h.m.name, term: c.term, mine: c.valueB, theirs: c.valueA }); continue; }
+        const x = { m, score: h.score * 0.5, pass: 3, via: `contradicts ${h.m.name}: ${c.term} ${c.valueB} vs ${c.valueA}`, conflicts: [{ with: h.m.name, term: c.term, mine: c.valueB, theirs: c.valueA }] };
+        have.set(m.name, x); extra.push(x);
+      }
+    }
+    top.push(...extra.slice(0, Math.max(2, k)));
     return top;
   }
 
@@ -283,7 +318,8 @@ class Strand {
     const names = [];
     for (const h of hits) {
       const seen = h.episodes?.length ? `Seen in: ${h.episodes.map((x) => this.helix.line(x.ep, 90)).join(' | ')}\n` : '';
-      const b = this.brain.memoryBlock(h.m) + seen;
+      const conflict = h.conflicts?.length ? `Conflict: ${h.conflicts.map((c) => `${c.term} is ${c.mine} here but ${c.theirs} in ${c.with}`).join('; ')}. Check which is current before relying on it.\n` : '';
+      const b = this.brain.memoryBlock(h.m) + seen + conflict;
       if (used + b.length > budget) break;
       out += b; used += b.length; names.push(h.m.name);
     }

@@ -42,13 +42,16 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 | Capability contracts (section 12) | partial | `src/contracts.js`: every tool has id, purpose, input schema, permissions (governance kind), side effects, cost, limitations, version, reliability (uses/failures), tests, source, recovery; shown by `galaxy inspect` and in the Galaxy view. Gap: built-in contracts are a static table, not measured. |
 | Argument validation outside the model | complete | The Toolbox validates every call against the tool's schema before governance and the provider (required fields, types, enums; safe coercion of "5" and "true"); invalid calls never run (test/contracttest.js). |
 | Forged-tool tests | complete | Tools are forged with `tests [{args, expect}]`, run in the sandbox on forge and on growth; a tool failing its tests is refused until reforged (test/contracttest.js). |
-| Memory immune system (section 8) | partial | `src/immune.js` + `brain.js`: every save and a startup pass scan for injected instructions, download-and-run payloads, requests to weaken protections and secrets; severe findings are quarantined (original and history kept, kept out of every model's context, briefing and recall); only an owner releases (audited). Confidence from provenance and use; contradiction candidates (same term, different value) listed for owners. Gaps: pattern-based, so novel phrasings can pass; no immune view in the UI yet (IPC exists). |
+| Memory immune system (section 8) | partial | `src/immune.js` + `brain.js`: every save and a startup pass scan for injected instructions, download-and-run payloads, requests to weaken protections and secrets; severe findings are quarantined (original and history kept, kept out of every model's context, briefing and recall); only an owner releases (audited). Confidence from provenance and use; contradiction candidates (same term, different value) listed for owners. Requests to weaken protections are quarantined only as orders (code spans and descriptions are flagged at most); the pass lifts its own quarantines once a memory scans clean, never an owner's. Owner view in the Galaxy: confidence per memory, quarantine list with release, contradictions, scan now. Gap: pattern-based, so novel phrasings can pass. |
+| Three-pass retrieval (section 7) | complete | `strand.recall`: pass 1 direct (keyword, semantic, strength), pass 2 cross-linked context (links, backlinks, rare tags, helix episodes), pass 3 contradicting memories; conflicts are written into the recalled text so the model checks before relying on either (test/recalltest.js). Setting `memoryRecallPasses`. |
+| Independent evaluator (section 20) | partial | `src/evaluator.js`: fresh seeded suites every run (arithmetic, modular powers, sorting, ordering logic, letter counts, code scored by hidden tests in the sandbox), scored only by code; difficulty climbs at 80%; hash-chained history; two-proportion comparison and a promotion gate that blocks on regression, too few samples or mixed levels. Its folder is protected and secret: every model read, list, shell print or write is refused (test/evaluatortest.js). Galaxy panel runs 30 tests on demand (owner, model must already be on). Gaps: not yet wired as the gate for evolution trials; no daily schedule; no memory/tool/planning families; no baseline yet (engine off). |
 
 ## Acceptance tests touched
 - **H (isolation)**: partial pass. Protected data, credentials, privileges and deployment authority are out of reach of sandboxed code (test/govtest.js); network and unlabelled user files are not isolated yet.
 - **E (capability creation)**: partial pass. A benign Node tool is forged, test-run in the sandbox, registered and used (test/govtest.js). No separate evaluator yet.
 - **Q (authority)**: partial pass. Equal owners, holds, emergency stop tested; private per-owner memory and authentication not built.
 - **C (memory integrity)**: partial pass. Poisoned and secret-bearing memories are quarantined and never reach a model (test/immunetest.js); contradictions are found, not yet resolved.
+- **Evaluator independence (section 20)**: partial pass. Held-out items are generated per run, scored by code, kept from every model tool; regressions and under-sampled comparisons block the gate (test/evaluatortest.js). No measured model results yet.
 - **P (UI)**: pass for this round. Every rail panel opens with 0 console errors at 1280x860 and 900x700 (screenshot audit).
 
 ## What already existed before the directive (mapped)
@@ -60,9 +63,8 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 
 ## Planned order after this round
 1. Inference bench + parity harness (needs the engine on).
-2. Three-pass memory retrieval; owner view for quarantine, confidence and contradictions.
-3. Measured reliability for built-in contracts.
-4. Bounded Möbius cognition cycle (forward / inverted pass) behind a flag, measured against direct answers.
-5. Durable objectives runtime (state machine, checkpoints, idempotency keys).
-6. Creation registry + blueprint index.
-7. Independent evaluator (deterministic harness, held-out tests outside the model's reach).
+2. Evaluator baseline (engine on), then make it the gate for evolution trials and self-updates; daily schedule.
+3. Bounded Möbius cognition cycle (forward / inverted pass) behind a flag, measured with the evaluator against direct answers.
+4. Durable objectives runtime (state machine, checkpoints, idempotency keys).
+5. Creation registry + blueprint index.
+6. Measured reliability for built-in contracts.
