@@ -162,7 +162,11 @@ const TOOL_DEFS = [
     description: 'Create or overwrite a text file anywhere on the PC (parent folders are created).',
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string' }, content: { type: 'string' } },
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+        append: { type: 'boolean', description: 'If true, append content to the end of the file instead of overwriting (creates parent folders if needed).' },
+      },
       required: ['path', 'content'],
     },
   },
@@ -383,6 +387,10 @@ async function fetchUrl(url, offset = 0) {
 async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
   const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
   try {
+    // If args._raw is a string, the model's JSON was truncated/corrupted — reject before any tool runs.
+    if (typeof args._raw === 'string') {
+      return { exitCode: 1, output: `Your arguments for ${name} were not valid JSON (received ${args._raw.length} chars, probably cut off because the content was too long). Nothing was done. Resend with smaller content, splitting large files into parts or using append.` };
+    }
     if (name === 'run_command') {
       const cwd = args.cwd ? abs(args.cwd) : workspace;
       const r = await runPowerShell(String(args.command || ''), { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
@@ -429,13 +437,30 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     if (name === 'write_file') {
       const p = abs(args.path);
       if (protect && protect(p)) return { output: `Refused: ${p} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
+      try {
+        const st = fs.statSync(p);
+        if (st.isDirectory()) return { output: `Note: ${p} is a directory, not a file.`, exitCode: 1 };
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
       fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, String(args.content ?? ''), 'utf8');
-      return { output: `Wrote ${Buffer.byteLength(String(args.content ?? ''))} bytes to ${p}` };
+      const content = String(args.content ?? '');
+      if (args.append) {
+        fs.appendFileSync(p, content, 'utf8');
+        return { output: `Appended ${Buffer.byteLength(content)} bytes to ${p}` };
+      }
+      fs.writeFileSync(p, content, 'utf8');
+      return { output: `Wrote ${Buffer.byteLength(content)} bytes to ${p}` };
     }
     if (name === 'edit_file') {
       const p = abs(args.path);
       if (protect && protect(p)) return { output: `Refused: ${p} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
+      try {
+        const st = fs.statSync(p);
+        if (st.isDirectory()) return { output: `Note: ${p} is a directory, not a file.`, exitCode: 1 };
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
       const text = fs.readFileSync(p, 'utf8');
       const crlf = /\r\n/.test(text);
       // The model sends \n line breaks; match the file's own.
