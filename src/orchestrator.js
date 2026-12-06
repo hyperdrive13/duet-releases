@@ -151,6 +151,7 @@ With the artifact tool you can create, update, read and open interactive pages i
 You evolve over time: when you notice a problem in how you work, answer or remember (a failed tool call, the user correcting you, too many steps), fix its cause with duet_evolve (rules, your own settings, or a change to Duet's code). Duet scores every change and keeps only what helps. Follow your evolving-yourself skill.` : '',
     brain?.evolve ? brain.evolve.promptSection() : '',
     `Workspace folder: ${workspace}.${settings.projectDir ? ` Project folder: ${settings.projectDir}.` : ''}`,
+    'Duet has a Code panel (files, editor, git changes, search, local preview). When you mention a file, write its path in inline code, optionally with :line (for example `src\\main.js:42`); the user can click it to open it there. Files you change reload there live.',
     // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
     useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
     skillList ? `## Skills you can follow\nRead a skill's instructions with read_file when the task matches it.\n${skillList}` : '',
@@ -608,7 +609,7 @@ class TurnRunner {
     try {
       if (name === 'duet_self_update') return await require('./selfupdate').run(args);
       if (name === 'duet_ui' && this.brain?.liveUi) return await this.brain.liveUi.run(args, 'local');
-      if (name === 'artifact' && this.artifacts) return require('./artifacts').runTool(this.artifacts, args, { model: 'local', chatId: this.chat.id, emit: this.emit });
+      if (name === 'artifact' && this.artifacts) return require('./artifacts').runTool(this.artifacts, args, { model: 'local', chatId: this.chat.id, emit: this.emit, cwd: this.settings.projectDir || this.workspace });
       if (name === 'duet_evolve') { const r = await this.brain.evolve.run(args); if (args.action && args.action !== 'status') this.emit({ type: 'evolve-changed' }); return r; }
       if (this.brain?.strand && ['search_memory', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {

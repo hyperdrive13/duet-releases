@@ -236,7 +236,7 @@ const TOOL_DEF = {
   },
 };
 
-function runTool(artifacts, a = {}, { model = 'local', chatId = null, emit = () => {} } = {}) {
+function runTool(artifacts, a = {}, { model = 'local', chatId = null, emit = () => {}, cwd = null } = {}) {
   try {
     const action = a.action || 'list';
     if (action === 'list') {
@@ -255,7 +255,7 @@ function runTool(artifacts, a = {}, { model = 'local', chatId = null, emit = () 
     }
     if (action === 'save') {
       let html = a.html;
-      if (!html && a.path) html = fs.readFileSync(String(a.path), 'utf8');
+      if (!html && a.path) html = fs.readFileSync(path.resolve(cwd || process.cwd(), String(a.path)), 'utf8');
       html = String(html || '');
       if (!html.trim()) return { output: 'Give html or path.', exitCode: 1 };
       if (html.length > 5e6) return { output: 'The page is over 5 MB.', exitCode: 1 };

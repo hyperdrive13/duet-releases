@@ -177,6 +177,7 @@ function createWindow() {
   // An artifact frame can only show artifact pages; web links in it open in the browser.
   win.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame || e.url.startsWith(ARTIFACT_SCHEME + ':') || e.url === 'about:blank') return;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(e.url)) return; // the Code panel's preview of a local dev server
     e.preventDefault();
     if (/^https?:/i.test(e.url)) shell.openExternal(e.url);
   });
@@ -1036,6 +1037,28 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('update:install', () => updater.install());
 
   // ---- artifacts ----
+  // Code panel: file tree, editor, search and git for the chat's project folder (code-ws.js).
+  const cws = require('./code-ws');
+  ipcMain.handle('code:root', (_e, chatId) => {
+    const chat = chatId && findChat(chatId);
+    return [chat && chatProjectDir(chat), store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
+  });
+  ipcMain.handle('code:pickRoot', async (_e, current) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Open a folder in the Code panel', defaultPath: current || app.getPath('documents'), properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('code:list', (_e, dir) => cws.list(dir));
+  ipcMain.handle('code:read', (_e, file) => cws.read(file));
+  ipcMain.handle('code:write', (_e, { file, text, opts }) => cws.write(file, text, opts));
+  ipcMain.handle('code:find', (_e, { root, q }) => cws.find(root, q));
+  ipcMain.handle('code:grep', (_e, { root, q, regex }) => cws.grep(root, q, { regex }));
+  ipcMain.handle('code:gitStatus', (_e, root) => cws.gitStatus(root));
+  ipcMain.handle('code:gitDiff', (_e, { root, file }) => cws.gitDiff(root, file));
+  ipcMain.handle('code:gitCommit', (_e, { root, message }) => cws.gitCommit(root, message));
+  ipcMain.handle('code:gitDiscard', (_e, { root, file }) => cws.gitDiscard(root, file));
+  ipcMain.handle('code:watch', (_e, files) => { cws.unwatchAll(); for (const f of files || []) cws.watch(f, (file) => emit({ type: 'code-file-changed', file })); return true; });
+  ipcMain.handle('code:reveal', (_e, file) => { shell.showItemInFolder(file); return true; });
+  ipcMain.handle('code:openExternal', (_e, file) => shell.openPath(file));
   ipcMain.handle('artifacts:list', () => artifacts.list());
   ipcMain.handle('artifacts:get', (_e, { id, v }) => { const a = artifacts.html(id, v); return a && { ...a.meta, v: a.v, html: a.html }; });
   ipcMain.handle('artifacts:setState', (_e, { id, state }) => artifacts.setState(id, state));
@@ -1136,8 +1159,11 @@ app.whenReady().then(() => {
   brain.liveUi = liveUi;
   win.webContents.on('did-finish-load', () => { liveUi.applyAll().catch(() => {}); });
   const uiTrouble = (why) => { if (liveUi.onWindowTrouble(why)) setTimeout(() => { try { win.webContents.reload(); } catch { /* closed */ } }, 500); };
-  win.webContents.on('render-process-gone', () => uiTrouble('crashed'));
-  win.on('unresponsive', () => uiTrouble('froze'));
+  win.webContents.on('render-process-gone', (_e, d) => { if (d?.reason !== 'clean-exit' && d?.reason !== 'killed') uiTrouble('crashed'); });
+  win.on('unresponsive', () => {
+    // A script patch stuck in a loop: the page can't reload itself, so its renderer is restarted.
+    if (liveUi.onWindowTrouble('froze')) { try { win.webContents.forcefullyCrashRenderer(); } catch { /* gone */ } setTimeout(() => { try { win.webContents.reload(); } catch { /* closed */ } }, 500); }
+  });
   // Escape hatch: Ctrl+Shift+Alt+U switches every patch off and reloads the window.
   win.webContents.on('before-input-event', (e, i) => {
     if (i.type !== 'keyUp' && i.control && i.shift && i.alt && String(i.key).toLowerCase() === 'u') { e.preventDefault(); uiOff(); }

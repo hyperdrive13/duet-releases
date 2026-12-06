@@ -828,10 +828,15 @@ class LocalModel {
    * terminated … CUDA error"), Ollama starts a fresh one on the next request, which usually works: one more try.
    */
   async chatOnce(opts) {
-    try { return await this.chatOnceRaw(opts); } catch (e) {
-      // A hung server: restart it once and ask again (text already shown is replaced by the retry).
-      if (e.hint === 'stalled' && !opts.signal?.aborted && this.cfg().kind === 'llamacpp') {
-        try { await this.llama.stop(); } catch { /* already down */ }
+    this.inflight = (this.inflight || 0) + 1;
+    let counted = true;
+    const done = () => { if (counted) { counted = false; this.inflight--; } };
+    try { const r = await this.chatOnceRaw(opts); done(); return r; } catch (e) {
+      done();
+      // A hung server: ask again once. Only when nothing was shown yet (a retry would repeat the text), and the server
+      // is restarted only when no other request (another chat, a background job) is using it.
+      if (e.hint === 'stalled' && e.detail !== 'after-text' && !opts.signal?.aborted && this.cfg().kind === 'llamacpp') {
+        if (!this.inflight) { try { await this.llama.stop(); } catch { /* already down */ } }
         return this.chatOnceRaw(opts);
       }
       if (!isRunnerCrash(e) || opts.signal?.aborted) throw e;
@@ -923,7 +928,8 @@ class LocalModel {
     // (default 300 s; 900 s before the first token, while a long prompt is read) means the server hung, so the
     // request is dropped and chatOnce retries it instead of the answer waiting forever.
     let stalled = false, stallTimer = null;
-    const stallSec = Number(this.getSettings().localStallSec) || 300;
+    const stallSet = Number(this.getSettings().localStallSec);
+    const stallSec = Number.isFinite(stallSet) && this.getSettings().localStallSec !== '' && this.getSettings().localStallSec != null ? stallSet : 300; // 0 = off
     const arm = (first) => {
       if (c.kind !== 'llamacpp' || stallSec <= 0) return;
       clearTimeout(stallTimer);
@@ -1008,9 +1014,15 @@ class LocalModel {
     };
     // Anti-stuck: the same call (name + arguments) a third time isn't run again, and three failures in a row get a
     // nudge to change approach. When the step budget runs out, one last call without tools writes the best answer.
+    // A call that changes things (writes, edits, commands, UI patches...) resets the count for every other call, so
+    // "run the tests, fix, run the tests again" or "check, wait, check again" is never blocked.
     const seen = new Map(); // call key -> { n, output }
     let failStreak = 0;
+    const NO_GUARD = new Set(['read_messages', 'list_registry', 'list_agents']);
+    const READ_ONLY = new Set(['read_file', 'list_dir', 'web_search', 'fetch_url', 'search_memory', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
+    const changes = (call) => !READ_ONLY.has(call.name) && !(call.name === 'duet_ui' && ['list', 'read', 'eval'].includes(call.args?.action)) && !(call.name === 'artifact' && call.args?.action !== 'save');
     const guard = (call) => {
+      if (NO_GUARD.has(call.name)) return null;
       let key;
       try { key = `${call.name}:${JSON.stringify(call.args || {})}`; } catch { return null; }
       const s = seen.get(key) || { n: 0, output: '' };
@@ -1063,6 +1075,7 @@ class LocalModel {
           onTool?.({ id, name: call.name, args: call.args, status: result.exitCode && result.exitCode !== 0 ? 'error' : 'done', output: result.output, exitCode: result.exitCode });
         }
         if (g?.key && !g.repeat) seen.get(g.key).output = result.output;
+        if (!g?.repeat && changes(call)) for (const k of [...seen.keys()]) if (k !== g?.key) seen.delete(k);
         failStreak = result.exitCode && result.exitCode !== 0 ? failStreak + 1 : 0;
         let content = (result.exitCode != null ? `exit code ${result.exitCode}\n` : '') + result.output;
         if (failStreak === 3) content += '\n\n[Duet: three tool calls in a row have failed. Stop and rethink: re-read the error, check your assumptions (paths, names, what the tool expects), and try a different approach instead of a variation of the same one.]';

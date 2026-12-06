@@ -50,14 +50,35 @@ const stripMemoryBlocks = (t) => String(t || '')
   .trimEnd();
 const BRAIN_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3.5a3 3 0 0 0-3 3v.2A3 3 0 0 0 4.5 12a3 3 0 0 0 2 5.3 3 3 0 0 0 3 3.2 2.5 2.5 0 0 0 2.5-2.5v-12a2.5 2.5 0 0 0-2.5-2.5z"/><path d="M14.5 3.5a3 3 0 0 1 3 3v.2a3 3 0 0 1 2 5.3 3 3 0 0 1-2 5.3 3 3 0 0 1-3 3.2 2.5 2.5 0 0 1-2.5-2.5"/></svg>';
 
+// Highlighting is the costly part of redrawing a streaming reply (every block was re-highlighted on each redraw),
+// so results are cached by language + code: finished blocks cost nothing, only the growing one is highlighted.
+// Guessing the language (no fence name) is slow, so it's skipped for long blocks.
+const hlCache = new Map();
+function cxHighlightBlock(code, lang) {
+  const src = code.textContent;
+  if (src.length > 150000 || (!lang && src.length > 20000)) return;
+  const key = `${lang || ''}\u0000${src}`;
+  let out = hlCache.get(key);
+  if (out === undefined) {
+    try { out = lang ? hljs.highlight(src, { language: lang, ignoreIllegals: true }).value : hljs.highlightAuto(src).value; } catch { return; }
+    hlCache.set(key, out);
+    if (hlCache.size > 400) hlCache.delete(hlCache.keys().next().value);
+  }
+  code.innerHTML = out;
+  code.classList.add('hljs');
+}
+
+const FILE_PATH_RE = /^(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w .@()+-]+[\\/])*[\w@()+-][\w.@()+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+)?$/;
 function renderMarkdown(el, text) {
   el.innerHTML = DOMPurify.sanitize(marked.parse(stripMemoryBlocks(text)), { ADD_ATTR: ['target'] });
   el.querySelectorAll('a[href]').forEach((a) => a.setAttribute('target', '_blank'));
+  // File paths in inline code open in the Code panel (code-ui.js) when clicked.
+  el.querySelectorAll(':not(pre) > code').forEach((c) => { if (FILE_PATH_RE.test(c.textContent)) { c.classList.add('cx-link'); c.title = 'Open in the Code panel'; } });
   el.querySelectorAll('pre > code').forEach((code) => {
     const pre = code.parentElement;
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice(9);
     // While streaming, the fence's language name may be cut off ("javascri"): skip until it is complete.
-    if (!lang || hljs.getLanguage(lang)) { try { hljs.highlightElement(code); } catch { /* ignore */ } }
+    if (!lang || hljs.getLanguage(lang)) cxHighlightBlock(code, lang);
     if (lang) pre.insertAdjacentHTML('afterbegin', `<span class="code-lang">${esc(lang)}</span>`);
     const btn = document.createElement('button');
     btn.className = 'copy-code';
@@ -756,7 +777,7 @@ api.onTurnEvent((ev) => {
     case 'entry-done': {
       const i = turn.entries.findIndex((x) => x.id === ev.entry.id);
       if (i >= 0) turn.entries[i] = ev.entry; else turn.entries.push(ev.entry);
-      if (turnEl) { pending.delete(ev.entry.id); updateEntryBody(ev.entry); updateDebateSummary(turn, turnEl); autoScroll(); }
+      if (turnEl) { pending.delete(ev.entry.id); lastBody.delete(ev.entry.id); updateEntryBody(ev.entry); updateDebateSummary(turn, turnEl); autoScroll(); }
       break;
     }
     case 'entry-update': {

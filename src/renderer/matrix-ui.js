@@ -28,7 +28,7 @@ const MX_ROWS = [
   ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
   ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 50, NEXT, 'Tool calls the head model may make for one answer.'],
   ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 25, NEXT, 'Limit for each agent run.'],
-  ['Agent behaviour', 'localStallSec', 'Stall timeout (seconds)', 'int', 300, NEXT, 'A local reply that produces nothing for this long is stopped, the server restarted and the step retried once (first token gets 3x as long).'],
+  ['Agent behaviour', 'localStallSec', 'Stall timeout (seconds)', 'int', 300, NEXT, 'A local reply that produces nothing for this long is stopped, the server restarted and the step retried once (at least 15 minutes for the first token). 0 = off.'],
   ['Agent behaviour', 'liveUi', 'Live UI patches', 'bool', true, NEXT, 'The head model can restyle and extend Duet\'s window live (duet_ui). Ctrl+Shift+Alt+U switches every patch off.'],
   ['Agent behaviour', 'localSelfCheck', 'Self-check before answering', 'bool', true, NEXT, 'It questions its draft (against its real action log) before you see it.'],
   ['Agent behaviour', 'selfCheckSteps', 'Self-check tool steps', 'int', 15, NEXT, 'Tool calls the self-check may use.'],

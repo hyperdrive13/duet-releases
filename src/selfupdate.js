@@ -92,7 +92,14 @@ async function status() {
   return { output: lines.join('\n') };
 }
 
-async function build({ message } = {}) {
+// One build at a time: two chats building at once would share the stage folder.
+let building = null;
+function build(opts) {
+  if (building) return Promise.resolve({ output: 'Another self-update build is already running; wait for it to finish, then try again.', exitCode: 1 });
+  building = buildOnce(opts).finally(() => { building = null; });
+  return building;
+}
+async function buildOnce({ message } = {}) {
   if (!available()) return status();
   const errors = syntaxCheck();
   if (errors.length) return { output: `Build stopped: fix these first.\n${errors.join('\n')}`, exitCode: 1 };
