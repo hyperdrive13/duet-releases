@@ -4,6 +4,10 @@ const path = require('path');
 
 const PANELS = ['code', 'artifacts', 'terminal', 'memory', 'models', 'matrix', 'evolution', 'handoff', 'usage', 'settings'];
 const SECRET = /key|token|secret|password|passwd|auth|cookie|credential/i;
+// Names that only mention a token or key: counts of tokens, a hotkey, a keyword weight, a display switch.
+const NOT_SECRET = /^(quickKey|showTokenStats|memoryWeightKeyword)$|(Max|Min|Budget)Tokens$/;
+/** A setting holding a secret is hidden from duetctl and locked; anything not known to be harmless counts as one. */
+const isSecret = (k) => SECRET.test(k) && !NOT_SECRET.test(k);
 const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'the local model', user: 'you' };
 
 function makeTools(d) {
@@ -62,13 +66,13 @@ function makeTools(d) {
       run: (a) => {
         const s = d.store.settings;
         if (!a.action || a.action === 'get') {
-          if (a.key) return SECRET.test(a.key) ? { output: 'That setting holds a secret; it is not shown.', exitCode: 1 } : JSON.stringify(s[a.key] ?? null, null, 1);
-          return Object.keys(s).filter((k) => !SECRET.test(k)).sort().map((k) => `${k} = ${JSON.stringify(s[k])?.slice(0, 120)}`).join('\n');
+          if (a.key) return isSecret(a.key) ? { output: 'That setting holds a secret; it is not shown.', exitCode: 1 } : JSON.stringify(s[a.key] ?? null, null, 1);
+          return Object.keys(s).filter((k) => !isSecret(k)).sort().map((k) => `${k} = ${JSON.stringify(s[k])?.slice(0, 120)}`).join('\n');
         }
         if (a.action === 'set') {
           const k = String(a.key || '');
           if (!k) return { output: 'Give --key and --value.', exitCode: 2 };
-          if (SECRET.test(k)) return { output: 'Settings that hold secrets (keys, tokens, passwords) can only be changed by the user.', exitCode: 1 };
+          if (isSecret(k)) return { output: 'Settings that hold secrets (keys, tokens, passwords) can only be changed by the user.', exitCode: 1 };
           let v = a.value;
           if (typeof v === 'string') { try { v = JSON.parse(v); } catch { /* plain text */ } }
           const before = s[k];
@@ -113,4 +117,4 @@ function makeTools(d) {
   };
 }
 
-module.exports = { makeTools, PANELS, SECRET, NAMES };
+module.exports = { makeTools, PANELS, SECRET, isSecret, NAMES };
