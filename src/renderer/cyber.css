@@ -1,0 +1,225 @@
+/* Duet "cyber" theme: night-city neon over a near-black blue panel. Loaded last; everything is scoped to
+   html.cyber, so removing that class from index.html brings back the graphite "bench" theme.
+   Rules it keeps: body text stays plain light-on-dark (contrast > 7:1), glow only on edges, states and headings,
+   no animation unless it carries meaning (a model working), and none at all with reduced motion. */
+html.cyber {
+  --bg: #07080f;
+  --sidebar: #090b15;
+  --rail: #05060c;
+  --surface: #0e1120;
+  --surface-2: #161a30;
+  --hover: #121628;
+  --screen: #03040a;
+  --border: rgba(0, 229, 255, 0.13);
+  --border-strong: rgba(0, 229, 255, 0.3);
+  --text: #e8f3ff;
+  --text-2: #a9badb;
+  --muted: #7482a6;
+  --ok: #39ff9c;
+  --danger: #ff4d6d;
+  --claude: #ffa500;  --claude-hi: #ffc23d;
+  --gemini: #00c8ff;  --gemini-hi: #4ce6ff;
+  --local: #ff2a6d;   --local-hi: #ff5c93;
+  --chatgpt: #1fe07a; --chatgpt-hi: #5dff9f;
+  --grok: #9d6bff;    --grok-hi: #c2a3ff;
+  --admin: #fcee0a;
+  --neon: #00f0ff;    --neon-2: #ff2a6d;  --neon-3: #fcee0a;
+  --glow: 0 0 0 1px rgba(0, 240, 255, 0.35), 0 0 14px rgba(0, 240, 255, 0.22);
+  --ui: "Bahnschrift SemiCondensed", "Bahnschrift", "Segoe UI Variable Display", sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --radius: 4px;
+  color-scheme: dark;
+}
+
+/* ---------- the city at night: two faint neon haze pools and a fine grid ---------- */
+html.cyber body {
+  background:
+    radial-gradient(70% 55% at 100% 0%, rgba(255, 42, 109, 0.09), transparent 70%),
+    radial-gradient(60% 50% at 0% 100%, rgba(0, 240, 255, 0.08), transparent 70%),
+    linear-gradient(rgba(0, 240, 255, 0.025) 1px, transparent 1px) 0 0 / 100% 32px,
+    linear-gradient(90deg, rgba(0, 240, 255, 0.025) 1px, transparent 1px) 0 0 / 32px 100%,
+    var(--bg);
+}
+/* scanlines, so faint they read as texture, never over text contrast */
+html.cyber body::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 9999;
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.12) 0 1px, transparent 1px 3px);
+  mix-blend-mode: multiply; opacity: 0.55;
+}
+html.cyber ::selection { background: rgba(255, 42, 109, 0.42); color: #fff; }
+html.cyber :focus-visible { outline: 1px solid var(--neon); outline-offset: 2px; box-shadow: 0 0 10px rgba(0, 240, 255, 0.55); border-radius: 3px; }
+html.cyber body.is-admin::after { background: linear-gradient(90deg, var(--neon-3), var(--neon-2), var(--neon)); box-shadow: 0 0 10px var(--neon-3); }
+
+/* scrollbars */
+html.cyber ::-webkit-scrollbar { width: 9px; height: 9px; }
+html.cyber ::-webkit-scrollbar-track { background: transparent; }
+html.cyber ::-webkit-scrollbar-thumb { background: rgba(0, 240, 255, 0.18); border-radius: 0; border: 2px solid transparent; background-clip: padding-box; }
+html.cyber ::-webkit-scrollbar-thumb:hover { background-color: rgba(0, 240, 255, 0.4); }
+
+/* ---------- headings: condensed caps with a cyan bloom; the brand in chrome ---------- */
+html.cyber .modal h2, html.cyber .brain-head h2 {
+  font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.14em; font-size: 22px; font-weight: 600;
+  color: var(--text); text-shadow: 0 0 12px rgba(0, 240, 255, 0.45);
+}
+html.cyber .modal h2::after, html.cyber .brain-head h2::after {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 10px; vertical-align: middle;
+  background: var(--neon-2); box-shadow: 0 0 8px var(--neon-2); clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+html.cyber .sidebar-top h1, html.cyber .brand, html.cyber .sidebar-top .title {
+  font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.18em;
+  background: linear-gradient(90deg, var(--neon), #fff 45%, var(--neon-2)); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 6px rgba(0, 240, 255, 0.35));
+}
+html.cyber h3, html.cyber h4, html.cyber .loop-h, html.cyber .mx-group th, html.cyber .chats-label, html.cyber .side-label {
+  font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.12em; color: var(--neon);
+}
+
+/* ---------- rail ---------- */
+html.cyber .rail { background: linear-gradient(180deg, #05060c, #070815); border-right: 1px solid var(--border-strong); box-shadow: 1px 0 18px rgba(0, 240, 255, 0.06); }
+html.cyber .rail-btn { border-radius: 2px; }
+html.cyber .rail-btn:hover { color: var(--neon); background: rgba(0, 240, 255, 0.06); }
+html.cyber .rail-btn:hover svg { filter: drop-shadow(0 0 4px rgba(0, 240, 255, 0.7)); }
+html.cyber .rail-btn.active { color: #fff; }
+html.cyber .rail-btn.active::before { background: var(--neon); box-shadow: 0 0 8px var(--neon), 0 0 16px rgba(0, 240, 255, 0.5); border-radius: 0; }
+html.cyber .rail-label { font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; }
+html.cyber .rail-badge { background: var(--neon-2); color: #fff; border-radius: 0; clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%); padding: 0 6px; box-shadow: 0 0 8px rgba(255, 42, 109, 0.6); }
+html.cyber .rail .power-btn.on { color: var(--neon-2); }
+html.cyber .rail .power-btn.on svg { filter: drop-shadow(0 0 7px rgba(255, 42, 109, 0.9)); }
+
+/* ---------- sidebar and chat list ---------- */
+html.cyber .sidebar { background: linear-gradient(180deg, rgba(9, 11, 21, 0.96), rgba(7, 8, 15, 0.96)); border-right: 1px solid var(--border); }
+html.cyber .chat-item { border-radius: 0; border: 1px solid transparent; }
+html.cyber .chat-item:hover { background: rgba(0, 240, 255, 0.05); border-color: var(--border); }
+html.cyber .chat-item.active {
+  background: linear-gradient(90deg, rgba(255, 42, 109, 0.16), rgba(0, 240, 255, 0.04) 70%, transparent);
+  box-shadow: inset 2px 0 0 var(--neon-2), -1px 0 10px rgba(255, 42, 109, 0.35); border-color: rgba(255, 42, 109, 0.25); color: #fff;
+}
+html.cyber .chat-item .busy { background: var(--neon); box-shadow: 0 0 8px var(--neon); }
+html.cyber .chat-search, html.cyber .search-box { border-radius: 0; }
+
+/* ---------- inputs and buttons: cut corners, neon edges ---------- */
+html.cyber input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), html.cyber select, html.cyber textarea {
+  background-color: rgba(3, 4, 10, 0.75); border-color: var(--border-strong); border-radius: 2px; color: var(--text);
+}
+html.cyber input:not([type="checkbox"]):not([type="radio"]):focus, html.cyber select:focus, html.cyber textarea:focus { border-color: var(--neon); box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.35), 0 0 12px rgba(0, 240, 255, 0.2); outline: none; }
+html.cyber input[type="checkbox"], html.cyber input[type="radio"] { accent-color: var(--neon-2); }
+html.cyber input[type="range"] { accent-color: var(--neon); }
+html.cyber button.ghost, html.cyber .mx-bar button:not(.ghost-link), html.cyber .modal button:not(.icon-btn):not(.primary):not(.lc-x):not([role="tab"]):not(.tab):not(.small) {
+  border-radius: 0; clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+}
+html.cyber button.ghost:hover, html.cyber .mx-bar button:not(.ghost-link):hover { border-color: var(--neon); color: #fff; background: rgba(0, 240, 255, 0.08); }
+html.cyber button.primary, html.cyber .mx-bar button.primary, html.cyber .models-modal button.primary, html.cyber .tc-approve button.primary {
+  background: linear-gradient(90deg, var(--neon), #5ff7ff); border-color: var(--neon); color: #02060a; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.08em; border-radius: 0;
+  clip-path: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.45);
+}
+html.cyber button.primary:hover { filter: brightness(1.12) saturate(1.1); }
+html.cyber button.danger, html.cyber .danger-btn { border-color: var(--danger); color: var(--danger); }
+
+/* ---------- top header channels ---------- */
+html.cyber .main-top { border-bottom: 1px solid var(--border); background: linear-gradient(180deg, rgba(3, 4, 10, 0.6), transparent); }
+html.cyber .chat-title { font-family: var(--ui); letter-spacing: 0.06em; text-transform: uppercase; font-size: 13.5px; }
+html.cyber .ch { border-radius: 0; clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  background-color: var(--screen); box-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.14);
+  background-image: linear-gradient(rgba(0, 240, 255, 0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0, 240, 255, 0.06) 1px, transparent 1px); }
+html.cyber .ch.on { box-shadow: inset 0 0 0 1px var(--ch-color), inset 0 0 18px color-mix(in srgb, var(--ch-color) 25%, transparent); }
+html.cyber .ch-name { font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px; }
+html.cyber .ch.on .ch-name { color: var(--ch-color); }
+
+/* ---------- messages ---------- */
+html.cyber .user-bubble {
+  border-radius: 0; border: 1px solid rgba(255, 42, 109, 0.4); background: linear-gradient(135deg, rgba(255, 42, 109, 0.1), rgba(14, 17, 32, 0.8));
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+html.cyber .msg { border-left-width: 2px; }
+html.cyber .msg.answer.claude, html.cyber .msg.final.claude { box-shadow: -6px 0 12px -8px var(--claude-hi); }
+html.cyber .msg.answer.gemini, html.cyber .msg.final.gemini { box-shadow: -6px 0 12px -8px var(--gemini-hi); }
+html.cyber .msg.answer.local, html.cyber .msg.final.local { box-shadow: -6px 0 12px -8px var(--local-hi); }
+html.cyber .msg-head { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11.5px; }
+html.cyber .msg-head .time { font-family: var(--mono); letter-spacing: 0; text-transform: none; }
+html.cyber .md code { background: rgba(0, 240, 255, 0.08); color: #9ff7ff; border-radius: 2px; }
+html.cyber .md pre { background: #03040a; border-color: var(--border-strong); border-radius: 0; box-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.05); }
+html.cyber .md pre code { background: transparent; color: var(--text); }
+html.cyber .md a { color: var(--neon); text-shadow: 0 0 6px rgba(0, 240, 255, 0.4); }
+html.cyber .md blockquote { border-left-color: var(--neon-2); }
+html.cyber .md h1, html.cyber .md h2, html.cyber .md h3 { color: #fff; text-shadow: 0 0 10px rgba(0, 240, 255, 0.3); }
+html.cyber .flow, html.cyber details.flow, html.cyber .debate { border-radius: 0; border-color: var(--border); background: rgba(14, 17, 32, 0.55); }
+
+/* ---------- composer ---------- */
+html.cyber .composer {
+  border-radius: 0; background: rgba(9, 11, 21, 0.92); border: 1px solid var(--border-strong);
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.05), 0 12px 40px rgba(0, 0, 0, 0.6);
+}
+html.cyber .composer:focus-within { border-color: var(--neon); box-shadow: 0 0 22px rgba(0, 240, 255, 0.18); }
+html.cyber .composer textarea { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+html.cyber .key { border-radius: 0; background: linear-gradient(#10142a, #0b0e1d); border-color: rgba(0, 240, 255, 0.22); text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; }
+html.cyber .key.lit { background: linear-gradient(#151a36, #0e1226); border-color: rgba(0, 240, 255, 0.5); color: #fff; }
+html.cyber .key .led { border-radius: 0; transform: rotate(45deg) scale(0.85); }
+html.cyber .limit-notice, html.cyber .limit-strip { border-radius: 0; }
+
+/* ---------- dialogs: a HUD frame with neon corner brackets ---------- */
+html.cyber .modal, html.cyber dialog.modal {
+  background:
+    linear-gradient(var(--neon), var(--neon)) top left / 22px 2px no-repeat,
+    linear-gradient(var(--neon), var(--neon)) top left / 2px 22px no-repeat,
+    linear-gradient(var(--neon-2), var(--neon-2)) bottom right / 22px 2px no-repeat,
+    linear-gradient(var(--neon-2), var(--neon-2)) bottom right / 2px 22px no-repeat,
+    linear-gradient(180deg, #0b0e1c, #07080f);
+  border: 1px solid var(--border-strong); border-radius: 0;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 40px rgba(0, 240, 255, 0.12), 0 30px 80px rgba(0, 0, 0, 0.7);
+}
+html.cyber dialog::backdrop { background: rgba(2, 3, 8, 0.72); backdrop-filter: blur(3px) saturate(1.2); }
+html.cyber .brain-modal .pane-tools, html.cyber .cfg-jump, html.cyber .settings-foot { background: #0a0c18; }
+html.cyber .mx-table thead th { background: #0b0e1c; }
+html.cyber .brain-head { border-bottom-color: var(--border-strong); }
+html.cyber .brain-close, html.cyber .icon-btn { border-radius: 0; }
+html.cyber .brain-close:hover { color: var(--neon-2); text-shadow: 0 0 8px var(--neon-2); }
+html.cyber .tabs button, html.cyber .mem-views button, html.cyber [role="tab"] { border-radius: 0; text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--ui); }
+html.cyber .tabs button.active, html.cyber [role="tab"][aria-selected="true"], html.cyber .mem-views button.active { color: #fff; box-shadow: inset 0 -2px 0 var(--neon), 0 6px 10px -8px var(--neon); }
+html.cyber .mx-group th { background: linear-gradient(90deg, rgba(0, 240, 255, 0.1), transparent 60%); }
+html.cyber .mx-cell.changed input, html.cyber .mx-cell.changed select { border-color: var(--neon-3); box-shadow: 0 0 8px rgba(252, 238, 10, 0.3); }
+
+/* ---------- cards, chips, toasts ---------- */
+html.cyber .mp-card, html.cyber .ml-card, html.cyber .li-card, html.cyber .lib-card, html.cyber .ctl-file, html.cyber .loop-card, html.cyber .ev-card {
+  border-radius: 0; border-color: var(--border); background-color: rgba(14, 17, 32, 0.7);
+}
+html.cyber .mp-card:hover, html.cyber .li-card:hover, html.cyber .lib-card:hover { border-color: rgba(0, 240, 255, 0.4); box-shadow: 0 0 14px rgba(0, 240, 255, 0.1); }
+html.cyber .ml-tag, html.cyber .hf-tag, html.cyber .scope-chip, html.cyber .attach-chip, html.cyber .lm-chip { border-radius: 0; }
+html.cyber .toast { border-radius: 0; background: #0b0e1c; border: 1px solid var(--neon); box-shadow: 0 0 20px rgba(0, 240, 255, 0.3); clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+html.cyber .model-chip { border-radius: 0; border-color: rgba(255, 42, 109, 0.55); color: var(--local-hi); text-shadow: 0 0 6px rgba(255, 42, 109, 0.5); font-family: var(--mono); font-size: 10.5px; }
+html.cyber .cli-pill { border-radius: 0; }
+html.cyber .term-drawer { background: #03040a; border-top-color: var(--neon); box-shadow: 0 -6px 20px rgba(0, 240, 255, 0.08); }
+html.cyber .ok-text { color: var(--ok); }
+html.cyber .err { color: var(--danger); }
+
+/* ---------- meters and the live strip ---------- */
+html.cyber .ctl-meter { border-radius: 0; background: rgba(0, 240, 255, 0.1); }
+html.cyber .ctl-meter > i { border-radius: 0; background: linear-gradient(90deg, var(--neon), var(--neon-2)); box-shadow: 0 0 8px rgba(0, 240, 255, 0.6); }
+.live-strip { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 6px 0 10px; font-size: 12px; }
+.live-strip .lss { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--border); background: var(--surface); border-radius: 6px; min-width: 0; max-width: 100%; }
+.live-strip .lss b { font-family: var(--ui); font-weight: 600; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; font-size: 10.5px; }
+.live-strip .lss em { font-style: normal; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live-strip .lsd { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+.live-strip .lss[data-mode="on"] .lsd { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.live-strip .lss[data-mode="busy"] .lsd { background: var(--local-hi); box-shadow: 0 0 8px var(--local-hi); animation: ls-pulse 1s ease-in-out infinite; }
+.live-strip .lss.flash { animation: ls-flash 0.9s ease-out; }
+@keyframes ls-pulse { 50% { opacity: 0.35; } }
+@keyframes ls-flash { from { border-color: var(--gemini-hi); box-shadow: 0 0 12px var(--gemini-hi); } }
+html.cyber .live-strip .lss { border-radius: 0; background: rgba(3, 4, 10, 0.7); border-color: var(--border-strong); clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px); }
+html.cyber .live-strip .lss b { color: var(--neon); }
+html.cyber .live-strip .lsd { border-radius: 0; transform: rotate(45deg); }
+.mx-table tr.mx-live td { animation: mx-live 2.4s ease-out; }
+@keyframes mx-live { from { background: rgba(76, 230, 255, 0.18); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .live-strip .lss[data-mode="busy"] .lsd, .live-strip .lss.flash, .mx-table tr.mx-live td { animation: none; }
+  html.cyber body::before { display: none; }
+}
+
+/* send: a neon chevron key; magenta while it means Stop */
+html.cyber .send { border-radius: 0; background: linear-gradient(135deg, var(--neon), #59f6ff); color: #02060a; box-shadow: 0 0 14px rgba(0, 240, 255, 0.5);
+  clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px); }
+html.cyber .send:disabled { background: #141830; color: var(--muted); box-shadow: none; }
+html.cyber .send.stop { background: linear-gradient(135deg, var(--neon-2), #ff6b9d); color: #fff; box-shadow: 0 0 14px rgba(255, 42, 109, 0.55); }

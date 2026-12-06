@@ -159,3 +159,13 @@ api.onTurnEvent(async (ev) => {
     renderAll();
   }
 });
+
+// Live while open: scores move after every local answer, trials end, passes run. Never while you're editing a field.
+function evLive() {
+  if (!evDlg.open || document.hidden) return;
+  const f = document.activeElement;
+  if (f && evDlg.contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName)) return;
+  evLoad().catch(() => {});
+}
+setInterval(evLive, 8000);
+api.onTurnEvent((ev) => { if (ev.type === 'turn-done') evLive(); });

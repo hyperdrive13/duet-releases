@@ -172,6 +172,8 @@ class Store {
       memoryDistill: true,
       memoryGit: true,            // git history of the brain folder (needs git)
       memoryCap: 400,             // above this, the weakest non-core memories are tagged #fading
+      localAutoContinue: true,    // a reply cut off by the length limit carries on where it stopped
+      localMaxContinues: 1000,    // continuations per answer (each stops early once one adds nothing)
       memoryMobius: true,         // inverted Möbius: each finished local task folds into the cached prefix of the next
       memoryFoldChars: 3000,      // most characters of an answer kept in its fold
       memoryHelix: true,          // the double helix: episodic strand + base pairs to memories, recalled together

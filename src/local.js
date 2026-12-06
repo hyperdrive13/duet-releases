@@ -962,7 +962,7 @@ class LocalModel {
       throw new LocalError(`Local model error (${r.status}).`, { detail: detail.slice(0, 2000), hint: /not found/i.test(detail) ? `Model "${c.model}" isn't installed. Download it in Models.` : undefined });
     }
     let buf = '', content = '', usage = { input: 0, output: 0 };
-    let oaTimings = null, oaUsage = null;
+    let oaTimings = null, oaUsage = null, finish = null;
     const toolCalls = [];
     const oaTools = {}; // OpenAI streams tool calls in pieces, keyed by index
     const handle = (line) => {
@@ -980,9 +980,11 @@ class LocalModel {
         for (const tc of m.tool_calls || []) {
           toolCalls.push({ id: `call_${toolCalls.length + 1}`, name: tc.function?.name, args: typeof tc.function?.arguments === 'string' ? safeJson(tc.function.arguments) : tc.function?.arguments || {} });
         }
+        if (ev.done_reason) finish = ev.done_reason;
         if (ev.done) { usage = { input: ev.prompt_eval_count || 0, output: ev.eval_count || 0, evalMs: (ev.eval_duration || 0) / 1e6, promptMs: (ev.prompt_eval_duration || 0) / 1e6, loadMs: (ev.load_duration || 0) / 1e6 }; onUsage?.(usage); }
       } else {
         const d = ev.choices?.[0]?.delta || {};
+        if (ev.choices?.[0]?.finish_reason) finish = ev.choices[0].finish_reason;
         if (d.reasoning_content || d.reasoning) onThinking?.(d.reasoning_content || d.reasoning);
         if (d.content) { content += d.content; onDelta?.(d.content); }
         for (const tc of d.tool_calls || []) {
@@ -1032,7 +1034,7 @@ class LocalModel {
       onUsage?.(usage);
     }
     if (c.kind === 'llamacpp') this.llama.touch();
-    return { content, toolCalls, usage };
+    return { content, toolCalls, usage, finish };
   }
 
   /**
@@ -1059,7 +1061,7 @@ class LocalModel {
     let text = '';
     // Long tool sessions: as the conversation nears the context size, older tool output is cut down to a short note
     // so the turn keeps going instead of failing with "exceeds the available context size".
-    const budget = (Number(c.ctx) || 32768) * 3 * 0.72; // ~3 characters a token, leaving room for tools and the reply
+    let budget = (Number(c.ctx) || 32768) * 3 * 0.72; // ~3 characters a token, leaving room for tools and the reply
     const size = () => messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
     const trimmed = (s) => `[older output trimmed to save context; it began:]\n${s.slice(0, 300)}\n[… run or read it again if you still need it]`;
     const shrink = () => {
@@ -1084,13 +1086,28 @@ class LocalModel {
       }
       // Last resort: the newest results too (the model can read them again).
       for (const m of results.slice(-2)) if (size() > budget && typeof m.content === 'string' && m.content.length > 6000) m.content = m.content.slice(0, 3000) + '\n[… trimmed to fit the context; read a smaller part]';
+      // Never out of context: the oldest messages go whole (a tool call together with its results), keeping the
+      // system prompt and the newest four, until it fits. A note says something was dropped.
+      let dropped = 0;
+      while (size() > budget && messages.length > 6) {
+        messages.splice(1, 1); dropped++;
+        while (messages.length > 6 && messages[1].role === 'tool') { messages.splice(1, 1); dropped++; }
+      }
+      // Still too big with only the newest few left: their long texts are cut down, the newest message last (its
+      // start and end stay).
+      for (const m of messages.slice(1)) {
+        if (size() <= budget) break;
+        if (typeof m.content !== 'string' || m.content.length <= 2000) continue;
+        if (m === messages[messages.length - 1]) { const over = size() - budget, keep = Math.max(1500, m.content.length - over - 200); m.content = `${m.content.slice(0, keep / 2)}\n[… middle trimmed to fit the context …]\n${m.content.slice(-keep / 2)}`; } else if (!m.content.startsWith('[older output trimmed')) m.content = trimmed(m.content);
+      }
+      if (dropped && !String(messages[1]?.content || '').startsWith('[Duet: ')) messages.splice(1, 0,{ role: 'user', content: '[Duet: the oldest part of this conversation was dropped to keep it inside the context window. Your memory and the folded task summaries still carry it; search_memory and search_episodes find details.]' });
     };
     // Anti-stuck: the same call (name + arguments) a third time isn't run again, and three failures in a row get a
     // nudge to change approach. When the step budget runs out, one last call without tools writes the best answer.
     // A call that changes things (writes, edits, commands, UI patches...) resets the count for every other call, so
     // "run the tests, fix, run the tests again" or "check, wait, check again" is never blocked.
     const seen = new Map(); // call key -> { n, output }
-    let failStreak = 0;
+    let failStreak = 0, continues = 0, overflows = 0;
     const NO_GUARD = new Set(['read_messages', 'list_registry', 'list_agents']);
     const READ_ONLY = new Set(['read_file', 'list_dir', 'web_search', 'fetch_url', 'search_memory', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
     const changes = (call) => !READ_ONLY.has(call.name) && !(call.name === 'duet_ui' && ['list', 'read', 'eval'].includes(call.args?.action)) && !(call.name === 'artifact' && call.args?.action !== 'save');
@@ -1108,9 +1125,24 @@ class LocalModel {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
       shrink();
       const tools = c.tools === 'off' || textMode ? null : toolDefs;
-      const r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
+      let r;
+      try {
+        r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
+      } catch (e) {
+        // Never out of context: the server refused a prompt that no longer fits, so older material is cut harder
+        // and the same step runs again (up to five times, each a bit tighter).
+        if (signal?.aborted || overflows >= 5 || !/context|exceed|too (long|large)|n_ctx|maximum.*token|prompt is too/i.test(`${e.message} ${e.detail || ''}`)) throw e;
+        overflows++; budget *= 0.6; shrink(); step--; continue;
+      }
       usage.input += r.usage.input; usage.output += r.usage.output;
       usage.evalMs += r.usage.evalMs || 0; usage.promptMs += r.usage.promptMs || 0;
+      // Never out of tokens: a reply cut off by the length limit carries on where it stopped, as many times as it
+      // takes (it stops when a continuation adds nothing). Its parts read as one answer.
+      if (r.finish === 'length' && !r.toolCalls.length && this.getSettings().localAutoContinue !== false && String(r.content || '').trim() && continues < (Number(this.getSettings().localMaxContinues) || 1000)) {
+        continues++;
+        messages.push({ role: 'assistant', content: r.content }, { role: 'user', content: '[Duet: your reply reached the length limit. Continue exactly where it stopped, mid-sentence if need be. Do not repeat or summarise anything already written.]' });
+        step--; continue;
+      }
       if (r.noTools && c.tools !== 'off' && !textMode) {
         // The model's template has no tool support: switch to the text protocol and re-ask.
         this.textTools.add(c.model);

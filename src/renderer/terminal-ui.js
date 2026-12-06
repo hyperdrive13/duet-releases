@@ -3,7 +3,11 @@
 'use strict';
 
 const termState = { open: false, tab: 'model', shellId: null, autoOpened: false };
-const XTERM_THEME = {
+const XTERM_THEME = document.documentElement.classList.contains('cyber') ? {
+  background: '#03040a', foreground: '#dff3ff', cursor: '#00f0ff', cursorAccent: '#03040a', selectionBackground: '#5a1a3a',
+  black: '#0b0e1c', red: '#ff4d6d', green: '#39ff9c', yellow: '#fcee0a', blue: '#4c8dff', magenta: '#ff2a6d', cyan: '#00f0ff', white: '#dff3ff',
+  brightBlack: '#5b6788', brightRed: '#ff7a93', brightGreen: '#7dffbe', brightYellow: '#fff36a', brightBlue: '#82adff', brightMagenta: '#ff6b9d', brightCyan: '#6ff8ff', brightWhite: '#ffffff',
+} : {
   background: '#1b1b19', foreground: '#e6e3da', cursor: '#d97757', selectionBackground: '#5a4a40',
   black: '#262624', red: '#e5686b', green: '#5cb87f', yellow: '#d6b25a', blue: '#6d9cf5', magenta: '#c9a3e6', cyan: '#7fc6c2', white: '#e6e3da',
   brightBlack: '#6b6862', brightRed: '#f08a8c', brightGreen: '#7fd49d', brightYellow: '#e8c878', brightBlue: '#8fb3f0', brightMagenta: '#dcbdf2', brightCyan: '#a2dcd8', brightWhite: '#faf9f5',

@@ -29,6 +29,8 @@ const MX_ROWS = [
   ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
   ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 50, NEXT, 'Tool calls the head model may make for one answer.'],
   ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 25, NEXT, 'Limit for each agent run.'],
+  ['Agent behaviour', 'localAutoContinue', 'Never run out of tokens', 'bool', true, NEXT, 'A reply that reaches the length limit continues where it stopped, as one answer. With the Möbius fold, compaction and trimming, a conversation never runs out of context either.'],
+  ['Agent behaviour', 'localMaxContinues', 'Continuations per answer', 'int', 1000, NEXT, ''],
   ['Agent behaviour', 'localStallSec', 'Stall timeout (seconds)', 'int', 300, NEXT, 'A local reply that produces nothing for this long is stopped, the server restarted and the step retried once (at least 15 minutes for the first token). 0 = off.'],
   ['Agent behaviour', 'liveUi', 'Live UI patches', 'bool', true, NEXT, 'The head model can restyle and extend Duet\'s window live (duet_ui). Ctrl+Shift+Alt+U switches every patch off.'],
   ['Agent behaviour', 'localSelfCheck', 'Self-check before answering', 'bool', true, NEXT, 'It questions its draft (against its real action log) before you see it.'],
@@ -290,3 +292,25 @@ api.onTurnEvent((ev) => {
   const r = ev.result || {};
   toast(r.ok ? `Duet updated itself (${r.commit}) and started fine.` : `A self-update failed${r.rolledBack ? ' and was rolled back' : ''}: ${r.reason || 'unknown reason'}.`);
 });
+
+// Live: a setting changed elsewhere (evolution tuned it, another panel saved it) while the Matrix is open. Cells you
+// haven't touched take the new value and flash; your unsaved edits stay as they are.
+async function mxSync() {
+  if (!mxDlg.open || !mx.rows.length) return;
+  state.settings = await api.getSettings();
+  const keepVals = mx.vals, keepOrig = mx.orig;
+  mxBuild();
+  const fresh = mx.vals, moved = [];
+  for (const k of Object.keys(fresh)) {
+    const mine = String(keepVals[k]) !== String(keepOrig[k]);
+    if (mine) { fresh[k] = keepVals[k]; continue; }
+    if (k in keepOrig && String(keepOrig[k]) !== String(mx.orig[k])) moved.push(k);
+  }
+  if (!moved.length) { mx.vals = fresh; return; }
+  const focus = document.activeElement?.dataset?.mx;
+  mxRender();
+  mxDirtyCount();
+  for (const k of moved) mxDlg.querySelector(`[data-mx="${CSS.escape(k)}"]`)?.closest('tr')?.classList.add('mx-live');
+  if (focus) mxDlg.querySelector(`[data-mx="${CSS.escape(focus)}"]`)?.focus();
+}
+api.onTurnEvent((ev) => { if (ev.type === 'settings-changed' || ev.type === 'evolve-changed') mxSync().catch(() => {}); });
