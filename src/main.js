@@ -250,10 +250,12 @@ async function quickAsk(parts, ask, maxTokens) {
   const dir = path.join(app.getPath('userData'), 'titles'); // a Duet folder, so history learning skips these calls
   require('fs').mkdirSync(dir, { recursive: true });
   const viaLocal = async () => (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens })).content;
-  if (parts.length === 1 && parts[0] === 'local') return viaLocal();
+  // A local model you haven't turned on (manual start) is skipped, not started.
+  const localUp = () => store.settings.localKind !== 'llamacpp' || !llama?.manual() || llama.running();
+  if (parts.length === 1 && parts[0] === 'local') return localUp() ? viaLocal() : '';
   if (parts.includes('claude') && !capacity.check('claude').over) return (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt: ask, model: 'haiku', cwd: dir, timeoutMs: 90000 })).text;
   if (parts.includes('gemini') && !capacity.check('gemini').over) return (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt: ask, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 120000 })).text;
-  if (parts.includes('local') || local.configured()) return viaLocal();
+  if ((parts.includes('local') || local.configured()) && localUp()) return viaLocal();
   return '';
 }
 
@@ -721,6 +723,7 @@ function registerRest() {
   // Load = bring the model into GPU/RAM and prime it with the brain (memories, tools, skills).
   const loadLocalModel = () => {
     if (loadingModel) return loadingModel;
+    llama.arm(); // you turned it on (Power, Load, or "Load when Duet starts")
     const name = store.settings.localModel;
     const act = activity(`Loading ${name} into memory (with the brain)`, { model: 'local' });
     emit({ type: 'local-state' });
@@ -751,17 +754,19 @@ function registerRest() {
   }
   ipcMain.handle('local:speedTest', async () => {
     const system = localSystemPrompt({ local, brain, settings: store.settings, workspace: store.workspace, useBrain: store.settings.useBrain !== false });
+    llama.arm();
     const r = await withActivity(`Speed-testing ${store.settings.localModel}`, { model: 'local' }, () => local.speedTest(system));
     emit({ type: 'local-state' });
     return r;
   });
   // Release = unload from GPU/RAM so the memory is free while you're not using Duet.
   ipcMain.handle('local:release', async () => {
+    llama.disarm();
     const r = await withActivity('Releasing the local model from memory', { model: 'local' }, () => local.release());
     emit({ type: 'local-state' });
     return r;
   });
-  ipcMain.handle('local:start', () => withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : 'Starting the Ollama server', { model: 'local' }, () => local.ensureServer()));
+  ipcMain.handle('local:start', () => { llama.arm(); return withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : 'Starting the Ollama server', { model: 'local' }, () => local.ensureServer()); });
   ipcMain.handle('local:use', (_e, name) => store.saveSettings({ localModel: name }));
   ipcMain.handle('local:remove', async (_e, name) => {
     await local.remove(name);
@@ -851,7 +856,7 @@ function registerRest() {
   });
   ipcMain.handle('control:preview', async () => { try { return await llama.commandLine(store.settings.localModel); } catch (e) { return 'Error: ' + e.message; } });
   ipcMain.handle('control:live', () => llama.live());
-  ipcMain.handle('control:restart', async () => { await llama.stop(); if (store.settings.localModel) await local.ensureServer(); emit({ type: 'local-changed' }); return llama.live(); });
+  ipcMain.handle('control:restart', async () => { const was = llama.running(); await llama.stop(); if (store.settings.localModel && (was || !llama.manual())) { llama.arm(); await local.ensureServer(); } emit({ type: 'local-changed' }); return llama.live(); });
   ipcMain.handle('control:testTools', async () => {
     // One call with a probe tool: a model whose template and tool parser work answers with a clean tool call.
     const probe = { name: 'probe_tool', description: 'Diagnostic tool. Call it exactly once.', parameters: { type: 'object', properties: { word: { type: 'string' }, number: { type: 'integer' } }, required: ['word', 'number'] } };
@@ -864,7 +869,7 @@ function registerRest() {
       return { ok, viaText, call: call || null, content: String(r.content || '').slice(0, 800), ms: Date.now() - t0, usage: r.usage };
     } catch (e) { return { ok: false, error: e.message, hint: e.hint, ms: Date.now() - t0 }; }
   });
-  ipcMain.handle('llama:stop', async () => { await llama.stop(); emit({ type: 'local-changed' }); return true; });
+  ipcMain.handle('llama:stop', async () => { llama.disarm(); await llama.stop(); emit({ type: 'local-changed' }); return true; });
   ipcMain.handle('llama:log', () => { try { return require('fs').readFileSync(llama.logFile, 'utf8').split(/\r?\n/).slice(-80).join('\n'); } catch { return ''; } });
   ipcMain.handle('llama:autotune', () => llamaRun('tune', 'Auto-tuning the local model', async (p, signal) => {
     const model = store.settings.localModel;
@@ -1221,6 +1226,8 @@ app.whenReady().then(async () => {
   try { evolution.sourceDir = path.join(selfupdate.appDir(), 'src'); } catch { /* no source folder */ }
   require('./evolve').installSkill(brain.dir);
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
+  // Turned off: the memory-search (embedding) server goes too, and the window shows the model as off.
+  llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } emit({ type: 'local-state' }); };
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });

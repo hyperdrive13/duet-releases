@@ -268,6 +268,8 @@ class Strand {
   }
 
   async ensureEmbed() {
+    // The embedding server is part of the local model: while that is off (manual start), recall uses keywords only.
+    if (this.llama.manual?.() && !this.llama.armed) throw new Error('The local model is off: keyword recall only.');
     const s = this.s();
     const name = String(s.memoryEmbedModel || '').trim();
     if (this.embed?.ready && this.embed.model === name && this.embed.proc.exitCode == null) return `http://127.0.0.1:${this.embed.port}`;

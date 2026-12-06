@@ -76,6 +76,7 @@ class Store {
       showTokenStats: true,       // tokens in/out and live speed under local replies
       chatgptEffort: '',          // Codex reasoning effort: '' (default), low, medium, high
       localAutoLoad: false,       // load the local model as soon as Duet starts
+      localManualStart: true,     // only you start the local model (Power); background work never does
       localSelfCheck: true,       // the local model questions its own draft before answering
       localReflect: true,         // every few replies it reflects on what it learned about you
       localReflectEvery: 5,           // prompt batch size: 4x faster reading of long prompts than the default 512

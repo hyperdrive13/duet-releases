@@ -24,6 +24,7 @@ const MX_ROWS = [
   ['Model & server', 'localMlock', 'Lock model in RAM', 'bool', true, RESTART, 'Stops Windows paging the model out.'],
   ['Model & server', 'localVision', 'Load vision', 'bool', true, RESTART, 'Load the model\'s image reader when it has one.'],
   ['Model & server', 'localAutoLoad', 'Load when Duet starts', 'bool', false, AT_START, 'The model is ready as soon as Duet opens.'],
+  ['Model & server', 'localManualStart', 'Only start it myself', 'bool', true, NEXT, 'On: the model starts only when you press Power (or Load / speed test). Titles, suggestions, the memory loop and recall never start it, and after you turn it off (or the keep-loaded time ends) it stays off. Off: anything that needs it starts it.'],
   ['Model & server', 'releaseOnQuit', 'Unload when Duet closes', 'bool', true, NEXT, 'Frees the GPU when Duet closes.'],
   ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
   ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 50, NEXT, 'Tool calls the head model may make for one answer.'],

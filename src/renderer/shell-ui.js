@@ -77,22 +77,41 @@ function tracePath(m, t, amp) {
 }
 
 let lastFrame = 0;
+// The waves animate only while a model is working (or settling to a flat line); when everything is idle the loop
+// stops, so an idle Duet draws nothing (it used to redraw 60 times a second forever). Activity wakes it again.
+let scopeOn = false;
+function scopeLabels(m, el) {
+  const s = chState[m];
+  const st = s.active ? s.label : chIdleLabel(m);
+  const lab = el.querySelector('.ch-state');
+  if (lab.textContent !== st) { lab.textContent = st; el.title = `${el.querySelector('.ch-name').textContent}: ${st}`; }
+}
 function drawScope(now) {
   const t = now / 1000;
+  let moving = false;
+  const labels = now - lastFrame > 500;
   for (const m of CH) {
     const s = chState[m];
     const target = s.active ? 1 : 0;
     s.amp += (target - s.amp) * (reduceMotion ? 1 : 0.08);
+    if (s.active || s.amp >= 0.01) moving = true;
     const el = document.querySelector(`.ch[data-ch="${m}"]`);
     if (!el) continue;
     el.classList.toggle('on', s.active);
     el.querySelector('path').setAttribute('d', s.amp < 0.01 ? 'M0 13H160' : tracePath(m, reduceMotion ? 0.4 : t, s.amp));
-    if (now - lastFrame > 500) { const st = s.active ? s.label : chIdleLabel(m); el.querySelector('.ch-state').textContent = st; el.title = `${el.querySelector('.ch-name').textContent}: ${st}`; }
+    if (labels) scopeLabels(m, el);
   }
-  if (now - lastFrame > 500) lastFrame = now;
-  requestAnimationFrame(drawScope);
+  if (labels) lastFrame = now;
+  if (moving) requestAnimationFrame(drawScope);
+  else { scopeOn = false; for (const m of CH) { const el = document.querySelector(`.ch[data-ch="${m}"]`); if (el) scopeLabels(m, el); } }
 }
-requestAnimationFrame(drawScope);
+function scopeWake() { if (!scopeOn) { scopeOn = true; requestAnimationFrame(drawScope); } }
+scopeWake();
+// Idle labels ("server off", "ready") follow the local model's state without the animation running.
+setInterval(() => {
+  if (scopeOn || document.hidden) return;
+  for (const m of CH) { const el = document.querySelector(`.ch[data-ch="${m}"]`); if (el && el.offsetParent) scopeLabels(m, el); }
+}, 3000);
 
 // Activity events drive the channels.
 const _renderActivity = renderActivity;
@@ -103,6 +122,7 @@ renderActivity = function (list) {
     chState[m].active = acts.length > 0;
     const l = acts[acts.length - 1]?.label || '';
     // "Claude is writing a first answer" -> "writing a first answer"
+    if (chState[m].active) scopeWake();
     chState[m].label = l.replace(new RegExp(`^(${NAMES[m].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|Local \\([^)]*\\)|Agent [^ ]+|The local model) (is )?`, 'i'), '') || 'working';
   }
 };

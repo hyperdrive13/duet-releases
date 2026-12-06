@@ -135,6 +135,11 @@ class LlamaCpp {
   constructor({ dir, getSettings }) {
     this.dir = dir;
     this.getSettings = getSettings;
+    // Manual start (Matrix → localManualStart, on by default): only you turn the model on (Power, Load, speed test).
+    // Nothing in the background (titles, suggestions, the memory loop, recall) may start it; once you turn it off,
+    // or the keep-loaded time runs out, it stays off until you turn it on again.
+    this.armed = false;
+    this.onOff = () => {};
     this.home = path.join(dir, 'llama.cpp');
     this.logFile = path.join(dir, 'llama-server.log');
     this.pidFile = path.join(this.home, 'server.pid');
@@ -279,7 +284,17 @@ class LlamaCpp {
   ollamaDir() { return process.env.OLLAMA_MODELS || path.join(HOME, '.ollama', 'models'); }
 
   /** Every model Duet can run: its own folder first, then Ollama's downloads. [{name, path, mmproj, size, source}] */
+  /** The model files on disk. The scan reads every folder, so it is kept for a few seconds: the status refresh and
+   *  each local request used to rescan (synchronously, twice per refresh). Adding or deleting a model here clears it. */
   models() {
+    const key = `${this.modelsDir()}|${this.s().llamaUseOllamaModels !== false ? this.ollamaDir() : ''}`;
+    if (this.modelsCache && this.modelsCache.key === key && Date.now() - this.modelsCache.at < 8000) return this.modelsCache.list.slice();
+    const list = this.scanModels();
+    this.modelsCache = { key, at: Date.now(), list };
+    return list.slice();
+  }
+  forgetModels() { this.modelsCache = null; }
+  scanModels() {
     const out = [];
     const seen = new Set();
     const add = (m) => { if (!seen.has(m.name)) { seen.add(m.name); out.push(m); } };
@@ -304,6 +319,7 @@ class LlamaCpp {
     if (!m) throw new LlamaError(`${name} wasn't found.`);
     if (m.source !== 'duet') throw new LlamaError("Only models in Duet's own folder can be deleted here.", { hint: m.source === 'ollama' ? 'This one belongs to Ollama: delete it with `ollama rm` if you have Ollama, or from its folder.' : undefined });
     if (this.model?.path === m.path) throw new LlamaError('Release the model first.');
+    this.forgetModels();
     for (const p of m.parts || [m.path]) fs.rmSync(p, { force: true });
     const dir = path.dirname(m.path);
     if (m.mmproj && !fs.readdirSync(dir).some((n) => /\.gguf$/i.test(n) && !/mmproj/i.test(n))) fs.rmSync(m.mmproj, { force: true });
@@ -411,6 +427,7 @@ class LlamaCpp {
       before += size;
     }
     onProgress?.({ status: 'success', completed: total, total });
+    this.forgetModels(); // the new file shows straight away
     return { name: path.relative(this.modelsDir(), path.join(dir, path.basename(entry.parts[0]))).split(path.sep).join('/') };
   }
 
@@ -472,6 +489,11 @@ class LlamaCpp {
    * Makes sure llama-server is running the model with the current settings: starts it, or restarts it if a
    * load setting changed. Returns its address.
    */
+  manual() { return this.s().localManualStart !== false; }
+  /** You turned the model on: it may start (and restart for new settings) until you turn it off. */
+  arm() { this.armed = true; }
+  /** You turned it off (or it unloaded after the keep-loaded time): background work can't start it again. */
+  disarm() { if (!this.armed) return; this.armed = false; try { this.onOff(); } catch { /* listener */ } }
   /** Calls take turns: two at once could start two servers. */
   ensure(name) {
     const run = (this.ensureChain || Promise.resolve()).catch(() => {}).then(() => this.ensureNow(name));
@@ -490,6 +512,9 @@ class LlamaCpp {
     const sigArgs = await this.args(model, 0);
     const sig = JSON.stringify([this.exe(), sigArgs]);
     if (this.running() && sig === this.sig) { this.touch(); return this.url; }
+    if (this.manual() && !this.armed && !this.running()) {
+      throw new LlamaError('The local model is off.', { hint: 'Turn it on with Power (left rail) when you are ready.', detail: 'off' });
+    }
     await this.stop();
     this.starting = this.start(model, sig).finally(() => { this.starting = null; });
     await this.starting;
@@ -546,7 +571,7 @@ class LlamaCpp {
     if (ka === '-1' || !m) { this.expires = null; return; }
     const ms = Number(m[1]) * { s: 1e3, m: 6e4, h: 36e5 }[m[2]];
     this.expires = Date.now() + ms;
-    this.idle = setTimeout(() => { if (this.busy) this.touch(); else this.stop().catch(() => {}); }, ms);
+    this.idle = setTimeout(() => { if (this.busy) this.touch(); else { this.disarm(); this.stop().catch(() => {}); } }, ms);
     this.idle.unref?.();
   }
 
