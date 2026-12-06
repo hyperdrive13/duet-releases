@@ -841,7 +841,7 @@ button.ml-tag { cursor: pointer; }
 .lib-item.skill .li-name { cursor: default; }
 .lib-item.memory .li-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 .li-name:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset: 2px; border-radius: 3px; }
-.li-main span { font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
+.li-main span { font-size: 12.5px; color: var(--text-2); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .li-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11.5px; color: var(--muted); }
 .li-tool { border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; font-family: var(--mono, monospace); }
 .li-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -1236,3 +1236,57 @@ button.ml-tag { cursor: pointer; }
 .find-bar .icon-btn:hover { color: var(--text); background: var(--surface-2); }
 ::highlight(duet-find) { background-color: rgba(229, 166, 64, 0.32); color: inherit; }
 ::highlight(duet-find-current) { background-color: rgba(229, 166, 64, 0.85); color: #16130d; }
+
+/* ---------- Finished-product polish: one place for layout guards and consistency (wins ties by coming last). ---------- */
+:root { color-scheme: dark; accent-color: var(--local-hi); }
+.switch-row input, .radio-list input, .check-inline input, .mp-top input { accent-color: var(--local-hi); }
+/* Text-field styles never stretch checkboxes, radios or sliders. */
+.modal input:is([type="checkbox"], [type="radio"], [type="range"]),
+.models-modal input:is([type="checkbox"], [type="radio"], [type="range"]) { width: auto; padding: 0; border: 0; background: none; border-radius: 0; }
+.modal input[type="range"] { flex: 1; }
+/* The window is exactly one screen tall; nothing below it scrolls the whole app. */
+.app { grid-template-rows: 100vh; }
+.app:not(.code-open) #codePanel, .app:not(.art-open) #artPanel { display: none; }
+.rail { min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+@media (max-height: 760px) { .rail-label { display: none; } }
+/* Narrow windows: with Code or Artifacts open the chat list steps aside so the chat and the panel both fit. */
+@media (max-width: 1180px) {
+  .app.art-open, .app.code-open { grid-template-columns: 72px minmax(320px, 1fr) min(52vw, 560px); }
+  .app.art-open .sidebar, .app.code-open .sidebar { display: none; }
+}
+/* Terminal bar and the activity strip shrink instead of pushing the window wider. */
+.term-bar { flex-wrap: nowrap; min-width: 0; }
+.term-bar > * { min-width: 0; }
+.term-hint { min-width: 0; }
+.scope > * { min-width: 0; overflow: hidden; }
+/* Dialogs: one family of sizes. */
+.brain-modal, .models-modal, .settings-modal { width: min(880px, 94vw); height: min(780px, 90vh); }
+.usage-modal { width: min(960px, 95vw); height: min(800px, 92vh); }
+.modal:focus-visible, .brain-close:focus { outline: none; }
+.brain-close:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset: 2px; }
+@media (max-height: 760px) { .flow svg { max-height: 42vh; } }
+.ho-preview { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; white-space: pre-line; }
+.ho-level, .ho-level > span { white-space: nowrap; }
+.u-grid div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-bar input[type="search"] { width: auto; flex: 1 1 160px; min-width: 120px; }
+.cfg-jump { background: #1d2024; }
+.pref-row { display: flex; }
+/* Plain secondary buttons ("Cancel", "Check for updates", "Import now"…) look like buttons everywhere. */
+button.ghost { border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+button.ghost:hover { background: var(--surface-2); color: var(--text); }
+button.ghost.small { padding: 4px 10px; font-size: 12.5px; }
+button.ghost:disabled { opacity: 0.5; cursor: default; }
+button.ghost:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset: 2px; }
+/* Text prompts (askText in app.js): rename, new preset, edit text. */
+.ask-dlg { width: min(520px, 92vw); }
+.ask-dlg:has(textarea) { width: min(720px, 94vw); }
+.ask-body { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px 16px; margin: 0; }
+.ask-title { margin: 0; font-size: 14px; color: var(--text); font-weight: 600; }
+.ask-body input, .ask-body textarea { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 14px; outline: none; resize: vertical; }
+.ask-body textarea { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; min-height: 160px; }
+.ask-body input:focus, .ask-body textarea:focus { border-color: var(--gemini-hi); }
+.ask-row { display: flex; justify-content: flex-end; gap: 8px; }
+.ask-row button.primary { background: var(--text); border-color: var(--text); color: #15181b; font-weight: 600; }
+/* Long chats: turns off screen skip layout and paint until scrolled near. */
+.turn { content-visibility: auto; contain-intrinsic-size: auto 400px; }

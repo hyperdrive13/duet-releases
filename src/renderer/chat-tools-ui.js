@@ -95,11 +95,17 @@ const _renderSidebarForCt = renderSidebar;
 renderSidebar = function () {
   const cur = currentChat();
   if (cur) { const t = ctLastReply(cur); if (t > (ctSeen.chats[cur.id] || 0)) { ctSeen.chats[cur.id] = t; ctSaveSeen(); } }
-  // Forget deleted chats (only once the chats have loaded).
-  if (state.chats.length) for (const id of Object.keys(ctSeen.chats)) if (!state.chats.some((c) => c.id === id)) { delete ctSeen.chats[id]; ctSaveSeen(); }
+  // Forget deleted chats (only once the chats have loaded). One lookup table and one save per redraw: with hundreds
+  // of chats the old nested searches ran on every reply start and finish.
+  const byId = new Map(state.chats.map((c) => [c.id, c]));
+  if (state.chats.length) {
+    let gone = false;
+    for (const id of Object.keys(ctSeen.chats)) if (!byId.has(id)) { delete ctSeen.chats[id]; gone = true; }
+    if (gone) ctSaveSeen();
+  }
   _renderSidebarForCt();
   for (const item of document.querySelectorAll('#chatList .chat-item')) {
-    const c = state.chats.find((x) => x.id === item.dataset.id);
+    const c = byId.get(item.dataset.id);
     if (!c || !ctUnread(c) || item.querySelector('.needs-ok')) continue;
     item.classList.add('unread');
     item.querySelector('.name').insertAdjacentHTML('afterend', '<i class="unread-dot" title="New reply"></i>');
@@ -204,7 +210,7 @@ function ctClose() {
   input.focus();
 }
 document.addEventListener('keydown', (e) => {
-  if (!e.ctrlKey || e.shiftKey || e.altKey || (e.key !== 'f' && e.key !== 'F') || !currentChat() || e.target.closest?.('#codePanel')) return;
+  if (!e.ctrlKey || e.shiftKey || e.altKey || (e.key !== 'f' && e.key !== 'F') || !currentChat() || inEditorOrTerminal(e)) return;
   if (document.querySelector('dialog[open]')) return;
   e.preventDefault();
   ctOpen();

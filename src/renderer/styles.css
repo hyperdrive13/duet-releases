@@ -104,6 +104,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .md { line-height: 1.65; color: var(--text); word-wrap: break-word; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
+/* A reply while it streams (app.js renderStreaming): finished paragraphs and the one being written, laid out as if they were one block. */
+.md-done, .md-tail { display: contents; }
+.md > .md-done > :first-child { margin-top: 0; }
+.md > .md-tail > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 0.85em; }
 .md h1, .md h2, .md h3, .md h4 { font-weight: 600; line-height: 1.3; margin: 1.3em 0 0.5em; }
 .md h1 { font-size: 1.45em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; } .md h4 { font-size: 1em; }

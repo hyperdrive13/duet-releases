@@ -126,3 +126,5 @@ renderActivity = function (list) {
     chState[m].label = l.replace(new RegExp(`^(${NAMES[m].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|Local \\([^)]*\\)|Agent [^ ]+|The local model) (is )?`, 'i'), '') || 'working';
   }
 };
+// Work already running when the window loaded (brain-ui.js drew it before this wrapper existed).
+if (typeof activityList !== 'undefined' && activityList.length) renderActivity(activityList);

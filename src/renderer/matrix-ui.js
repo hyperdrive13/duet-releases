@@ -143,10 +143,25 @@ function mxRender() {
   $('#mxHead').innerHTML = rows.some((r) => r.roles)
     ? '<th>Setting</th><th>Head <small>replies, tools, agents</small></th><th>Background <small>reflection, titles, summaries</small></th><th>Takes effect</th>'
     : '<th>Setting</th><th colspan="2">Value</th><th>Takes effect</th>';
+  $('#mxCount').textContent = `${rows.length} settings`;
+  mxDirtyCount();
+}
+function mxDirtyCount() {
   const n = Object.keys(mx.vals).filter((k) => String(mx.vals[k]) !== String(mx.orig[k])).length;
   $('#mxDirty').textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
-  $('#mxCount').textContent = `${rows.length} settings`;
   $('#mxSave').classList.toggle('primary', !!n);
+}
+/** Redraws one cell after its value changed. Rebuilding the whole table on each change destroyed the field you were
+ *  tabbing or clicking into, so that click was lost. */
+function mxRedrawCell(path, td) {
+  const r = mx.rows.find((x) => path === x.key || (path.endsWith(`.${x.key}`) && x.roles));
+  if (!r || !td) return mxRender();
+  const tmp = document.createElement('tbody');
+  tmp.innerHTML = `<tr>${mxCell(path, r)}</tr>`;
+  const cell = tmp.querySelector('td');
+  if (td.colSpan > 1) cell.colSpan = td.colSpan;
+  td.replaceWith(cell);
+  mxDirtyCount();
 }
 
 function mxCoerce(path, raw) {
@@ -216,11 +231,11 @@ mxDlg.addEventListener('change', (e) => {
   const el = e.target.closest('[data-mx]');
   if (!el) return;
   mx.vals[el.dataset.mx] = mxCoerce(el.dataset.mx, el.value.trim());
-  mxRender();
+  mxRedrawCell(el.dataset.mx, el.closest('td'));
 });
 mxDlg.addEventListener('click', (e) => {
   const r = e.target.closest('[data-reset]');
-  if (r) { mx.vals[r.dataset.reset] = ''; mxRender(); }
+  if (r) { mx.vals[r.dataset.reset] = ''; mxRedrawCell(r.dataset.reset, r.closest('td')); }
 });
 $('#mxAddFlag').onclick = () => {
   const k = $('#mxFlagName').value.trim();
@@ -242,7 +257,7 @@ $('#mxExport').onclick = async () => {
   toast('Matrix copied to the clipboard as JSON.');
 };
 $('#mxImport').onclick = async () => {
-  const text = prompt('Paste a Matrix JSON (from Export):');
+  const text = await askText('Paste a Matrix JSON (from Export):', '', { multiline: true, ok: 'Import', placeholder: '{ … }' });
   if (!text) return;
   let j;
   try { j = JSON.parse(text); } catch { return toast('That is not valid JSON.'); }

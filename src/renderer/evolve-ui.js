@@ -42,8 +42,8 @@ function evRender() {
     + (tr ? `Last ${evWhen(tr.at)}: ${tr.teachers.map((x) => `${EV_BY[x.id] || x.id} ${x.error ? 'failed' : `${(x.rules?.length || 0) + (x.tunes?.length || 0) + (x.skill ? 1 : 0) + (x.code ? 1 : 0)} changes`}`).join(', ') || 'no model available'}.` : 'Not run yet.');
   $('#evTeachersNow').disabled = !!d.teachersRunning;
   $('#evScore').innerHTML = `<div class="ev-big">${evPct(d.score)}<small>/100</small></div>
-    <div class="ho-muted">Score of its last ${Math.min(20, d.answers)} answers: finished, not corrected by you, few tool errors and steps.<br>
-    ${d.answers} answers measured${d.selfAnswers ? ` (${d.selfAnswers} of them its own self-evolution runs)` : ''} · ${d.passes} evolution passes${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
+    <div class="ho-muted">Score of its last ${Math.min(20, d.answers) === 1 ? 'answer' : `${Math.min(20, d.answers)} answers`}: finished, not corrected by you, few tool errors and steps.<br>
+    ${d.answers} answer${d.answers === 1 ? '' : 's'} measured${d.selfAnswers ? ` (${d.selfAnswers} of them its own self-evolution runs)` : ''} · ${d.passes} evolution pass${d.passes === 1 ? '' : 'es'}${d.lastPass ? ` · last ${evWhen(d.lastPass)}` : ''} · ${d.active.rules} rules and ${d.active.tunes} tuned settings in use</div>${evTrend(d.trend)}`;
   const live = d.rules.filter((r) => r.status === 'trial' || r.status === 'kept');
   $('#evRules').innerHTML = live.length ? Object.entries(EV_KINDS).map(([k, title]) => {
     const rs = live.filter((r) => r.kind === k);

@@ -208,7 +208,7 @@ function ctlRenderPresets() {
   sel.innerHTML = '<option value="">Presets…</option>' + Object.keys(p).sort().map((n) => `<option>${esc(n)}</option>`).join('');
 }
 ctlEl('#ctlPresetSave').onclick = async () => {
-  const name = prompt('Name this preset (saves every Control setting):');
+  const name = (await askText('Name this preset (saves every Control setting):', '', { ok: 'Save' }))?.trim();
   if (!name) return;
   const presets = { ...(state.settings.controlPresets || {}), [name]: ctlPatch() };
   state.settings = await api.setSettings({ controlPresets: presets });

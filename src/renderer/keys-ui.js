@@ -6,7 +6,7 @@
 const kyKeys = () => [...document.querySelectorAll("#keys .key")].filter((k) => k.offsetParent);
 // Ctrl+N: that model answers alone. Ctrl+Shift+N: add it to (or leave it out of) the group, like clicking its key.
 document.addEventListener("keydown", (e) => {
-  if (!e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!e.ctrlKey || e.altKey || e.metaKey || inEditorOrTerminal(e)) return; // Ctrl+1 in PowerShell or the editor isn't a model switch
   const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
   if (digit) {
     e.preventDefault();

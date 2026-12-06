@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: duet-attach:; font-src 'self' data:; frame-src duet-artifact: http://localhost:* http://127.0.0.1:* http://[::1]:*;" />
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: duet-attach:; font-src 'self' data:; frame-src duet-artifact: http://localhost:* http://127.0.0.1:*;" />
   <title>Duet</title>
   <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
   <link rel="stylesheet" href="styles.css" />
@@ -559,7 +559,7 @@
     <div class="brain-wrap">
       <header class="brain-head usage-head">
         <h2>Usage</h2>
-        <p class="brain-sub">Tokens used by Claude and Gemini, read from Duet and from each app's own history.</p>
+        <p class="brain-sub">Tokens used by each model, read from Duet and from each app's own history.</p>
         <button class="icon-btn brain-close" id="closeUsage" title="Close">×</button>
         <div class="usage-filters">
           <div class="seg" id="usageRange"><button data-v="today">Today</button><button data-v="7d">7 days</button><button data-v="30d" class="active">30 days</button><button data-v="all">All time</button></div>

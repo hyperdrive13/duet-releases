@@ -480,7 +480,7 @@ function mlRenderLibrary() {
 function mlItem(kind, id, name, desc, tags = [], suggested = [], meta = '') {
   const el = document.createElement('div');
   el.className = `lib-item ${kind}`;
-  el.innerHTML = `<div class="li-main"><button class="li-name" title="${kind === 'memory' ? 'Open this memory' : esc(name)}">${esc(name)}</button><span>${esc(String(desc || '').slice(0, 220))}</span></div>` +
+  el.innerHTML = `<div class="li-main"><button class="li-name" title="${kind === 'memory' ? 'Open this memory' : esc(name)}">${esc(name)}</button><span title="${esc(String(desc || '').slice(0, 600))}">${esc(String(desc || '').slice(0, 600))}</span></div>` +
     `<div class="li-meta">${meta}</div>` +
     `<div class="li-tags">${(tags || []).map((t) => `<span class="ml-tag">#${esc(t)}<button aria-label="Remove tag ${esc(t)}" data-rm="${esc(t)}">×</button></span>`).join('')}<button class="li-add">+ tag</button></div>`;
   const save = async (next) => {

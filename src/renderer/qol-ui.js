@@ -63,10 +63,18 @@ async function retryTurn(chat, turn, o) {
 let zoom = 1;
 api.getSettings().then((s) => { zoom = Number(s.zoom) || 1; renderZoom(); });
 function renderZoom() { const el = $('#zoomVal'); if (el) el.textContent = `${Math.round(zoom * 100)}%`; }
-async function setZoom(z, announce = true) {
-  zoom = await api.setZoom(z);
+// The new size counts at once (fast wheel or touchpad-pinch steps used to all start from the same old value) and is
+// applied and saved once the steps stop.
+let zoomTimer = null;
+function setZoom(z, announce = true) {
+  zoom = Math.round(Math.min(1.75, Math.max(0.7, Number(z) || 1)) * 100) / 100; // the limits main.js uses
   renderZoom();
-  if (announce) toast(`Text size ${Math.round(zoom * 100)}%`);
+  clearTimeout(zoomTimer);
+  zoomTimer = setTimeout(async () => {
+    zoom = await api.setZoom(zoom);
+    renderZoom();
+    if (announce) toast(`Text size ${Math.round(zoom * 100)}%`);
+  }, 90);
 }
 document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey) return;

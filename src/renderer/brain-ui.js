@@ -356,7 +356,7 @@ function memItem(m, open) {
   // The linked memory may sit under another tab: open it under All.
   form.querySelectorAll('[data-memlink]').forEach((b) => (b.onclick = async () => { brainState.openMem = b.dataset.memlink; brainState.tab = 'all'; await loadBrainTab(); }));
   $('.f-rename', form)?.addEventListener('click', async () => {
-    const to = prompt(`New name for "${m.name}" (links to it are updated, and the old name stays as an alias):`, m.name);
+    const to = (await askText(`New name for "${m.name}" (links to it are updated, and the old name stays as an alias):`, m.name, { ok: 'Rename' }))?.trim();
     if (!to || to === m.name) return;
     try { const r = await api.brain.renameMemory({ from: m.name, to }); brainState.openMem = r.name; await loadBrainTab(); } catch (err) { alert(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
   });

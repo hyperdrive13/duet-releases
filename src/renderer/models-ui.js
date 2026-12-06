@@ -19,7 +19,10 @@ document.querySelectorAll('#modelTabs button').forEach((b) => (b.onclick = () =>
 /** Refreshes local-model status everywhere (sidebar pill, participants, open panel). */
 async function refreshModels() {
   try {
-    const [status, cap, settings] = await Promise.all([api.local.status(), api.capacity.status(), api.getSettings()]);
+    const [status, cap] = await Promise.all([api.local.status(), api.capacity.status()]);
+    // Settings are read after the slow status calls, so a change saved meanwhile (a new folder, say) isn't replaced by
+    // an older copy, which the next save would then write back.
+    const settings = await api.getSettings();
     modelsState.status = status;
     modelsState.capacity = cap;
     state.settings = settings;
@@ -43,7 +46,9 @@ async function refreshModels() {
     if (modelsDlg.open) renderModels();
   } catch (e) { console.error(e); }
 }
-setInterval(() => { if (!document.hidden) refreshModels(); }, 20000);
+// Every 20 s while the model is off; every 10 s (below) while it is loaded, for its live speed. One or the other, not both.
+const modelLive = () => !!(modelsState.status?.serverUp || (modelsState.status?.kind !== "llamacpp" && modelsState.status?.running));
+setInterval(() => { if (!document.hidden && !modelLive()) refreshModels(); }, 20000);
 refreshModels();
 
 function renderModels() {
@@ -238,7 +243,7 @@ async function toggleModelPower(load) {
   refreshModels();
 }
 $('#modelPower').onclick = () => toggleModelPower();
-setInterval(() => { if (!document.hidden && modelsState.status?.running) refreshModels(); }, 10000);
+setInterval(() => { if (!document.hidden && modelLive()) refreshModels(); }, 10000);
 
 
 // ---------- the local model's own name ----------

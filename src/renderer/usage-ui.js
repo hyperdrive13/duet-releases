@@ -63,7 +63,7 @@ function renderUsage() {
       <div class="big">${compact(x.total)}<small>tokens</small></div>
       <div class="sub">${full(x.calls)} model responses · ${full(x.sessions)} ${m === 'claude' ? 'sessions' : m === 'gemini' ? 'conversations' : 'chats'}</div>
       <div class="u-grid"><div>Input<b>${compact(x.input)}</b></div><div>Output<b>${compact(x.output)}</b></div>
-      <div>${m === 'local' ? 'Runs on' : 'Cache read'}<b>${m === 'local' ? 'this PC' : compact(x.cacheRead)}</b></div><div>${m === 'claude' ? 'Cache write' : 'Per response'}<b>${compact(m === 'claude' ? x.cacheWrite : (x.calls ? x.total / x.calls : 0))}</b></div></div></div>`;
+      <div>${m === 'local' ? 'Runs on' : 'Cache read'}<b>${m === 'local' ? 'this PC' : compact(x.cacheRead)}</b></div><div>${m === 'claude' ? 'Cache write' : 'Per reply'}<b>${compact(m === 'claude' ? x.cacheWrite : (x.calls ? x.total / x.calls : 0))}</b></div></div></div>`;
   };
   const maxApp = Math.max(1, ...d.byApp.map((a) => a.total));
   const maxModel = Math.max(1, ...d.byModelName.map((a) => a.total));

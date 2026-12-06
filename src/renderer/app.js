@@ -54,37 +54,126 @@ const BRAIN_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" 
 // so results are cached by language + code: finished blocks cost nothing, only the growing one is highlighted.
 // Guessing the language (no fence name) is slow, so it's skipped for long blocks.
 const hlCache = new Map();
-function cxHighlightBlock(code, lang) {
+let hlBytes = 0;
+const HL_MAX_BYTES = 8e6;
+function cxHighlightBlock(code, lang, streaming = false) {
   const src = code.textContent;
   if (src.length > 150000 || (!lang && src.length > 20000)) return;
+  // A block still growing: guessing its language tries every grammar, and caching it would only fill the cache with
+  // half-written versions. It is highlighted properly once the reply finishes.
+  if (streaming && !lang) return;
   const key = `${lang || ''}\u0000${src}`;
   let out = hlCache.get(key);
   if (out === undefined) {
     try { out = lang ? hljs.highlight(src, { language: lang, ignoreIllegals: true }).value : hljs.highlightAuto(src).value; } catch { return; }
-    hlCache.set(key, out);
-    if (hlCache.size > 400) hlCache.delete(hlCache.keys().next().value);
-  }
+    if (!streaming) {
+      hlCache.set(key, out);
+      hlBytes += key.length + out.length;
+      // Least recently used goes first, by size rather than count (one huge block no longer evicts hundreds of small ones).
+      while (hlBytes > HL_MAX_BYTES && hlCache.size) { const [k, v] = hlCache.entries().next().value; hlCache.delete(k); hlBytes -= k.length + v.length; }
+    }
+  } else { hlCache.delete(key); hlCache.set(key, out); } // used again: now the most recent
   code.innerHTML = out;
   code.classList.add('hljs');
 }
 
 const FILE_PATH_RE = /^(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w .@()+-]+[\\/])*[\w@()+-][\w.@()+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+)?$/;
-function renderMarkdown(el, text) {
+// `console.log`, `Node.js`, `process.env` look like file names too: without a folder in front, only real file
+// extensions count.
+const FILE_EXT_RE = /\.(?:js|mjs|cjs|jsx|ts|tsx|json|jsonc|md|mdx|txt|log|html?|css|scss|less|py|pyw|ipynb|rs|go|java|kt|kts|c|h|cc|cpp|hpp|cs|fs|vb|rb|php|swift|m|mm|lua|r|sql|sh|bash|zsh|ps1|psm1|psd1|bat|cmd|ini|cfg|conf|toml|ya?ml|xml|csv|tsv|gitignore|dockerfile|gradle|lock|svg|vue|svelte|astro|dart|ex|exs|erl|hs|ml|clj|scala|pl|zig|nim|v|sv|vhd|proto|graphql|gql|tf|asm|s|gguf|bin|pdf|png|jpe?g|gif|webp|ico)(?::\d+)?$/i;
+const NOT_FILES = /^(node|vue|next|nuxt|three|express|react|angular|ember|backbone|d3|chart|socket|alpine|solid|preact|p5|anime|moment|day|lodash|underscore|jquery|deno|bun)\.js$|^console\.\w+$/i;
+const isFilePath = (t) => FILE_PATH_RE.test(t) && !NOT_FILES.test(t) && (/[\\/]/.test(t) || FILE_EXT_RE.test(t));
+function renderMarkdown(el, text, streaming = false) {
   el.innerHTML = DOMPurify.sanitize(marked.parse(stripMemoryBlocks(text)), { ADD_ATTR: ['target'] });
   el.querySelectorAll('a[href]').forEach((a) => a.setAttribute('target', '_blank'));
   // File paths in inline code open in the Code panel (code-ui.js) when clicked.
-  el.querySelectorAll(':not(pre) > code').forEach((c) => { if (FILE_PATH_RE.test(c.textContent)) { c.classList.add('cx-link'); c.title = 'Open in the Code panel'; } });
+  el.querySelectorAll(':not(pre) > code').forEach((c) => { if (isFilePath(c.textContent)) { c.classList.add('cx-link'); c.title = 'Open in the Code panel'; } });
   el.querySelectorAll('pre > code').forEach((code) => {
     const pre = code.parentElement;
     const lang = [...code.classList].find((c) => c.startsWith('language-'))?.slice(9);
     // While streaming, the fence's language name may be cut off ("javascri"): skip until it is complete.
-    if (!lang || hljs.getLanguage(lang)) cxHighlightBlock(code, lang);
+    if (!lang || hljs.getLanguage(lang)) cxHighlightBlock(code, lang, streaming);
     if (lang) pre.insertAdjacentHTML('afterbegin', `<span class="code-lang">${esc(lang)}</span>`);
     const btn = document.createElement('button');
     btn.className = 'copy-code';
     btn.textContent = 'Copy';
     btn.onclick = () => { navigator.clipboard.writeText(code.innerText); btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = 'Copy'), 1200); };
     pre.appendChild(btn);
+  });
+}
+
+/**
+ * Where a streaming reply can be split: the end of its last finished paragraph. Every ``` fence and every hidden
+ * block (<think>, <tool_call>, <self_check>) before it is closed, and the next line starts a new block (no indent).
+ * Scans from `from`, a point known to be such a boundary.
+ */
+const STREAM_TAGS = ['think', 'tool_call', 'self_check'];
+function streamCut(text, from) {
+  let cut = from;
+  let fence = false;
+  const open = Object.fromEntries(STREAM_TAGS.map((t) => [t, 0]));
+  let i = from;
+  let blank = false;
+  while (i < text.length) {
+    const nl = text.indexOf('\n', i);
+    if (nl < 0) break; // the last line is still being written
+    const line = text.slice(i, nl);
+    const balanced = !fence && STREAM_TAGS.every((t) => open[t] <= 0);
+    if (blank && balanced && line && !/^\s/.test(line)) cut = i;
+    if (/^\s{0,3}(```|~~~)/.test(line)) fence = !fence;
+    if (!fence) for (const t of STREAM_TAGS) { if (line.includes(`<${t}>`)) open[t] += line.split(`<${t}>`).length - 1; if (line.includes(`</${t}>`)) open[t] -= line.split(`</${t}>`).length - 1; }
+    blank = line.trim() === '';
+    i = nl + 1;
+  }
+  return cut;
+}
+/**
+ * A reply while it streams: finished paragraphs are rendered once and kept; only the paragraph being written is
+ * redrawn each frame (it used to re-parse and re-highlight the whole reply on every frame, so a long answer got
+ * slower and slower, and a selection inside it was lost). The finished reply is rendered whole (updateEntryBody).
+ */
+function renderStreaming(md, text) {
+  let st = md._stream;
+  if (!st || !text.startsWith(st.src)) {
+    md.innerHTML = '';
+    st = md._stream = { src: '', done: document.createElement('div'), tail: document.createElement('div') };
+    st.done.className = 'md-done';
+    st.tail.className = 'md-tail';
+    md.append(st.done, st.tail);
+  }
+  const cut = streamCut(text, st.src.length);
+  if (cut > st.src.length) {
+    const part = document.createElement('div');
+    renderMarkdown(part, text.slice(st.src.length, cut));
+    st.done.append(...part.childNodes);
+    st.src = text.slice(0, cut);
+  }
+  renderMarkdown(st.tail, text.slice(cut), true);
+}
+
+/**
+ * Asks for a line (or, with multiline, a block) of text in a small dialog on top of everything. prompt() doesn't
+ * exist in Electron. Resolves to the text, or null if cancelled.
+ */
+function askText(title, value = '', { multiline = false, ok = 'OK', placeholder = '' } = {}) {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'modal ask-dlg';
+    d.innerHTML = `<form method="dialog" class="ask-body"><p class="ask-title"></p>${multiline ? '<textarea rows="8" spellcheck="false"></textarea>' : '<input type="text" spellcheck="false" />'}` +
+      `<div class="ask-row"><button type="button" class="small-btn" data-x>Cancel</button><button class="small-btn primary" value="ok">${esc(ok)}</button></div></form>`;
+    $('.ask-title', d).textContent = title;
+    const f = d.querySelector('input, textarea');
+    f.value = value;
+    f.placeholder = placeholder;
+    let answer = null;
+    d.querySelector('[data-x]').onclick = () => d.close();
+    d.querySelector('form').onsubmit = () => { answer = f.value; };
+    if (multiline) f.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); answer = f.value; d.close(); } };
+    d.addEventListener('close', () => { d.remove(); resolve(answer); });
+    document.body.appendChild(d);
+    d.showModal();
+    f.focus();
+    f.select();
   });
 }
 
@@ -104,7 +193,7 @@ function scheduleBody(entry) {
     pending.delete(entry.id);
     if (!e) return; // the reply finished (entry-done) before this frame
     lastBody.set(e.id, performance.now());
-    updateEntryBody(e);
+    streamEntryText(e);
     autoScroll();
   };
   if (wait > 16) setTimeout(() => requestAnimationFrame(draw), wait); else requestAnimationFrame(draw);
@@ -262,6 +351,9 @@ const chatWaiting = (c) => (c.turns || []).some((t) => t.status === 'running' &&
 
 function renderSidebar() {
   const list = $('#chatList');
+  // A rename being typed would be wiped by the redraw (a reply finishing in any chat redraws the list): redraw after it.
+  if (list.querySelector('input.chat-rename-input, input.fd-name-input')) { state.sidebarLater = true; return; }
+  state.sidebarLater = false;
   list.innerHTML = '';
   const frag = document.createDocumentFragment();
   const q = (state.search || '').trim();
@@ -285,7 +377,8 @@ function renderSidebar() {
     item.innerHTML = `<span class="name">${esc(c.title)}</span>${chatWaiting(c) ? '<i class="needs-ok" title="Waiting for you to allow or decline a step">!</i>' : state.busy.has(c.id) ? '<i class="busy"></i>' : ''}` +
       `<button class="pin" title="${c.pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${c.pinned ? 'Unpin chat' : 'Pin chat'}">${PIN_ICON}</button><button class="del" title="Delete chat">×</button>` +
       (m.snippet ? `<small class="snip">${m.snippet}</small>` : '');
-    item.onclick = () => { selectChat(c.id); if (m.turnId) scrollToTurn(m.turnId); markSearch(); };
+    // The chat you are in: no rebuild (it re-rendered every message and jumped to the bottom); a search hit still scrolls.
+    item.onclick = () => { if (c.id !== state.currentId) selectChat(c.id); else $('#input').focus(); if (m.turnId) scrollToTurn(m.turnId); markSearch(); };
     $('.pin', item).onclick = async (ev) => {
       ev.stopPropagation();
       c.pinned = !c.pinned;
@@ -298,6 +391,7 @@ function renderSidebar() {
     item.ondblclick = () => {
       const name = $('.name', item);
       const field = document.createElement('input');
+      field.className = 'chat-rename-input';
       field.value = c.title;
       field.style.cssText = 'flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--claude);border-radius:6px;padding:2px 6px;font:inherit;outline:none';
       name.replaceWith(field);
@@ -307,6 +401,7 @@ function renderSidebar() {
       const commit = async (save) => {
         if (done) return;
         done = true;
+        field.classList.remove('chat-rename-input'); // no longer holds back sidebar redraws
         if (save && field.value.trim()) { c.title = field.value.trim(); await api.renameChat(c.id, c.title); }
         renderSidebar();
         renderTitle();
@@ -386,7 +481,7 @@ function fdNameField(el, value, done) {
   el.replaceWith(field);
   field.focus(); field.select();
   let over = false;
-  const end = (save) => { if (over) return; over = true; done(save ? field.value.trim() : null); };
+  const end = (save) => { if (over) return; over = true; field.classList.remove('fd-name-input'); done(save ? field.value.trim() : null); };
   field.onkeydown = (e) => { if (e.key === 'Enter') end(true); if (e.key === 'Escape') end(false); e.stopPropagation(); };
   field.onblur = () => end(true);
   field.onclick = (e) => e.stopPropagation();
@@ -398,9 +493,11 @@ function fdHeader(fo, shown, total) {
   h.title = fo.dir ? `Project folder: ${fo.dir}\nDouble-click to rename` : 'Double-click to rename';
   h.innerHTML = `<span class="fd-caret">▸</span>${FD_ICON}<span class="fd-name">${esc(fo.name)}</span><small class="fd-count">${shown === total ? total : `${shown}/${total}`}</small>` +
     `<button class="fd-btn fd-new" title="New chat in ${esc(fo.name)}">+</button><button class="fd-btn fd-more" title="Folder options">⋯</button>`;
-  h.onclick = () => fdPatch(fo.id, { collapsed: !fo.collapsed });
-  h.ondblclick = (e) => { e.stopPropagation(); fdNameField($('.fd-name', h), fo.name, (name) => (name ? fdPatch(fo.id, { name }) : renderSidebar())); };
-  $('.fd-new', h).onclick = (e) => { e.stopPropagation(); state.newChatFolder = fo.id; state.currentId = null; if (fo.collapsed) fdPatch(fo.id, { collapsed: false }); renderAll(); input.focus(); fdToast(`Your next message starts a chat in ${fo.name}.`); };
+  // One click folds it, after a moment: a double-click (rename) cancels that, so it no longer folds twice and redraws
+  // the header out from under the rename field.
+  h.onclick = () => { clearTimeout(h._fold); h._fold = setTimeout(() => fdPatch(fo.id, { collapsed: !fo.collapsed }), 230); };
+  h.ondblclick = (e) => { e.stopPropagation(); clearTimeout(h._fold); fdNameField($('.fd-name', h), fo.name, (name) => (name ? fdPatch(fo.id, { name }) : renderSidebar())); };
+  $('.fd-new', h).onclick = (e) => { e.stopPropagation(); if (typeof draftSwitch === 'function') draftSwitch(null); state.newChatFolder = fo.id; state.currentId = null; if (fo.collapsed) fdPatch(fo.id, { collapsed: false }); renderAll(); input.focus(); fdToast(`Your next message starts a chat in ${fo.name}.`); };
   $('.fd-more', h).onclick = (e) => { e.stopPropagation(); fdFolderMenu(fo, e.clientX, e.clientY); };
   fdDropTarget(h, fo.id);
   return h;
@@ -517,8 +614,11 @@ searchBox.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { searchBox.value = ''; state.search = ''; renderSidebar(); markSearch(); input.focus(); }
   if (e.key === 'Enter') { const first = $('#chatList .chat-item'); if (first) first.click(); }
 });
+/** Keys typed in the Code editor or a terminal belong to them: Duet's own shortcuts leave them alone. */
+const inEditorOrTerminal = (e) => !!e.target?.closest?.('#codePanel, #termDrawer, .xterm');
 document.addEventListener('keydown', (e) => {
   // Ctrl+F finds in the open chat (find-ui.js); with no chat open it searches chats too.
+  if (inEditorOrTerminal(e)) return;
   if (e.ctrlKey && !e.shiftKey && (e.key === 'k' || e.key === 'K' || ((e.key === 'f' || e.key === 'F') && !currentChat()))) { e.preventDefault(); searchBox.focus(); searchBox.select(); }
 });
 
@@ -559,7 +659,7 @@ function buildTurn(turn) {
   el.innerHTML = `<div class="user-msg"><div class="user-bubble"></div></div><div class="turn-meta">${esc(meta)}</div>`;
   $('.user-bubble', el).textContent = turn.prompt;
   if (!turn.prompt) $('.user-bubble', el).remove();
-  if (typeof renderTurnAttachments === 'function') renderTurnAttachments(turn, el, state.chats.find((c) => c.turns.includes(turn))?.id || state.currentId);
+  if (typeof renderTurnAttachments === 'function' && turn.attachments?.length) renderTurnAttachments(turn, el, (currentChat()?.turns.includes(turn) ? state.currentId : state.chats.find((c) => c.turns.includes(turn))?.id) || state.currentId);
   if (turn.mode === 'collaborate') {
     const d = document.createElement('details');
     d.className = 'debate';
@@ -659,6 +759,11 @@ function renderTools(entry, el) {
       : t.name === 'create_agent' ? `${a.name}: ${a.role || ''}` : t.name === 'run_agent' ? `${a.name}: ${a.task || ''}` : t.name === 'spawn_agent' ? `${a.role || ''}: ${a.task || ''}` : t.name === 'list_agents' ? '' : a.path;
     const verb = { run_command: 'Ran', read_file: 'Read', write_file: 'Wrote', list_dir: 'Listed', web_search: 'Searched', fetch_url: 'Opened',
       create_agent: 'Created agent', run_agent: 'Asked agent', spawn_agent: 'Started a helper', list_agents: 'Listed its agents' }[t.name] || t.name;
+    // Unchanged rows stay as they are: rebuilding every row on each event lost scroll position and selections in
+    // open output, and could swallow an Allow / Decline click made just as another tool reported.
+    const sig = `${t.status}|${t.exitCode}|${(t.output || '').length}|${t.always || ''}|${t.agent || ''}|${what || ''}|${t.name === 'write_file' ? String(a.content || '').length : ''}`;
+    if (row._sig === sig) continue;
+    row._sig = sig;
     row.classList.toggle('by-agent', !!t.agent);
     row.classList.toggle('agent-call', /_agent$/.test(t.name));
     const icon = t.status === 'running' ? '<span class="spinner"></span>' : `<span class="tc-dot ${t.status}"></span>`;
@@ -681,9 +786,24 @@ function renderTools(entry, el) {
   }
 }
 
+/**
+ * New text arrived for a reply that is still running: only its text (and the live self-check, which is read from the
+ * text) is redrawn. Tool rows, memory notes, artifact cards and retry buttons have their own events.
+ */
+function streamEntryText(entry, el = entryEl(entry.id)) {
+  if (!el) return;
+  const md = $('.md', el);
+  // The first text (replacing the typing dots and the "thinking…" line), an error or a finished reply: the full update.
+  if (!md || entry.status !== 'running' || !entry.text || !md._stream && !md.dataset.streaming) { updateEntryBody(entry, el); if (md && entry.status === 'running' && entry.text) md.dataset.streaming = '1'; return; }
+  renderStreaming(md, entry.text);
+  if (entry.selfChecking) renderSelfCheck(entry, el);
+  updateTime(entry, el);
+}
+
 function updateEntryBody(entry, el = entryEl(entry.id)) {
   if (!el) return;
   const md = $('.md', el);
+  if (md) { md._stream = null; delete md.dataset.streaming; }
   const old = $('.error-box', el);
   if (old) old.remove();
   if (entry.status === 'error' && entry.error) {
@@ -1172,6 +1292,7 @@ async function boot() {
   const recent = [...state.chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
   state.currentId = recent?.id || null;
   renderAll();
+  if (typeof draftRestore === 'function') draftRestore(); // drafts kept across a window reload (attach-ui.js)
   input.focus();
   runCheck(false);
   refreshBrainCount();

@@ -41,13 +41,25 @@ if (typeof setArtOpen === 'function') {
   setArtOpen = function (open) { if (open && cx.open) setCodeOpen(false); return cxArtOpen(open); }; // eslint-disable-line no-func-assign
 }
 
-async function cxSyncRoot(force) {
-  if (cx.manual && !force) return;
-  const r = await api.code.root(state.currentId);
-  if (r && r !== cx.root) cxSetRoot(r, false);
+// One folder lookup at a time: opening the panel and clicking a file link both asked, and two overlapping switches
+// restored the same tabs twice.
+let cxSyncing = null;
+function cxSyncRoot(force) {
+  if (cx.manual && !force) return Promise.resolve();
+  if (cxSyncing) return cxSyncing;
+  cxSyncing = (async () => {
+    const r = await api.code.root(state.currentId);
+    if (!r || r === cx.root) return;
+    // Unsaved edits stay: the panel keeps its folder instead of dropping them when you switch chats.
+    const dirty = cx.tabs.filter((t) => t.kind === 'file' && t.text !== t.saved);
+    if (dirty.length) { cxToast(`Kept ${cxBase(cx.root)} open: ${dirty.map((t) => cxBase(t.file)).join(', ')} ${dirty.length === 1 ? 'has' : 'have'} unsaved changes.`); return; }
+    cxSetRoot(r, false);
+  })().finally(() => { cxSyncing = null; });
+  return cxSyncing;
 }
 function cxSetRoot(dir, manual) {
   cxSaveTabs();
+  cx.gen = (cx.gen || 0) + 1; // a restore still running for the old folder stops
   cx.root = dir; cx.manual = manual;
   cx.dirs.clear(); cx.expanded = new Set([dir]);
   cx.tabs = []; cx.active = null;
@@ -69,7 +81,12 @@ async function cxRestoreTabs() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem('duet.code.' + cx.root.toLowerCase()) || 'null'); } catch { /* none */ }
   if (!s?.files?.length) { cxRenderTabs(); cxShowEditor(); return; }
-  for (const f of s.files) { try { await cxOpenFile(f, { quiet: true, noActivate: true }); } catch { /* gone */ } }
+  const gen = cx.gen;
+  for (const f of s.files) {
+    if (cx.gen !== gen) return; // another folder was opened meanwhile
+    try { await cxOpenFile(f, { quiet: true, noActivate: true }); } catch { /* gone */ }
+  }
+  if (cx.gen !== gen) return;
   const want = cx.tabs.find((t) => t.key === s.active) || cx.tabs[0];
   if (want) cxActivate(want.key); else { cxRenderTabs(); cxShowEditor(); }
 }
@@ -177,9 +194,13 @@ async function cxOpenFile(file, { line = 0, quiet = false, noActivate = false } 
       }
       return null;
     }
-    t = { key: file, file, rel: cxRel(file), kind: 'file', text: r.text, saved: r.text, crlf: r.crlf, bom: r.bom, mtime: r.mtime, lang: cxLangOf(file), readonly: false, top: 0, selS: 0, selE: 0 };
-    cx.tabs.push(t);
-    cxWatch();
+    // Opened meanwhile (two clicks while the first read was on its way): use that tab, not a second one.
+    t = cxTab(file);
+    if (!t) {
+      t = { key: file, file, rel: cxRel(file), kind: 'file', text: r.text, saved: r.text, crlf: r.crlf, bom: r.bom, mtime: r.mtime, lang: cxLangOf(file), readonly: false, top: 0, selS: 0, selE: 0 };
+      cx.tabs.push(t);
+      cxWatch();
+    }
   }
   if (!noActivate) cxActivate(t.key, line);
   return t;
@@ -512,6 +533,7 @@ function cxPreview() {
   if (/^\d+$/.test(u)) u = `http://localhost:${u}`;
   if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
   if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(u)) { window.open(u); cxToast('Only local dev servers show here; that one opened in your browser.'); return; }
+  u = u.replace(/^(https?:\/\/)\[::1\]/i, '$1localhost'); // the page's security policy can't name [::1]; localhost reaches it
   $('#cxUrl').value = u;
   $('#cxFrame').src = u;
   try { localStorage.setItem('duet.code.preview', u); } catch { /* storage off */ }

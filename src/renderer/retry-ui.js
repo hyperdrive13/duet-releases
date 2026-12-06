@@ -67,7 +67,11 @@ function rtButton(label, model, onClick, busy) {
 function renderRetry(entry, el) {
   if (!el) return;
   el.querySelector(':scope > .retry-row')?.remove();
-  const found = rtFind(entry.id);
+  if (entry.status === 'running') return; // before the search below: this runs on every redraw
+  // The open chat first (where nearly every entry is), then the rest.
+  const cur = typeof currentChat === 'function' ? currentChat() : null;
+  const t0 = cur?.turns?.find((t) => t.entries.some((e) => e.id === entry.id));
+  const found = t0 ? { chat: cur, turn: t0 } : rtFind(entry.id);
   if (!found) return;
   const { chat, turn } = found;
   if (turn.status === 'running' || entry.status === 'running') return;

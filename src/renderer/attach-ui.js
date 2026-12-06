@@ -144,6 +144,32 @@ function draftSwitch(toId) {
   renderAttachTray();
   autosize();
 }
+// A window reload (a live-UI change switched off, or "reload") used to lose every draft and the message box: they are
+// kept for this session and put back when the window loads again.
+window.addEventListener('beforeunload', () => {
+  try {
+    const all = [...drafts];
+    if (input.value.trim() || state.attachments.length) all.push([state.currentId || '', { text: input.value, attachments: state.attachments }]);
+    if (all.length) sessionStorage.setItem('duet.drafts', JSON.stringify({ current: state.currentId || '', all }));
+    else sessionStorage.removeItem('duet.drafts');
+  } catch { /* storage off */ }
+});
+/** After start-up has picked the chat: the drafts from before a reload, and that chat's own back in the box. */
+function draftRestore() {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('duet.drafts') || 'null'); sessionStorage.removeItem('duet.drafts'); } catch { /* none */ }
+  if (!saved?.all?.length) return;
+  const ids = new Set(['', ...state.chats.map((c) => c.id)]);
+  for (const [id, d] of saved.all) if (ids.has(id)) drafts.set(id, d);
+  if (saved.current !== (state.currentId || '') && ids.has(saved.current)) { selectChat(saved.current || null); return; }
+  const d = drafts.get(state.currentId || '');
+  if (!d) return;
+  drafts.delete(state.currentId || '');
+  input.value = d.text || '';
+  state.attachments = d.attachments || [];
+  renderAttachTray();
+  autosize();
+}
 /** A chat was deleted: its draft goes, and so do attachments of it still in the box. */
 function draftDrop(chatId) {
   drafts.delete(chatId);
