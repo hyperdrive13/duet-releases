@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const AdmZip = require('adm-zip');
+const sha256 = (buf) => require('crypto').createHash('sha256').update(buf).digest('hex');
 
 const FORMAT = 1;
 const EXT = '.duetbackup';
@@ -51,9 +52,16 @@ function createBackup(dataDir, outFile, { version, flush } = {}) {
   flush?.();
   const zip = new AdmZip();
   const files = [...FILES.filter((f) => fs.existsSync(path.join(dataDir, f))), ...DIRS.flatMap((d) => walk(path.join(dataDir, d), dataDir, []))];
-  for (const rel of files) zip.addLocalFile(path.join(dataDir, rel), path.dirname(rel) === '.' ? '' : path.dirname(rel).split(path.sep).join('/'));
+  // Each file is read once: the same bytes are archived and hashed, so the manifest describes exactly what is inside.
+  const hashes = {};
+  for (const rel of files) {
+    const buf = fs.readFileSync(path.join(dataDir, rel));
+    const name = rel.split(path.sep).join('/');
+    zip.addFile(name, buf);
+    hashes[name] = sha256(buf);
+  }
   const counts = countsOf(dataDir);
-  const manifest = { app: 'Duet', format: FORMAT, version, createdAt: new Date().toISOString(), computer: os.hostname(), counts, files: files.length };
+  const manifest = { app: 'Duet', format: FORMAT, version, createdAt: new Date().toISOString(), computer: os.hostname(), counts, files: files.length, hashes };
   zip.addFile('duet-backup.json', Buffer.from(JSON.stringify(manifest, null, 2)));
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   const tmp = outFile + '.part';
@@ -74,9 +82,30 @@ function inspectBackup(file) {
   return m;
 }
 
+/**
+ * Checks every file against the SHA-256 the manifest recorded. Returns { ok, checked, bad, missing, unverified }.
+ * Backups made before hashes were recorded are accepted as unverified.
+ */
+function verifyBackup(file) {
+  const manifest = inspectBackup(file);
+  if (!manifest.hashes) return { ok: true, unverified: true, checked: 0, bad: [], missing: [] };
+  const zip = new AdmZip(file);
+  const bad = [], missing = [];
+  let checked = 0;
+  for (const [rel, h] of Object.entries(manifest.hashes)) {
+    const e = zip.getEntry(rel);
+    if (!e) { missing.push(rel); continue; }
+    checked++;
+    if (sha256(e.getData()) !== h) bad.push(rel);
+  }
+  return { ok: !bad.length && !missing.length, checked, bad, missing, unverified: false };
+}
+
 /** Restores a backup over dataDir. The caller restarts Duet afterwards. */
 function restoreBackup(dataDir, file, { safetyDir, version, flush, currentSettings }) {
   const manifest = inspectBackup(file);
+  const check = verifyBackup(file);
+  if (!check.ok) throw new Error(`This backup is damaged and cannot be verified (${[...check.bad.map((f) => `changed: ${f}`), ...check.missing.map((f) => `missing: ${f}`)].slice(0, 5).join(', ')}); nothing was changed.`);
   const zip = new AdmZip(file);
   // Every entry must stay inside the data folder and be one of the things a backup holds.
   const allowed = (rel) => FILES.includes(rel) || DIRS.some((d) => rel.startsWith(d.split(path.sep).join('/') + '/'));
@@ -100,7 +129,14 @@ function restoreBackup(dataDir, file, { safetyDir, version, flush, currentSettin
   const restored = readJson(settingsFile, {});
   for (const k of MACHINE_SETTINGS) if (currentSettings && k in currentSettings) restored[k] = currentSettings[k];
   fs.writeFileSync(settingsFile, JSON.stringify(restored, null, 2));
-  return { manifest, safety: safety.file };
+  // Read every restored file back and compare it with the manifest (settings.json is rewritten above on purpose).
+  let verified = 0;
+  const mismatched = [];
+  for (const [rel, h] of Object.entries(manifest.hashes || {})) {
+    if (rel === 'settings.json') { verified++; continue; }
+    try { if (sha256(fs.readFileSync(path.join(dataDir, rel))) === h) verified++; else mismatched.push(rel); } catch { mismatched.push(rel); }
+  }
+  return { manifest, safety: safety.file, verified, mismatched, unverified: !manifest.hashes };
 }
 
 /** Daily automatic backup into a folder, keeping the newest `keep` files. */
@@ -111,4 +147,4 @@ function autoBackup(dataDir, dir, { version, flush, keep = 7 }) {
   return out;
 }
 
-module.exports = { createBackup, inspectBackup, restoreBackup, autoBackup, countsOf, stamp, EXT };
+module.exports = { createBackup, inspectBackup, verifyBackup, restoreBackup, autoBackup, countsOf, stamp, EXT };

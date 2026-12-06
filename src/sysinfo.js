@@ -83,8 +83,8 @@ const SYSTEM_DEF = {
   parameters: { type: 'object', properties: { what: { type: 'string', enum: ['all', 'overview', 'devices', 'toolchains'] } } },
 };
 
-function sysProvider() {
-  return { id: 'system', defs: () => [SYSTEM_DEF], run: async (_n, a) => ({ output: format(await gather(a.what || 'all')) }) };
+function sysProvider(onResult = null) {
+  return { id: 'system', defs: () => [SYSTEM_DEF], run: async (_n, a) => { const r = await gather(a.what || 'all'); onResult?.(r); return { output: format(r) }; } };
 }
 
 module.exports = { sysProvider, gather, format, SYSTEM_DEF, TOOLS };

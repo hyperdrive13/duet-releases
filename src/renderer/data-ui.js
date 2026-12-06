@@ -37,7 +37,7 @@ $('#restoreBackup').onclick = async () => {
   try { pick = await api.backup.pickRestore(); } catch (err) { alert(cleanErr(err)); return; }
   if (!pick) return;
   const m = pick.manifest;
-  $('#restoreFrom').textContent = `Backup from ${new Date(m.createdAt).toLocaleString([], { dateStyle: 'long', timeStyle: 'short' })}${m.computer ? ` on ${m.computer}` : ''}${m.version ? `, Duet ${m.version}` : ''}.`;
+  $('#restoreFrom').textContent = `Backup from ${new Date(m.createdAt).toLocaleString([], { dateStyle: 'long', timeStyle: 'short' })}${m.computer ? ` on ${m.computer}` : ''}${m.version ? `, Duet ${m.version}` : ''}. ${pick.verify?.unverified ? 'Made before file checks existed: it cannot be verified.' : pick.verify?.ok ? `All ${pick.verify.checked} files check out.` : `Damaged: ${(pick.verify?.bad || []).length + (pick.verify?.missing || []).length} files do not match. It will not be restored.`}`;
   const rows = [['Chats', 'chats'], ['Messages', 'messages'], ['Memories', 'memories'], ['Agents', 'agents'], ['Skills', 'skills'], ['Artifacts', 'artifacts'], ['Attachments', 'attachments']];
   $('#restoreTable').innerHTML = '<tr><th></th><th>Now</th><th>In the backup</th></tr>' +
     rows.map(([label, k]) => `<tr><td>${label}</td><td>${pick.current[k] ?? 0}</td><td>${m.counts?.[k] ?? 0}</td></tr>`).join('');

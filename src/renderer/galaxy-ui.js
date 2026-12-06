@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null;
   const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
@@ -47,6 +47,7 @@
     try { evst = await api.evaluator?.status(); } catch { evst = null; }
     try { objs = await api.objectives?.list(); } catch { objs = null; }
     try { cogLast = await api.evaluator?.cognitionLast(); } catch { cogLast = null; }
+    try { fx = await api.failures?.summary(); } catch { fx = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -315,6 +316,7 @@
       ${objectivesHtml()}
       ${immuneHtml()}
       ${evalHtml()}
+      ${failuresHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
       ${snap.failures?.length ? `<h4>Recent failed calls</h4><ul class="gx-list">${snap.failures.slice(0, 5).map((f) => `<li><code>${escH(f.tool)}</code> ${escH(f.error.slice(0, 90))}</li>`).join('')}</ul>` : ''}
       <h4>How the galaxy changed</h4>
@@ -429,6 +431,13 @@
       <div class="gx-actions">${evBusy || evst.running ? '<button type="button" data-gx="evstop">Stop evaluation</button>' : '<button type="button" data-gx="evrun" title="Uses the local model; it must already be on">Run 30 tests</button><button type="button" data-gx="cogrun" title="Same fresh tests answered directly and with the inverted Möbius cycle; shows the score and the cost of each">Compare Möbius cycle vs direct</button>'}</div>
       ${cogLast ? `<p class="ho-muted">Möbius cycle (${escH(when(cogLast.at))}): <b>${escH(cogLast.verdict)}</b>, ${escH(cogLast.why)}. Cost per item: ${cogLast.cost.callsPerItem.direct} vs ${cogLast.cost.callsPerItem.cycle} calls. ${escH(cogLast.advice)} Cycle is ${state?.settings?.cognitionCycle ? 'on' : 'off'} (Matrix → Evolution).</p>` : ''}
       ${h.length ? `<ul class="gx-list">${h.slice(0, 6).map((r) => `<li><span class="ho-muted">${escH(when(r.at))}</span> level ${r.level}: <b>${pct(r.rate)}</b> (${r.passed}/${r.n}, 95% ${pct(r.ci[0])}–${pct(r.ci[1])}) <span class="ho-muted">${Object.entries(r.byFamily || {}).map(([f, x]) => `${f} ${x.passed}/${x.n}`).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="ho-muted">No runs yet.</p>'}`;
+  }
+  function failuresHtml() {
+    if (!fx) return '';
+    const a = fx.world.accuracy;
+    return `<h4>Failure lessons and world model</h4>
+      <p class="ho-muted">${fx.total ? `${fx.total} failures recorded, ${fx.openCount ? `${fx.openCount} without a known cause` : "all with a known cause"}.` : "No failures recorded yet."} The same failing call is not repeated unchanged; recurring failures become memory notes. World model: ${fx.world.subjects} subjects, ${fx.world.stale} stale facts, predictions ${a.n ? `${a.hits}/${a.n} came true` : 'not scored yet'}.</p>
+      ${fx.patterns.length ? `<ul class="gx-list">${fx.patterns.map((p) => `<li><code>${escH(p.name)}</code> ${escH(p.category)} ×${p.count}${p.lessons.length ? ` <span class="ho-muted">lesson: ${escH(p.lessons.at(-1).slice(0, 100))}</span>` : ' <span class="ho-muted">no lesson yet</span>'}</li>`).join('')}</ul>` : ''}`;
   }
   function immuneHtml() {
     const im = snap.immune;

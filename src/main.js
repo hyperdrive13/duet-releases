@@ -979,6 +979,12 @@ function registerRest() {
     } finally { evalRun = null; }
   });
   ipcMain.handle('evaluator:compare', (_e, a, b) => sharedOf(brain).evaluator.compare(String(a), String(b)));
+  // ---- Failure intelligence and the world model (read-only views for owners) ----
+  ipcMain.handle('failures:summary', () => {
+    const sh = sharedOf(brain);
+    const acc = sh.world.accuracy();
+    return { openCount: sh.failures.list({ open: true }).length, total: sh.failures.list().length, patterns: sh.failures.patterns().slice(0, 6), world: { subjects: sh.world.subjects().length, stale: sh.world.stale().length, accuracy: acc } };
+  });
   // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
   const objs = () => sharedOf(brain).objectives;
   ipcMain.handle('objectives:list', () => objs().list().map(({ calls, effects, ...o }) => ({ ...o, checkpoints: o.checkpoints.slice(-5) })));
@@ -1276,7 +1282,7 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('backup:pickRestore', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Restore a Duet backup', defaultPath: backupDir(), properties: ['openFile'], filters: [{ name: 'Duet backup', extensions: ['duetbackup'] }] });
     if (r.canceled) return null;
-    return { file: r.filePaths[0], manifest: backup.inspectBackup(r.filePaths[0]), current: backup.countsOf(dataDir()) };
+    return { file: r.filePaths[0], manifest: backup.inspectBackup(r.filePaths[0]), verify: backup.verifyBackup(r.filePaths[0]), current: backup.countsOf(dataDir()) };
   });
   ipcMain.handle('backup:restore', async (_e, file) => {
     if (running.size) throw new Error('A reply is still running. Wait for it to finish (or stop it), then restore.');
@@ -1553,6 +1559,8 @@ app.whenReady().then(async () => {
   setInterval(() => { autonomyTick(); }, 60e3);
   setInterval(() => { evaluatorTick(); }, 5 * 60e3);
   setInterval(() => { objectiveTick(); }, 2 * 60e3);
+  // Recurring failures become memory notes (no model needed).
+  setInterval(() => { try { if (brain) sharedOf(brain).failures.consolidate(); } catch (e) { console.error('failure consolidation', e.message); } }, 10 * 60e3);
   // Trials waiting for the evaluator are measured once Duet is idle (the gate itself checks the model is on).
   setInterval(() => { try { if (evolution?.trials().some((c) => c.gateAt) && !running.size) evolution.evaluate(); } catch (e) { console.error('evolution gate tick failed', e.message); } }, 5 * 60e3);
   // Auto-push: once a self-update has come up healthy, it goes to the user's GitHub fork (Matrix → Self-update).

@@ -1316,7 +1316,7 @@ function sharedOf(brain) {
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null, srcRoot = null;
     try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
     const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
       sandbox, governance, evaluator,
@@ -1325,10 +1325,17 @@ function sharedOf(brain) {
       objectives: new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) }),
       // Every creation leaves a memory note (recalled after a restart, so it is reused rather than rebuilt).
       creations: new (require('./creations').Creations)({ dir: path.join(dir, 'creations'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
+      // Failure records (recurring ones become memory notes) and the world model; the model changes them only through
+      // its failure and world tools, never by writing the files.
+      failures: new (require('./failures').Failures)({ dir: path.join(dir, 'failures'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
+      world: new (require('./world').World)({ dir: path.join(dir, 'world') }),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
     // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
     const sh = shared.get(dir);
+    // Registries answer the world model for their own subjects (creation:<name>, objective:<id>), live.
+    sh.world.view('creation', (name) => { const c = sh.creations.list().find((x) => x.name === name); return c ? { kind: c.kind, status: c.status, version: c.version, objective: c.objective, source: c.source } : null; }, 'creation registry');
+    sh.world.view('objective', (id) => { const o = sh.objectives.get(id); return o ? { title: o.title, state: o.state, priority: o.priority } : null; }, 'objectives');
     sh.galaxy.onEvent = (e, spec) => {
       const c = sh.creations;
       const rec = c.byName('tool', e.tool);
@@ -1351,7 +1358,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance, objectives, creations, blueprint } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1364,10 +1371,14 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(creations.provider());
   box.add(blueprint.provider());
   box.add(objectives.provider({ canStart: () => (brain?.strand?.s?.() || {}).objectivesModelStart !== false }));
-  box.add(require('./sysinfo').sysProvider());
+  box.add(failures.provider());
+  box.add(world.provider());
+  // What the system tool sees becomes observations in the world model.
+  box.add(require('./sysinfo').sysProvider((r) => { try { world.ingestSystem(r); } catch { /* report only */ } }));
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
   governance.attach(box); // every call checked (emergency stop, holds, protected paths) and written to the audit chain
   objectives.attach(box); // side effects done in an earlier session of an objective are replayed, not repeated
+  failures.attach(box); // failed calls recorded and classified; the same call is not repeated unchanged after two failures
   return box;
 }
 

@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('duet', {
     stop: () => ipcRenderer.invoke('evaluator:stop'),
     compare: (a, b) => ipcRenderer.invoke('evaluator:compare', a, b),
   },
+  failures: {
+    summary: () => ipcRenderer.invoke('failures:summary'),
+  },
   immune: {
     status: () => ipcRenderer.invoke('memory:immune'),
     pass: () => ipcRenderer.invoke('memory:immunePass'),
