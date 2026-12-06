@@ -33,5 +33,32 @@ ok(parseTextToolCalls('read_file(path="a.txt") then read_file(path="b.txt")', kn
 
 ok(cleanModelText('Sure.\n<tool_code>probe_tool(word="duet")</tool_code>') === 'Sure.', 'the <tool_code> block is not shown to the user');
 
+// Qwen's XML form and the name{json} form (both seen from the local model)
+c = one('<function=probe_tool>\n<parameter=word>duet</parameter>\n<parameter=number>42</parameter>\n</function>');
+ok(c && c.name === 'probe_tool' && c.args.word === 'duet' && c.args.number === 42, 'the <function=…><parameter=…> form, numbers as numbers');
+c = one('<tool_call>\n<function=write_file>\n<parameter=path>a.txt</parameter>\n<parameter=content>\nline one\nline two\n</parameter>\n</function>\n</tool_call>');
+ok(c && c.name === 'write_file' && c.args.content === 'line one\nline two', 'inside <tool_call>, multi-line values kept without the edge newlines');
+ok(parseTextToolCalls('<function=format_disk><parameter=drive>C</parameter></function>', known).length === 0, 'an XML call to a tool not offered is ignored');
+c = one('call:default_api:probe_tool{"word": "duet", "number": 42}');
+ok(c && c.args.word === 'duet' && c.args.number === 42, 'call:default_api:name{json}');
+c = one('read_file{"path": "a.txt"}');
+ok(c && c.args.path === 'a.txt', 'name{json}');
+ok(parseTextToolCalls('read_file{not json}', known).length === 0, 'name{…} that is not JSON is not a call');
+ok(cleanModelText('Ok.\n<function=probe_tool><parameter=word>x</parameter></function>') === 'Ok.', 'the XML call is not shown to the user');
+
+// bare JSON calls and loose objects (seen with thinking on)
+c = one('{"name": "probe_tool", "arguments": {"word": "duet", "number": 42}}');
+ok(c && c.args.word === 'duet' && c.args.number === 42, 'a bare JSON call');
+c = one('[\n  {"name": "probe_tool", "arguments": {"word": "duet", "number": 42}}\n]');
+ok(c && c.args.number === 42, 'a JSON array with one call');
+c = one('{"call": "probe_tool", "args": {"word": "duet", "number": 42}}');
+ok(c && c.args.word === 'duet', 'call / args keys');
+c = one('```json\n{"name": "read_file", "parameters": {"path": "a.txt"}}\n```');
+ok(c && c.args.path === 'a.txt', 'parameters key, in a code fence');
+c = one('call: default:probe_tool{word: "duet", number: 42}');
+ok(c && c.args.word === 'duet' && c.args.number === 42, 'call: default:name{key: value} with unquoted keys');
+ok(parseTextToolCalls('{"name": "format_disk", "arguments": {"drive": "C"}}', known).length === 0, 'a bare JSON call to a tool not offered is ignored');
+ok(parseTextToolCalls('The config is {"name": "duet", "port": 8080}.', known).length === 0, 'ordinary JSON with a name field is not a call');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

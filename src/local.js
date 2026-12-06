@@ -231,15 +231,64 @@ function parseTextToolCalls(text, known = null) {
   if (calls.length || !known?.length) return calls;
   const names = [...new Set(known)].filter((n) => /^[A-Za-z_][\w-]*$/.test(n));
   if (!names.length) return calls;
-  const call = new RegExp(`(?<![\\w.-])(${names.map((n) => n.replace(/-/g, '\\-')).join('|')})\\s*\\(`, 'g');
+  const alt = names.map((n) => n.replace(/-/g, '\\-')).join('|');
   const s = String(text || '');
+  const add = (name, args) => calls.push({ id: `call_t${calls.length + 1}`, name, args });
+  // Qwen's XML form: <function=name><parameter=key>value</parameter>...</function>
+  const xml = new RegExp(`<function=(${alt})>([\\s\\S]*?)</function>`, 'g');
+  while ((m = xml.exec(s))) {
+    const args = {};
+    for (const p of m[2].matchAll(/<parameter=([A-Za-z_]\w*)>([\s\S]*?)<\/parameter>/g)) {
+      const v = p[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+      args[p[1]] = /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v.trim()) : /^(true|false)$/i.test(v.trim()) ? v.trim().toLowerCase() === 'true' : v;
+    }
+    if (Object.keys(args).length) add(m[1], args);
+  }
+  if (calls.length) return calls;
+  // A bare JSON call (or an array of them): {"name"|"call"|"function": tool, "arguments"|"args"|"parameters": {...}}
+  const bare = s.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  if (/^[[{]/.test(bare)) {
+    let j = null;
+    try { j = JSON.parse(bare); } catch { /* not JSON */ }
+    for (const it of [].concat(j || [])) {
+      const name = it && (it.name || it.call || it.function);
+      let args = it && (it.arguments ?? it.args ?? it.parameters);
+      if (typeof args === 'string') args = safeJson(args);
+      if (typeof name === 'string' && names.includes(name) && args && typeof args === 'object' && !Array.isArray(args)) add(name, args);
+    }
+    if (calls.length) return calls;
+  }
+  // name(key="value", n=42), name{json}, call:default_api:name{json} and call: default:name{key: value}
+  const call = new RegExp(`(?<![\\w.-])(?:call:\\s*(?:default(?:_api)?:)?)?(${alt})\\s*([({])`, 'g');
   while ((m = call.exec(s))) {
-    const args = parseCallArgs(s, m.index + m[0].length);
-    if (!args) continue;
-    calls.push({ id: `call_t${calls.length + 1}`, name: m[1], args: args.args });
-    call.lastIndex = args.end;
+    const start = m.index + m[0].length;
+    const got = m[2] === '(' ? parseCallArgs(s, start) : jsonObjectAt(s, start - 1);
+    if (!got) continue;
+    add(m[1], got.args);
+    call.lastIndex = got.end;
   }
   return calls;
+}
+
+/** A JSON object starting at s[i] === '{' (strings may contain braces); null unless it parses to an object with keys. */
+function jsonObjectAt(s, i) {
+  let depth = 0, inStr = false;
+  for (let j = i; j < s.length; j++) {
+    const ch = s[j];
+    if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      const raw = s.slice(i, j + 1);
+      let v = null;
+      try { v = JSON.parse(raw); } catch {
+        // {word: "duet", number: 42}: keys without quotes
+        try { v = JSON.parse(raw.replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":')); } catch { return null; }
+      }
+      return v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length ? { args: v, end: j + 1 } : null;
+    }
+  }
+  return null;
 }
 
 /** key=value (or key: value) pairs from position i up to the closing parenthesis; null if anything else is there. */
@@ -301,6 +350,7 @@ const cleanModelText = (t) => String(t || '')
   .replace(/<think>[\s\S]*$/, '')
   .replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '')
   .replace(/<tool_code>[\s\S]*?(<\/tool_code>|$)/g, '')
+  .replace(/<function=[\w-]+>[\s\S]*?(<\/function>|$)/g, '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
