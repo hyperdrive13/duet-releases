@@ -13,6 +13,9 @@
 //     in "recall" mode only core memories sit in the cached briefing and the rest are recalled per message
 //   - the loop pass (background, never blocks a reply): fold (strength decay, size report), distill (repeated
 //     procedures become skills), and a git commit of the brain folder so every change can be audited and undone
+//   - the double helix (helix.js): a second, episodic strand (one entry per finished turn) cross-linked by base
+//     pairs to the memories each turn recalled, drew on or wrote; recall walks both strands and across the pairs,
+//     and the loop pass consolidates unpaired episodes into new memories
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -26,6 +29,8 @@ const writeJson = (f, v) => { const t = f + '.tmp'; fs.writeFileSync(t, JSON.str
 const hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 16);
 const STOP = new Set('a an and are as at be but by for from has have i in is it its of on or that the this to was were will with you your we our they them he she his her not no do does did can could should would about into than then there these those what when where which who why how also just so if'.split(' '));
 const tokens = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9À-￿]+/g, ' ').split(' ').filter((w) => w.length > 1 && !STOP.has(w));
+
+const { Helix } = require('./helix');
 
 const DEFAULT_CREATOR = `# Creators
 
@@ -53,6 +58,18 @@ class Strand {
     this.embed = null; // { proc, port, model, ready }
     this.loopState = readJson(this.loopFile, { passes: 0, last: null, log: [] });
     this.passing = false;
+    this.helix = new Helix({ dir: this.dir, tokens, getSettings: this.getSettings });
+    this.lastRecall = null; // { query, names, at }: what recallBlock put in front of the model, for the turn's pairs
+  }
+
+  /** A finished turn onto the episodic strand, paired with the memories it touched. */
+  recordEpisode(e) {
+    try { return this.helix.record(e); } catch (err) { console.error('helix record failed', err.message); return null; }
+  }
+  /** The memory names the last recall for this text put in front of the model (within the last 30 minutes). */
+  recalledFor(query) {
+    const r = this.lastRecall;
+    return r && r.query === String(query) && Date.now() - r.at < 30 * 60e3 ? r.names : [];
   }
 
   s() { return this.getSettings() || {}; }
@@ -112,6 +129,8 @@ class Strand {
         parameters: { type: 'object', properties: { query: { type: 'string' }, k: { type: 'number', description: 'How many (default 6)' } }, required: ['query'] } },
       ...(!head ? [] : [{ name: 'memory_history', description: 'Earlier versions of one memory (also a forgotten one), newest first, from the brain\'s git history. Pass restore with a version id to put that version back (the current text is kept in history, so it can be undone).',
         parameters: { type: 'object', properties: { name: { type: 'string', description: 'The memory\'s name or alias' }, restore: { type: 'string', description: 'Optional: version id to restore' } }, required: ['name'] } }]),
+      { name: 'search_episodes', description: 'Search the episodic strand: what happened in earlier chats (when, which chat, what was asked and answered) and which memories each episode is paired with. Use for "when did we…", "what did we try last time…".',
+        parameters: { type: 'object', properties: { query: { type: 'string' }, k: { type: 'number', description: 'How many (default 5)' } }, required: ['query'] } },
       { name: 'send_message', description: 'Send a message to another agent by name (or "all"). Agents read it on their next step.',
         parameters: { type: 'object', properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] } },
       { name: 'read_messages', description: 'Read messages other agents sent you.', parameters: { type: 'object', properties: {} } },
@@ -124,7 +143,15 @@ class Strand {
       return { output: hits.length ? hits.map((h) => this.brain.memoryBlock(h.m).trim() +
         (h.m.backlinks?.length ? `\nLinked from: ${h.m.backlinks.slice(0, 8).join(', ')}` : '') +
         (h.m.outlinks?.length ? `\nLinks to: ${h.m.outlinks.slice(0, 8).join(', ')}` : '') +
+        (h.episodes?.length ? `\nSeen in: ${h.episodes.map((x) => this.helix.line(x.ep, 120)).join(' | ')}` : '') +
         `\n(score ${h.score.toFixed(2)}${h.via ? `, via ${h.via}` : ''})`).join('\n\n') : 'Nothing in memory matches.' };
+    }
+    if (name === 'search_episodes') {
+      const hits = this.helix.search(String(args.query || ''), Math.min(20, Number(args.k) || 5));
+      return { output: hits.length ? hits.map((h) => {
+        const mems = this.helix.memoriesOf(h.ep.id).slice(0, 6).map((x) => x.name);
+        return this.helix.line(h.ep, 600) + (mems.length ? `\nPaired memories: ${mems.join(', ')}` : '');
+      }).join('\n\n') : 'No earlier episode matches.' };
     }
     if (name === 'memory_history') {
       const target = this.brain.findMemory(String(args.name || ''))?.name || String(args.name || '');
@@ -219,6 +246,23 @@ class Strand {
       }
       top.push(...extra.slice(0, Math.max(1, Math.round(k / 2))));
     }
+    // Across the helix: episodes that match the text bring in the memories they are paired with, and every hit
+    // carries the episodes it is paired with (where and when it came up).
+    if (this.helix.on()) {
+      const have = new Set(top.map((x) => x.m.name));
+      const byName = new Map(mems.map((m) => [m.name, m]));
+      const best = top[0]?.score || 1;
+      const extra = [];
+      for (const e of this.helix.search(query, Number(s.memoryHelixEpisodesK) || 3)) {
+        for (const p of this.helix.memoriesOf(e.ep.id).slice(0, 3)) {
+          if (have.has(p.name) || !byName.has(p.name)) continue;
+          have.add(p.name);
+          extra.push({ m: byName.get(p.name), score: best * 0.45 * e.score * Math.min(1, p.w / 2), via: `episode ${e.ep.at.slice(0, 10)} in ${e.ep.chatTitle || 'a chat'}` });
+        }
+      }
+      top.push(...extra.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.round(k / 3))));
+      for (const h of top) h.episodes = this.helix.episodesOf(h.m.name, 2);
+    }
     return top;
   }
 
@@ -230,12 +274,26 @@ class Strand {
     if (!hits.length) return '';
     const budget = Number(this.s().memoryRecallBytes) || 6000;
     let out = '', used = 0;
+    const names = [];
     for (const h of hits) {
-      const b = this.brain.memoryBlock(h.m);
+      const seen = h.episodes?.length ? `Seen in: ${h.episodes.map((x) => this.helix.line(x.ep, 90)).join(' | ')}\n` : '';
+      const b = this.brain.memoryBlock(h.m) + seen;
       if (used + b.length > budget) break;
-      out += b; used += b.length;
+      out += b; used += b.length; names.push(h.m.name);
     }
-    return out ? `[Recalled from your memory for this message (search_memory finds more):${out}]\n\n` : '';
+    // The episodic strand: earlier turns that match, so the model knows what already happened.
+    let eps = '';
+    if (this.helix.on()) {
+      for (const e of this.helix.search(query, Number(this.s().memoryHelixEpisodesK) || 3)) {
+        if (e.score < 0.35) continue;
+        const l = `- ${this.helix.line(e.ep, 220)}\n`;
+        if (used + l.length > budget * 1.25) break;
+        eps += l; used += l.length;
+      }
+    }
+    this.lastRecall = { query: String(query), names, at: Date.now() };
+    return (out ? `[Recalled from your memory for this message (search_memory finds more):${out}]\n\n` : '') +
+      (eps ? `[Earlier episodes that match (search_episodes finds more):\n${eps}]\n\n` : '');
   }
 
   // ---------- embeddings (second llama-server, embedding mode) ----------
@@ -336,7 +394,33 @@ class Strand {
           }
         } catch { /* the model answered badly: next pass */ }
       }
-      report.committed = await this.commit(`strand pass ${this.loopState.passes + 1}: ${report.skills.length} skill(s), ${report.folded} fading`);
+      // Consolidate: episodes no memory is paired with yet become memories when they hold something lasting.
+      report.consolidated = [];
+      if (this.helix.on() && s.memoryHelixConsolidate !== false && ask) {
+        const eps = this.helix.unpaired(12);
+        if (eps.length >= 3) {
+          const known = this.brain.listMemories().map((m) => `- ${m.name}: ${m.description}`).slice(0, 150).join('\n');
+          const prompt = 'These are recent episodes (turns of conversation) that no memory covers yet. If several of them show something lasting ' +
+            '(a fact about the user or their projects, a decision, a preference, a fix that worked), write it as a memory and list the episode ids it came from. ' +
+            'Skip small talk, one-off questions and anything an existing memory already says. Reply with ONLY JSON: ' +
+            '{"memories":[{"name":"kebab-name","type":"user|project|feedback|reference","description":"one line","body":"the memory","episodes":["ep-…"]}]} with at most 2, or {"memories":[]}.\n\n' +
+            `Existing memories:\n${known || '(none)'}\n\nEpisodes:\n${eps.map((e) => `[${e.id}] ${this.helix.line(e, 400)}`).join('\n')}`;
+          try {
+            const text = await ask('You consolidate an agent\'s episodic memory into lasting memories in Duet. Output only JSON.', prompt);
+            const j = JSON.parse((/\{[\s\S]*\}/.exec(text) || ['{}'])[0]);
+            for (const mm of (j.memories || []).slice(0, 2)) {
+              if (!mm?.name || !mm?.body || this.brain.getMemory(mm.name)) continue;
+              const made = this.brain.saveMemory({ name: mm.name, type: mm.type, description: mm.description || mm.name, body: mm.body, scope: ['local'] }, { by: 'local', how: 'consolidated', detail: 'from episodes' });
+              const ids = new Set(eps.map((e) => e.id));
+              for (const id of (mm.episodes || []).filter((x) => ids.has(x))) this.helix.pair(id, made.name, ['consolidated']);
+              report.consolidated.push(made.name);
+            }
+          } catch { /* the model answered badly: next pass */ }
+          for (const e of eps) this.helix.consolidated.add(e.id);
+          try { this.helix.save(); } catch { /* next pass */ }
+        }
+      }
+      report.committed = await this.commit(`strand pass ${this.loopState.passes + 1}: ${report.skills.length} skill(s), ${report.consolidated.length} consolidated, ${report.folded} fading`);
       this.loopState.passes += 1;
       this.loopState.last = report.at;
       this.loopState.log = [...(this.loopState.log || []), report].slice(-50);
@@ -352,8 +436,10 @@ class Strand {
     if (!fs.existsSync(path.join(this.dir, '.git'))) {
       const r = await git(['init', '-q']);
       if (!r.ok) return false;
-      try { fs.writeFileSync(path.join(this.dir, '.gitignore'), 'strand-vectors.json\nmailbox.json\n*.tmp\n'); } catch { /* fine */ }
+      try { fs.writeFileSync(path.join(this.dir, '.gitignore'), 'strand-vectors.json\nmailbox.json\n*.tmp\nepisodes.jsonl\n'); } catch { /* fine */ }
     }
+    // The episodic strand grows every turn: kept out of the brain's git history (helix.json, the pairs, is kept).
+    try { const gi = path.join(this.dir, '.gitignore'); const t = fs.readFileSync(gi, 'utf8'); if (!/^episodes\.jsonl$/m.test(t)) fs.appendFileSync(gi, '\nepisodes.jsonl\n'); } catch { /* fine */ }
     await git(['add', '-A']);
     const r = await git(['-c', 'user.name=Duet strand', '-c', 'user.email=strand@duet.local', 'commit', '-q', '-m', message]);
     return r.ok;
@@ -406,6 +492,7 @@ class Strand {
       vectors: Object.keys(this.vectors).length, embedModel: this.s().memoryEmbedModel || '', embedRunning: !!this.embed?.ready, embedError: this.lastEmbedError || null,
       agents: Object.keys(this.registry().agents).length, messages: this.mail().length, passes: this.loopState.passes, lastPass: this.loopState.last, log: (this.loopState.log || []).slice(-8),
       creator: this.creator(), registry: Object.values(this.registry().agents),
+      helix: this.helix.stats(),
     };
   }
 }

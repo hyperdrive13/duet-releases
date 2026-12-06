@@ -692,7 +692,7 @@ class TurnRunner {
       if (name === 'duet_ui' && this.brain?.liveUi) return await this.brain.liveUi.run(args, 'local');
       if (name === 'artifact' && this.artifacts) return require('./artifacts').runTool(this.artifacts, args, { model: 'local', chatId: this.chat.id, emit: this.emit, cwd: this.settings.projectDir || this.workspace });
       if (name === 'duet_evolve') { const r = await this.brain.evolve.run(args); if (args.action && args.action !== 'status') this.emit({ type: 'evolve-changed' }); return r; }
-      if (this.brain?.strand && ['search_memory', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
+      if (this.brain?.strand && ['search_memory', 'search_episodes', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
         return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}`).join('\n') : 'No agents yet.' };
@@ -970,6 +970,7 @@ class TurnRunner {
     this.chat.updatedAt = Date.now();
     this.save();
     this.send('turn-done', { status: this.turn.status });
+    if (this.turn.status === 'done' && this.useBrain && this.brain?.strand) { try { this.helixRecord(); } catch (e) { console.error('helix failed', e); } }
     if (this.participants.has('local') && this.useBrain && this.brain?.evolve) { try { this.evolveAfterTurn(); } catch (e) { console.error('evolution failed', e); } }
     if (this.turn.status === 'done' && this.participants.has('local') && this.useBrain) {
       const usedTools = this.turn.entries.some((e) => e.model === 'local' && e.tools?.some((t) => t.status === 'done'));
@@ -979,6 +980,21 @@ class TurnRunner {
       const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
       if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
     }
+  }
+
+  /** The finished turn onto the episodic strand, base-paired with the memories it recalled, drew on and wrote. */
+  helixRecord() {
+    const strand = this.brain.strand;
+    const entries = this.turn.entries.filter((e) => e.status === 'done' && e.kind !== 'activity' && !e.handoff);
+    if (!entries.length) return;
+    const mems = [];
+    for (const n of strand.recalledFor(this.prompt)) mems.push({ name: n, kind: 'recalled' });
+    for (const e of entries) {
+      for (const r of e.recalled || []) mems.push({ name: r.name, kind: 'used' });
+      for (const w of e.memories || []) if (w?.name && w.op !== 'skill' && w.op !== 'forget' && w.op !== 'delete') mems.push({ name: w.name, kind: 'wrote' });
+    }
+    strand.recordEpisode({ chatId: this.chat.id, chatTitle: this.chat.title, turnId: this.turn.id, prompt: this.prompt,
+      answers: entries.map((e) => ({ model: e.model, text: e.text })), memories: mems.filter((m) => this.brain.getMemory(m.name)) });
   }
 
   /** Scores the local model's answer for self-evolution, and every few answers runs an evolution pass in the background. */

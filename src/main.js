@@ -17,6 +17,7 @@ const { LocalModel, isElevated, findOllama } = require('./local');
 const ollamaServer = require('./ollama-server');
 const { LlamaCpp } = require('./llamacpp');
 let llama = null;
+let polystrata = null; // PolyStrata engine (localKind polystrata)
 // Set once the local model is set up: rebuilds its memory snapshot during a quiet moment (see below).
 let refreshLocalBriefing = () => {};
 const { Artifacts, SCHEME: ARTIFACT_SCHEME, CSP: ARTIFACT_CSP } = require('./artifacts');
@@ -251,7 +252,7 @@ async function quickAsk(parts, ask, maxTokens) {
   require('fs').mkdirSync(dir, { recursive: true });
   const viaLocal = async () => (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens })).content;
   // A local model you haven't turned on (manual start) is skipped, not started.
-  const localUp = () => store.settings.localKind !== 'llamacpp' || !llama?.manual() || llama.running();
+  const localUp = () => !['llamacpp', 'polystrata'].includes(store.settings.localKind) || !llama?.manual() || (store.settings.localKind === 'polystrata' ? !!llama.armed : llama.running());
   if (parts.length === 1 && parts[0] === 'local') return localUp() ? viaLocal() : '';
   if (parts.includes('claude') && !capacity.check('claude').over) return (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt: ask, model: 'haiku', cwd: dir, timeoutMs: 90000 })).text;
   if (parts.includes('gemini') && !capacity.check('gemini').over) return (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt: ask, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 120000 })).text;
@@ -766,7 +767,7 @@ function registerRest() {
     emit({ type: 'local-state' });
     return r;
   });
-  ipcMain.handle('local:start', () => { llama.arm(); return withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : 'Starting the Ollama server', { model: 'local' }, () => local.ensureServer()); });
+  ipcMain.handle('local:start', () => { llama.arm(); return withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : local.cfg().kind === 'polystrata' ? 'Starting PolyStrata (a big model can take a few minutes)' : 'Starting the Ollama server', { model: 'local' }, () => local.ensureServer()); });
   ipcMain.handle('local:use', (_e, name) => store.saveSettings({ localModel: name }));
   ipcMain.handle('local:remove', async (_e, name) => {
     await local.remove(name);
@@ -869,7 +870,7 @@ function registerRest() {
       return { ok, viaText, call: call || null, content: String(r.content || '').slice(0, 800), ms: Date.now() - t0, usage: r.usage };
     } catch (e) { return { ok: false, error: e.message, hint: e.hint, ms: Date.now() - t0 }; }
   });
-  ipcMain.handle('llama:stop', async () => { llama.disarm(); await llama.stop(); emit({ type: 'local-changed' }); return true; });
+  ipcMain.handle('llama:stop', async () => { llama.disarm(); await llama.stop(); try { polystrata?.stop(); } catch { /* not running */ } emit({ type: 'local-changed' }); return true; });
   ipcMain.handle('llama:log', () => { try { return require('fs').readFileSync(llama.logFile, 'utf8').split(/\r?\n/).slice(-80).join('\n'); } catch { return ''; } });
   ipcMain.handle('llama:autotune', () => llamaRun('tune', 'Auto-tuning the local model', async (p, signal) => {
     const model = store.settings.localModel;
@@ -1228,7 +1229,9 @@ app.whenReady().then(async () => {
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   // Turned off: the memory-search (embedding) server goes too, and the window shows the model as off.
   llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } emit({ type: 'local-state' }); };
-  local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama });
+  polystrata = new (require('./polystrata').PolyStrata)({ getSettings: () => store.settings, logDir: app.getPath('userData') });
+  polystrata.onState = () => emit({ type: 'local-state' });
+  local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama, ps: polystrata });
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
@@ -1366,7 +1369,7 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
 process.on('exit', () => { try { llama?.stopNow(); } catch { /* gone */ } });
 
 app.on('before-quit', (e) => {

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 
-const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '' };
+const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '', polystrata: '' };
 
 class LocalError extends Error {
   constructor(message, { hint, detail } = {}) { super(message); this.hint = hint; this.detail = detail; }
@@ -572,18 +572,24 @@ function parseShow(r, name) {
 // ---------- provider ----------
 class LocalModel {
   /** @param {() => object} getSettings @param {{logDir?: string}} [opts] logDir: where a server Duet starts writes its output */
-  constructor(getSettings, { logDir, llama } = {}) { this.getSettings = getSettings; this.logDir = logDir || null; this.llama = llama || null; }
+  constructor(getSettings, { logDir, llama, ps } = {}) { this.getSettings = getSettings; this.logDir = logDir || null; this.llama = llama || null; this.ps = ps || null; }
+
+  /** PolyStrata (Duet starts it): honours the manual-start switch like llama.cpp, then waits for it to load. */
+  async psEnsure() {
+    if (this.llama?.manual?.() && !this.llama.armed) throw new LocalError('The local model is off.', { hint: 'Turn it on with Power (left rail) when you are ready.', detail: 'off' });
+    try { return await this.ps.ensure(); } catch (e) { throw new LocalError(e.message, { hint: e.hint }); }
+  }
 
   cfg() {
     const s = this.getSettings();
     const p = s.localParams || {};
     const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // 'llamacpp': Duet runs llama.cpp itself (no Ollama); 'ollama'; 'openai': any OpenAI-compatible server.
-    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : 'ollama';
+    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'polystrata' && this.ps ? 'polystrata' : 'ollama';
     return {
       kind,
-      url: kind === 'llamacpp' ? (this.llama?.url || '') : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
-      model: s.localModel || '',
+      url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
+      model: kind === 'polystrata' ? 'strata' : s.localModel || '',
       ctx: Math.max(2048, Number(s.localCtx) || 32768),
       // "-1" (until released) has to go to Ollama as a number: as a string it isn't a valid duration.
       keepAlive: s.localKeepAlive === '-1' || s.localKeepAlive === -1 ? -1 : s.localKeepAlive || '30m',
@@ -642,6 +648,10 @@ class LocalModel {
   async status() {
     const c = this.cfg();
     if (c.kind === 'llamacpp') return this.llamaStatus(c);
+    if (c.kind === 'polystrata') {
+      const up = await this.ps.health();
+      return { running: up, kind: c.kind, url: c.url, models: [{ name: 'strata' }], model: 'strata', installed: this.ps.installed(), starting: !!this.ps.starting, elevated: isElevated() };
+    }
     try {
       if (c.kind === 'ollama') {
         const v = await this.fetchJson(`${c.url}/api/version`, {}, 2500);
@@ -669,6 +679,7 @@ class LocalModel {
     const c = this.cfg();
     let s = await this.status();
     if (c.kind === 'llamacpp') { if (c.model) await this.llama.ensure(c.model); return this.status(); }
+    if (c.kind === 'polystrata') { await this.psEnsure(); return this.status(); }
     if (s.running || c.kind !== 'ollama') return s;
     if (await portOpen(c.url)) {
       for (let i = 0; i < (Number(process.env.DUET_SERVER_WAIT_TRIES) || 15) && !s.running; i++) { await new Promise((r) => setTimeout(r, 2000)); s = await this.status(); }
@@ -820,6 +831,7 @@ class LocalModel {
   async release(name) {
     const c = this.cfg();
     if (c.kind === 'llamacpp') { const names = this.llama.loaded().map((m) => m.name); await this.llama.stop(); return { released: names }; }
+    if (c.kind === 'polystrata') { const was = this.ps.ours(); this.ps.stop(); return { released: was ? ['strata'] : [] }; }
     if (c.kind !== 'ollama') return { released: [] };
     const names = name ? [name] : (await this.loaded()).map((m) => m.name);
     for (const n of names) {
@@ -866,6 +878,7 @@ class LocalModel {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     if (c.kind === 'ollama') await this.ensureServer();
+    if (c.kind === 'polystrata') await this.psEnsure();
     if (c.kind === 'llamacpp') {
       try { await this.llama.ensure(c.model); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
       c.url = this.llama.url;
@@ -882,8 +895,8 @@ class LocalModel {
     const think = noThink ? undefined : quick ? false : c.think;
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
-      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
-    if (!isOllama) applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
+      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...(c.kind === 'polystrata' ? (think === false ? { reasoning_effort: 'none' } : {}) : openAiParams(c)), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+    if (!isOllama && c.kind !== 'polystrata') applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
     let r;
     try {
       r = await longPost(url, body, signal);

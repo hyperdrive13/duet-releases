@@ -47,6 +47,10 @@ class Store {
       // Local model
       localKind: 'llamacpp',      // 'llamacpp' (Duet runs llama.cpp itself, no Ollama) | 'ollama' | 'openai' (LM Studio, Jan, ...)
       localUrl: '',               // blank = default for the kind
+      polystrataDir: '',          // PolyStrata's folder (localKind 'polystrata'): Duet runs its terminal\run-*.bat
+      polystrataRun: '',          // which run script (blank = the newest run-*.bat)
+      polystrataPort: 8080,
+      polystrataStartSec: 900,    // how long a first load may take
       localModel: '',
       localCtx: 32768,
       localTools: 'full',         // 'full' | 'ask' | 'off'
@@ -166,6 +170,10 @@ class Store {
       memoryDistill: true,
       memoryGit: true,            // git history of the brain folder (needs git)
       memoryCap: 400,             // above this, the weakest non-core memories are tagged #fading
+      memoryHelix: true,          // the double helix: episodic strand + base pairs to memories, recalled together
+      memoryHelixEpisodesK: 3,    // matching episodes shown/crossed per message
+      memoryHelixCap: 3000,       // episodes kept (oldest dropped with their pairs)
+      memoryHelixConsolidate: true, // the loop pass turns unpaired episodes into memories
       ...saved,
     };
     // First run of the modded build: no silent updates (an official update would replace this build), no Ollama.

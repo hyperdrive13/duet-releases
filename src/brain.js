@@ -496,6 +496,7 @@ class Brain {
     }
     this.saveState();
     this.rewriteLinks(m.name, to, { by: meta.by || 'user', how: 'relinked' });
+    try { this.strand?.helix?.renameMemory(m.name, to); } catch { /* pairs are best-effort */ }
     this.deleteMemory(m.name, { relink: false, keepState: true });
     delete st.memHistory[m.name]; delete st.memUse[m.name]; if (st.crossed) delete st.crossed[m.name];
     this.saveState();
@@ -509,6 +510,7 @@ class Brain {
     if (relink) { try { this.rewriteLinks(name, null); } catch { /* links stay; counted as broken */ } }
     fs.rmSync(file);
     if (keepState) { this.invalidate(); return true; }
+    try { this.strand?.helix?.renameMemory(slugify(name), null); } catch { /* pairs are best-effort */ }
     if (this.state.memHistory[slugify(name)]) { delete this.state.memHistory[slugify(name)]; this.saveState(); }
     if (this.state.memUse[slugify(name)]) { delete this.state.memUse[slugify(name)]; this.saveState(); }
     if (this.state.crossed?.[slugify(name)]) { delete this.state.crossed[slugify(name)]; this.saveState(); }
@@ -1218,6 +1220,7 @@ class Brain {
     // b's own story moves into a's history; an import of b's file later lands in a.
     for (const h of this.state.memHistory[b.name] || []) (this.state.memHistory[a.name] ||= []).push({ ...h, detail: `${b.name}: ${h.detail || h.how || ''}`.trim() });
     (this.state.mergedInto ||= {})[b.name] = a.name;
+    try { this.strand?.helix?.renameMemory(b.name, a.name); } catch { /* pairs are best-effort */ }
     this.deleteMemory(b.name, { relink: false });
     this.state.mergeSuggestions = (this.state.mergeSuggestions || []).filter((p) => p.a !== b.name && p.b !== b.name);
     this.saveState();
