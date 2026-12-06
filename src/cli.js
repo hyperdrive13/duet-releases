@@ -337,7 +337,8 @@ async function checkClis(settings) {
   // Asynchronous: these used to run one after another with execFileSync and froze Duet for up to ~2 minutes.
   const run = (exe, args) => new Promise((resolve) => {
     require('child_process').execFile(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }, (err, stdout, stderr) => {
-      if (!err) return resolve(String(stdout).trim());
+      // Some CLIs (codex login status) answer on stderr even when they succeed.
+      if (!err) return resolve(String(stdout).trim() || String(stderr || '').trim());
       resolve(((stdout || '') + (stderr || '')).trim() || null);
     });
   });
