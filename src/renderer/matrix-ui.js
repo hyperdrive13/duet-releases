@@ -58,6 +58,7 @@ const MX_ROWS = [
   ['Memory', 'memoryLoopEvery', 'Loop every N replies', 'int', 3, NEXT, ''],
   ['Memory', 'memoryCrossing', 'Share proven memories with every model', 'bool', true, NEXT, ''],
   ['Memory', 'memoryCap', 'Memory cap', 'int', 400, NEXT, 'Above this, the weakest are marked #fading.'],
+  ['Memory', 'contextBudgetTokens', 'Context per message (tokens)', 'int', 4000, NEXT, 'What goes with each message besides the message: recalled memories, private memories, the open plan, matching failure lessons and world facts, in that order of priority, until this budget is used.'],
   ['Memory', 'memoryMobius', 'Inverted Möbius fold', 'bool', true, NEXT, 'Each finished local task folds into a compact entry at the end of the cached prefix, instead of the raw exchange: the next message reads only the new fold and itself, so replies start sooner and long chats stay small.'],
   ['Memory', 'memoryFoldChars', 'Fold size (characters of the answer)', 'int', 3000, NEXT, ''],
   ['Memory', 'memoryHelix', 'Double helix (episodic strand)', 'bool', true, NEXT, 'Every finished turn becomes an episode, base-paired with the memories it recalled, used or wrote. Recall walks both strands and across the pairs.'],

@@ -34,7 +34,7 @@ function better(b, a) {
 class Strategies {
   constructor({ dir = null } = {}) {
     this.dir = dir; this.data = {};
-    if (dir) { try { this.data = JSON.parse(fs.readFileSync(path.join(dir, 'strategies.json'), 'utf8')).data || {}; } catch { /* new */ } }
+    if (dir) this.data = require('./jsonstore').loadJson(path.join(dir, 'strategies.json'), {}).data || {};
   }
   save() {
     if (!this.dir) return;

@@ -26,7 +26,8 @@ class Creations {
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, 'creations.json');
     this.data = { items: [] };
-    try { this.data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
+    this.data = require('./jsonstore').loadJson(this.file, { items: [] });
+    if (!Array.isArray(this.data?.items)) this.data = { items: [] };
   }
   save() { const tmp = `${this.file}.tmp`; fs.writeFileSync(tmp, JSON.stringify(this.data, null, 1)); fs.renameSync(tmp, this.file); }
   get(id) { return this.data.items.find((x) => x.id === id) || null; }

@@ -155,6 +155,7 @@ class Store {
       workerMaxConcurrent: 2,     // sub-agents running at once, across all chats
       workerMaxPerTurn: 6,        // sub-agents one answer may start
       workerMinutes: 20,          // time budget of one sub-agent
+      contextBudgetTokens: 4000,  // per-message context besides the message (memories, plan, lessons, world facts)
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews

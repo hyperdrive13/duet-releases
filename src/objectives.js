@@ -39,7 +39,8 @@ class Objectives {
     this.file = path.join(dir, 'objectives.json');
     this.journal = path.join(dir, 'journal.jsonl');
     this.data = { items: [] };
-    try { this.data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
+    this.data = require('./jsonstore').loadJson(this.file, { items: [] });
+    if (!Array.isArray(this.data?.items)) this.data = { items: [] };
     // Recovery: whatever was running when Duet stopped resumes from its last checkpoint.
     for (const o of this.data.items) {
       if (o.state === 'running') {

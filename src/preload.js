@@ -45,6 +45,13 @@ contextBridge.exposeInMainWorld('duet', {
     stop: () => ipcRenderer.invoke('evaluator:stop'),
     compare: (a, b) => ipcRenderer.invoke('evaluator:compare', a, b),
   },
+  auth: {
+    status: () => ipcRenderer.invoke('auth:status'),
+    unlock: (owner, pin) => ipcRenderer.invoke('auth:unlock', owner, pin),
+    lock: () => ipcRenderer.invoke('auth:lock'),
+    setPin: (owner, pin, current) => ipcRenderer.invoke('auth:setPin', owner, pin, current),
+    resetPin: (owner, by, byPin) => ipcRenderer.invoke('auth:resetPin', owner, by, byPin),
+  },
   resources: {
     status: () => ipcRenderer.invoke('resources:status'),
   },

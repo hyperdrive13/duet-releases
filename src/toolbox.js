@@ -26,8 +26,13 @@ const { validate } = require('./contracts');
 
 class Toolbox {
   constructor() { this.providers = []; this.observers = []; this.lens = null; this.guard = null; }
-  /** Chains another guard after the current one (the first refusal or replay wins). */
-  addGuard(fn) {
+  /**
+   * Chains another guard after the current one (the first refusal or replay wins). A guard that crashes is skipped
+   * (the call goes on), unless it is essential (a safety check): then the call is refused.
+   */
+  addGuard(fn, { essential = false } = {}) {
+    const raw = fn;
+    fn = (n, a, c) => { try { return raw(n, a, c); } catch (e) { console.error('tool guard failed:', e.message); return essential ? { allow: false, reason: `a safety check failed (${e.message}), so the call was not run` } : { allow: true }; } };
     const prev = this.guard;
     this.guard = prev ? (n, a, c) => { const g = prev(n, a, c); return g && (!g.allow || g.replay) ? g : fn(n, a, c); } : fn;
     return this;

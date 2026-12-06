@@ -36,8 +36,9 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null;
-  const actor = () => localStorage.getItem('duetActor') || 'creator-a';
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null, cogLast = null, fx = null, rs = null, au = null, pinMode = null;
+  // With sign-in on, the signed-in owner acts; otherwise the owner chosen here.
+  const actor = () => (au?.required ? au.signedIn : null) || localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
   const flash = new Map();    // tool -> time
@@ -49,6 +50,7 @@
     try { cogLast = await api.evaluator?.cognitionLast(); } catch { cogLast = null; }
     try { fx = await api.failures?.summary(); } catch { fx = null; }
     try { rs = await api.resources?.status(); } catch { rs = null; }
+    try { au = await api.auth?.status(); } catch { au = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -61,7 +63,7 @@
     resize();
     if (!raf) raf = requestAnimationFrame(frame);
     clearInterval(poll);
-    poll = setInterval(() => { if (dlg.open) load(); }, 5000);
+    poll = setInterval(() => { if (dlg.open && !pinMode) load(); }, 5000); // not while a PIN is being typed
   }
   function close() { dlg.close(); }
   dlg.addEventListener('close', () => { cancelAnimationFrame(raf); raf = 0; clearInterval(poll); });
@@ -390,6 +392,19 @@
       if (a === 'evstop') { await api.evaluator.stop(); return; }
       if (a === 'memscan') { const r = await api.immune.pass(); if (typeof toast === 'function') toast(`Scanned ${r.scanned} memories.`); await load(); return; }
       if (a === 'verify') { auditCheck = await api.governance.verify(); renderSide(); return; }
+      if (a === 'setpin') { pinMode = { kind: 'set', owner: actor() }; renderSide(); setTimeout(() => side.querySelector('#gxPin')?.focus(), 0); return; }
+      if (a === 'pincancel') { pinMode = null; renderSide(); return; }
+      if (a === 'lock') { await api.auth.lock(); await load(); return; }
+      if (a === 'pinok') {
+        const pin = side.querySelector('#gxPin')?.value || '', cur = side.querySelector('#gxPinCur')?.value;
+        const m = pinMode; if (!m) return;
+        if (m.kind === 'unlock') {
+          const r = await api.auth.unlock(m.owner, pin);
+          if (!r.ok) { if (typeof toast === 'function') toast(`Not signed in: ${r.reason}.`); return; }
+          localStorage.setItem('duetActor', m.owner);
+        } else { await api.auth.setPin(m.owner, pin, cur ?? null); if (typeof toast === 'function') toast('PIN saved. Sign-in is now required to act as an owner.'); }
+        pinMode = null; await load(); return;
+      }
       if (a === 'rename') { const o = gov.owners.find((x) => x.id === b.dataset.id); const n = prompt('Name for this owner:', o?.name || ''); if (n) { await api.governance.renameOwner(actor(), b.dataset.id, n); await load(); } return; }
       if (a === 'grow') {
         b.disabled = true; b.textContent = 'Growing…';
@@ -400,7 +415,11 @@
     } catch (err) { if (typeof toast === 'function') toast(String(err.message || err)); else alert(err.message || err); }
   });
 
-  side.addEventListener('change', (e) => { if (e.target.id === 'gxActor') { localStorage.setItem('duetActor', e.target.value); renderSide(); } });
+  side.addEventListener('change', (e) => {
+    if (e.target.id !== 'gxActor') return;
+    if (au?.required && e.target.value !== au.signedIn) { pinMode = { kind: 'unlock', owner: e.target.value }; renderSide(); setTimeout(() => side.querySelector('#gxPin')?.focus(), 0); return; }
+    localStorage.setItem('duetActor', e.target.value); renderSide();
+  });
 
   const KIND_LABEL = { exec: 'Commands', write: 'File writes', network: 'Network', self: 'Self-update', forge: 'Forging', agents: 'Agents' };
   const ownerName = (id) => gov?.owners.find((o) => o.id === id)?.name || id;
@@ -446,8 +465,8 @@
   }
   function failuresHtml() {
     if (!fx) return '';
-    const a = fx.world.accuracy;
-    return `<h4>Failure lessons and world model</h4>
+    const a = fx.world.accuracy || {};
+    return `${fx.health?.length ? `<h4>Running degraded</h4><p class="ho-muted">These parts of Duet could not start; everything else works without them${fx.health.some((h) => h.name === 'governance') ? ', except that every model tool is switched off while governance is down' : ''}:</p><ul class="gx-list">${fx.health.map((h) => `<li><code>${escH(h.name)}</code> ${escH(h.error)}</li>`).join('')}</ul>` : ''}<h4>Failure lessons and world model</h4>
       <p class="ho-muted">${fx.total ? `${fx.total} failures recorded, ${fx.openCount ? `${fx.openCount} without a known cause` : "all with a known cause"}.` : "No failures recorded yet."} The same failing call is not repeated unchanged; recurring failures become memory notes. World model: ${fx.world.subjects} subjects, ${fx.world.stale} stale facts, predictions ${a.n ? `${a.hits}/${a.n} came true` : 'not scored yet'}.</p>
       ${fx.patterns.length ? `<ul class="gx-list">${fx.patterns.map((p) => `<li><code>${escH(p.name)}</code> ${escH(p.category)} ×${p.count}${p.lessons.length ? ` <span class="ho-muted">lesson: ${escH(p.lessons.at(-1).slice(0, 100))}</span>` : ' <span class="ho-muted">no lesson yet</span>'}</li>`).join('')}</ul>` : ''}`;
   }
@@ -459,6 +478,19 @@
       <p class="ho-muted">Last scan ${escH(when(im.at))} · ${im.scanned} memories · ${q.length} quarantined · ${c.length} possible contradictions <button type="button" class="ghost-link" data-gx="memscan">Scan now</button></p>
       ${q.length ? `<ul class="gx-list">${q.map((x) => `<li><code>${escH(x.name)}</code> ${escH((x.reasons || []).join('; ').slice(0, 120))} <button type="button" class="ghost-link" data-gx="memrelease" data-name="${escH(x.name)}">release</button></li>`).join('')}</ul>` : ''}
       ${c.length ? `<p class="ho-muted">These pairs give one thing two values. Fix the wrong one in Memory:</p><ul class="gx-list">${c.map((x) => `<li><code>${escH(x.a)}</code> says ${escH(x.term)} ${escH(x.valueA)}, <code>${escH(x.b)}</code> says ${escH(x.valueB)}</li>`).join('')}</ul>` : ''}`;
+  }
+  function authHtml(me) {
+    if (!au) return '';
+    const has = (id) => au.owners?.some((o) => o.id === id && o.pin);
+    if (pinMode) {
+      const who = escH(ownerName(pinMode.owner));
+      return `<div class="gx-actions"><input type="password" id="gxPin" autocomplete="off" placeholder="${pinMode.kind === 'unlock' ? `PIN for ${who}` : `New PIN for ${who} (4+ characters)`}">${pinMode.kind === 'set' && has(pinMode.owner) ? '<input type="password" id="gxPinCur" autocomplete="off" placeholder="Current PIN">' : ''}<button type="button" data-gx="pinok">${pinMode.kind === 'unlock' ? 'Sign in' : 'Save PIN'}</button><button type="button" data-gx="pincancel">Cancel</button></div>`;
+    }
+    const state = au.required
+      ? (au.signedIn ? `Signed in as <b>${escH(ownerName(au.signedIn))}</b>. <button type="button" class="ghost-link" data-gx="lock">Sign out</button>` : 'Sign-in is on and nobody is signed in: owner actions and private memory wait until someone signs in (the emergency stop always works).')
+      : 'No PINs yet: anyone at this PC can act as either owner. Set a PIN to require sign-in.';
+    const canSet = !au.required || au.signedIn === me;
+    return `<p class="ho-muted">${state}${canSet ? ` <button type="button" class="ghost-link" data-gx="setpin">${has(me) ? 'Change' : 'Set'} PIN for ${escH(ownerName(me))}</button>` : ''}</p>`;
   }
   function govHtml() {
     if (!gov) return '';
@@ -473,6 +505,7 @@
     return `<h4>Governance</h4>
       <p class="ho-muted">Owners are equal. Acting as <select id="gxActor">${gov.owners.map((o) => `<option value="${escH(o.id)}" ${o.id === me ? 'selected' : ''}>${escH(o.name)}</option>`).join('')}</select>
         <button type="button" class="ghost-link" data-gx="rename" data-id="${escH(me)}">rename</button></p>
+      ${authHtml(me)}
       ${st ? `<p class="gx-stopped">Stopped by ${escH(ownerName(st.by))}${st.reason ? `: ${escH(st.reason)}` : ''}</p><div class="gx-actions"><button type="button" data-gx="resume">Resume</button></div>`
         : '<div class="gx-actions"><button type="button" class="danger gx-estop" data-gx="estop" title="Refuse every tool call, stop running answers and jobs">Emergency stop</button></div>'}
       <p class="ho-muted">Hold a kind of action:</p><div class="gx-holds">${holds}</div>

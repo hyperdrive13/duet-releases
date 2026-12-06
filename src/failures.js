@@ -41,7 +41,7 @@ class Failures {
     this.dir = dir; this.remember = remember; this.now = now; this.maxRepeat = maxRepeat; this.coolMs = coolMin * 60000;
     this.file = path.join(dir, 'failures.json');
     let d = {};
-    try { d = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* new */ }
+    d = require('./jsonstore').loadJson(this.file, {}) || {};
     this.records = d.records || []; this.streaks = d.streaks || {}; this.noted = d.noted || {};
   }
   save() {
@@ -96,6 +96,20 @@ class Failures {
     if (rootCause || lesson) { r.status = 'understood'; r.by = by; r.understoodAt = this.now(); }
     this.save();
     return r;
+  }
+
+  /** Lessons from failures that match a message, for the context compiler: [{ text, source, at }]. */
+  relevant(query, k = 3) {
+    const q = new Set(String(query || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+    if (!q.size) return [];
+    const best = new Map();
+    for (const r of this.records) {
+      if (!r.lesson) continue;
+      const w = new Set(`${r.name} ${r.args} ${r.error} ${r.rootCause || ''}`.toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+      const score = [...q].filter((x) => w.has(x)).length;
+      if (score && (!best.has(r.sig) || best.get(r.sig).at < r.at)) best.set(r.sig, { score, at: r.at, text: `${r.name} failed before (${r.category}${r.rootCause ? `: ${r.rootCause}` : ''}). Lesson: ${r.lesson}${r.prevention ? ` Prevention: ${r.prevention}` : ''}`, source: 'failure record' });
+    }
+    return [...best.values()].sort((a, b) => b.score - a.score || b.at - a.at).slice(0, k).map(({ text, source, at }) => ({ text, source, at }));
   }
 
   /** Failures that recur (same tool and category), with what has been learned about them. */

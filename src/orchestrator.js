@@ -561,10 +561,14 @@ class TurnRunner {
     // with the message, not the system prompt, so the cached prefix stays the same.
     let strandText = '';
     const strand = this.useBrain ? this.brain?.strand : null;
-    if (strand) {
-      try { strand.setAgent(localName(this.brain), { role: 'head (the local model)', status: 'working', task: String(body).slice(0, 160), parent: null }); } catch { /* registry busy */ }
-      try { strandText = strand.registryTable(localName(this.brain)) + await strand.recallBlock(body); } catch { /* recall unavailable */ }
-      try { const open = sharedOf(this.brain).plans.render(this.chat.id, { openOnly: true }); if (open) strandText += `${open}\n(Your open plan for this chat: continue it, update steps as you go.)\n\n`; } catch { /* no plan */ }
+    if (strand) { try { strand.setAgent(localName(this.brain), { role: 'head (the local model)', status: 'working', task: String(body).slice(0, 160), parent: null }); } catch { /* registry busy */ } }
+    // The context compiler: registry, recalled memories, the acting owner's private memories, the open plan, lessons
+    // from matching failures, world facts about what the message mentions and strategies to avoid, under one budget.
+    if (this.useBrain && this.brain) {
+      try {
+        const c = await compileTurnContext({ brain: this.brain, body, chatId: this.chat.id, actor: this.turn?.actor || null, settings: this.settings, agentName: localName(this.brain) });
+        strandText = c.text; entry.context = c.manifest;
+      } catch (e) { console.error('context compiler failed', e.message); }
     }
     let prompt = takeover + delta + strandText + brief + recap + (this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body);
     // Inverted Möbius cognition (setting cognitionCycle, off by default): deep and critical requests get a forward
@@ -751,7 +755,7 @@ class TurnRunner {
         this.send('tool', { entryId: entry.id, tool: tt });
       },
       approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal) : null,
-      toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName }),
+      toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName, actor: agentName ? null : this.turn?.actor || null }),
     };
   }
 
@@ -1328,36 +1332,87 @@ function headToolDefsFor(brain, artifacts) {
 
 // Shared per data folder: background jobs and plans outlive turns.
 const shared = new Map();
+/** Everything that goes with a local message besides the message itself, compiled under one budget (section 9). */
+async function compileTurnContext({ brain, body, chatId, actor = null, settings = {}, agentName = 'Local' }) {
+  const sh = sharedOf(brain);
+  const strand = brain?.strand || null;
+  const sections = [];
+  const add = (fn) => { try { const s = fn(); if (s) sections.push(s); } catch { /* that source is unavailable */ } };
+  if (strand) {
+    add(() => ({ id: 'registry', priority: 0, raw: strand.registryTable(agentName) || '' }));
+    try { sections.push({ id: 'recall', priority: 2, raw: (await strand.recallBlock(body)) || '' }); } catch { /* recall unavailable */ }
+  }
+  if (actor) add(() => ({ id: 'private', priority: 1, raw: sh.privateMemory.block(actor, body) || '' }));
+  add(() => { const open = sh.plans.render(chatId, { openOnly: true }); return open ? { id: 'plan', priority: 1, raw: `${open}\n(Your open plan for this chat: continue it, update steps as you go.)\n\n` } : null; });
+  add(() => ({ id: 'failures', title: 'Lessons from earlier failures that match this', priority: 3, max: 3, items: sh.failures.relevant(body, 3) || [] }));
+  add(() => ({ id: 'world', title: 'Known facts about what this mentions (world model; check stale ones)', priority: 4, max: 6, items: sh.world.relevant(body, 6) || [] }));
+  add(() => {
+    const items = [];
+    for (const d of sh.strategies.domains() || []) for (const name of Object.keys(sh.strategies.stats(d) || {})) {
+      const st = sh.strategies.shouldStop(d, name);
+      if (st?.stop) items.push({ text: st.why, source: 'strategy record' });
+    }
+    return { id: 'strategies', title: 'Approaches that keep failing', priority: 5, max: 2, items };
+  });
+  const budget = Math.round((Number(settings?.contextBudgetTokens) || 4000) * 3.5);
+  return require('./contextcompiler').compile({ budget, sections });
+}
+
+// Failure injection for tests (acceptance S): setFaults({ world: 'why' }) makes that subsystem fail to start.
+const faults = {};
+function setFaults(f = {}) { for (const k of Object.keys(faults)) delete faults[k]; Object.assign(faults, f); shared.clear(); }
+/** A subsystem that could not start: answers every caller harmlessly (empty lists, no tools) instead of throwing. */
+function unavailable(name, why) {
+  const LISTS = /^(list|history|patterns|subjects|stale|domains|running|search|find|events|recent)$/;
+  const OBJECTS = /^(stats|status|about|accuracy|snapshot|summary)$/;
+  const t = { disabled: true, why, provider: () => ({ id: name, defs: () => [], run: () => ({ output: `${name} is unavailable: ${why}`, exitCode: -1 }) }), attach: (box) => box };
+  return new Proxy(t, { get: (o, k) => (k in o ? o[k] : typeof k !== 'string' ? undefined : LISTS.test(k) ? () => [] : OBJECTS.test(k) ? () => ({}) : () => null) });
+}
+/** Governance that could not start fails closed: every model tool call is refused until it is fixed. */
+function governanceDown(why) {
+  const refuse = () => ({ allow: false, reason: `governance is unavailable (${why}), so tools are switched off until it is fixed` });
+  return { disabled: true, why, check: refuse, attach(box) { box.guard = refuse; return box; }, isOwner: () => false, audit: () => null, owners: () => [], status: () => ({ owners: [], stopped: null, holds: {}, policy: {}, kinds: [], audit: { entries: 0 }, down: why }), verify: () => ({ ok: false, why }) };
+}
+
 function sharedOf(brain) {
   const dir = brain?.dir || require('path').join(os.tmpdir(), 'duet-brain');
   if (!shared.has(dir)) {
     const path = require('path');
     const data = path.dirname(dir);
-    const sandbox = new (require('./sandbox').Sandbox)({ dir: path.join(data, 'sandbox') });
+    const health = {};
+    const make = (name, fn, stand = (why) => unavailable(name, why)) => {
+      try { if (faults[name]) throw new Error(faults[name]); const v = fn(); health[name] = { ok: true }; return v; }
+      catch (e) { const why = String(e?.message || e).slice(0, 300); health[name] = { ok: false, error: why, at: Date.now() }; console.error(`subsystem ${name} unavailable:`, why); return stand(why); }
+    };
+    const sandboxOk = make('sandbox', () => new (require('./sandbox').Sandbox)({ dir: path.join(data, 'sandbox') }), () => null);
+    const sandbox = sandboxOk || unavailable('sandbox', health.sandbox?.error);
     // Governance: the model may never write these. readProtected: what the sandbox labels unreadable for sandboxed code.
     // The independent evaluator: its held-out tests and history are protected (no writes) and secret (no reads) for the model.
     const evalDir = path.join(data, 'evaluator');
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null, srcRoot = null;
     try { const a = require('./selfupdate').appDir(); if (a) { srcRoot = a; testDir = path.join(a, 'test'); } } catch { /* no source folder */ }
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
-    const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
-    shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
+    const governance = make('governance', () => new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), path.join(dir, 'creations'), path.join(dir, 'failures'), path.join(dir, 'world'), path.join(dir, 'strategies'), path.join(dir, 'private'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir, path.join(dir, 'private'), path.join(data, 'governance', 'owner-auth.json')] }), governanceDown);
+    const ownerAuth = make('ownerAuth', () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(data, 'governance'), isOwner: (id) => governance.isOwner(id) }), () => new (require('./ownerauth').OwnerAuth)({ dir: path.join(os.tmpdir(), 'duet-auth-fallback'), isOwner: () => false }));
+    const evaluator = make('evaluator', () => new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandboxOk : null }));
+    shared.set(dir, { health, ownerAuth, jobs: make('jobs', () => new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') })), plans: make('plans', () => new (require('./plan').Plans)({ dir: path.join(dir, 'plans') })),
       sandbox, governance, evaluator,
       // The living blueprint of Duet's own source (only where the source folder exists).
-      blueprint: new (require('./blueprint').Blueprint)({ root: srcRoot, cacheFile: path.join(data, 'blueprint.json') }),
-      objectives: new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) }),
+      blueprint: make('blueprint', () => new (require('./blueprint').Blueprint)({ root: srcRoot, cacheFile: path.join(data, 'blueprint.json') })),
+      objectives: make('objectives', () => new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) })),
       // Every creation leaves a memory note (recalled after a restart, so it is reused rather than rebuilt).
-      creations: new (require('./creations').Creations)({ dir: path.join(dir, 'creations'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
+      creations: make('creations', () => new (require('./creations').Creations)({ dir: path.join(dir, 'creations'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) })),
       // Failure records (recurring ones become memory notes) and the world model; the model changes them only through
       // its failure and world tools, never by writing the files.
-      failures: new (require('./failures').Failures)({ dir: path.join(dir, 'failures'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) }),
-      world: new (require('./world').World)({ dir: path.join(dir, 'world') }),
+      failures: make('failures', () => new (require('./failures').Failures)({ dir: path.join(dir, 'failures'), remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) })),
+      world: make('world', () => new (require('./world').World)({ dir: path.join(dir, 'world') })),
       // Sub-agents run as leased workers (shared by every chat: they share one engine); strategies learn what works.
-      workers: new (require('./workers').Workers)({ dir: path.join(data, 'workers') }),
-      strategies: new (require('./strategies').Strategies)({ dir: path.join(dir, 'strategies') }),
+      workers: make('workers', () => new (require('./workers').Workers)({ dir: path.join(data, 'workers') }), () => new (require('./workers').Workers)({})),
+      // Each owner's private memories: secret to every file tool, reached only through private_memory for the acting owner.
+      privateMemory: make('privateMemory', () => new (require('./privatemem').PrivateMemory)({ dir: path.join(dir, 'private'), isOwner: (id) => governance.isOwner(id), nameOf: (id) => governance.owners().find((o) => o.id === id)?.name || id })),
+      strategies: make('strategies', () => new (require('./strategies').Strategies)({ dir: path.join(dir, 'strategies') })),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
-      galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
+      galaxy: make('galaxy', () => new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandboxOk : null })) });
     // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
     const sh = shared.get(dir);
     // Registries answer the world model for their own subjects (creation:<name>, objective:<id>), live.
@@ -1385,7 +1440,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world, strategies } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives, creations, blueprint, failures, world, strategies, privateMemory } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1401,6 +1456,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(failures.provider());
   box.add(world.provider());
   box.add(strategies.provider());
+  box.add(privateMemory.provider());
   // What the system tool sees becomes observations in the world model.
   box.add(require('./sysinfo').sysProvider((r) => { try { world.ingestSystem(r); } catch { /* report only */ } }));
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
@@ -1416,4 +1472,4 @@ function quietToolsFor(local, useBrain, head = useBrain ? AGENT_TOOL_DEFS : []) 
   return { tools: [...require('./local').TOOL_DEFS, ...head], toolChoice: 'none' };
 }
 
-module.exports = { buildToolbox, sharedOf, foldTask, TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };
+module.exports = { buildToolbox, sharedOf, setFaults, compileTurnContext, foldTask, TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };

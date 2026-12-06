@@ -27,7 +27,7 @@ class World {
   constructor({ dir, now = () => Date.now() }) {
     this.dir = dir; this.now = now; this.file = path.join(dir, 'world.json');
     this.facts = {}; this.views = {};
-    try { this.facts = JSON.parse(fs.readFileSync(this.file, 'utf8')).facts || {}; } catch { /* new */ }
+    this.facts = require('./jsonstore').loadJson(this.file, {}).facts || {};
   }
   save() {
     fs.mkdirSync(this.dir, { recursive: true });
@@ -91,6 +91,22 @@ class World {
     if (v?.attrs) for (const a of Object.keys(v.attrs)) out[a] = this.get(subject, a);
     for (const k of Object.keys(this.facts)) { const [s, a] = k.split('\n'); if (s === subject && !out[a]) out[a] = this.get(s, a); }
     return out;
+  }
+  /** Facts about the subjects a message mentions, for the context compiler: [{ text, source, at }]. */
+  relevant(query, k = 6) {
+    const STOP = new Set(['the', 'and', 'for', 'with', 'my', 'new', 'what', 'how', 'this', 'that', 'from', 'into', 'about']);
+    const q = new Set((String(query || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter((w) => !STOP.has(w)));
+    if (!q.size) return [];
+    const out = [];
+    for (const s of this.subjects()) {
+      const toks = s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      if (!toks.some((t) => q.has(t))) continue;
+      for (const g of Object.values(this.about(s))) {
+        if (!g.kind) continue;
+        out.push({ text: `${s} ${g.attribute} = ${show(g.value)} (${g.kind}${g.kind === 'observation' && !g.fresh ? ', stale' : ''}${g.conflicts.length ? `, conflicts with ${g.conflicts.map((c) => show(c.value)).join('/')}` : ''})`, source: g.source, at: g.at });
+      }
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, k);
   }
   subjects() { return [...new Set(Object.keys(this.facts).map((k) => k.split('\n')[0]))].sort(); }
   stale() {

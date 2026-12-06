@@ -186,7 +186,8 @@ class Governance {
   /** The Toolbox seam: every call is checked before its provider runs. */
   attach(box) {
     // Governance must be the first guard (attach it before anything else that guards), so nothing bypasses it.
-    const fn = (name, args, ctx) => this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace });
+    // Fail closed: if the check itself crashes, the call is refused.
+    const fn = (name, args, ctx) => { try { return this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace }); } catch (e) { return { allow: false, reason: `governance check failed (${e.message}), so the call was not run` }; } };
     const prev = box.guard;
     box.guard = prev ? (n, a, c) => { const g = fn(n, a, c); return g && !g.allow ? g : prev(n, a, c); } : fn;
     return box;

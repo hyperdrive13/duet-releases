@@ -674,7 +674,7 @@ function chatFolder(id) { return (store.settings.chatFolders || []).find((f) => 
 function chatProjectDir(chat) { return chat?.projectDir != null ? chat.projectDir : chatFolder(chat?.folderId)?.dir || null; }
 
 /** Starts a message in a chat (from the main window or the quick-ask window). */
-function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null }) {
+function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null, actor = null }) {
   {
     const chat = findChat(chatId);
     if (!chat) throw new Error('Chat not found');
@@ -725,6 +725,8 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       onModelPicked: (id, name) => { if (!store.settings[`${id}Model`]) { store.saveSettings({ [`${id}Model`]: name }); emit({ type: 'settings-changed' }); } },
       retry,
     });
+    // Who is talking (the owner chosen in the window); only a real owner counts. Background turns have none.
+    if (!retry) { try { runner.turn.actor = isBackgroundChat(chat) ? null : sharedOf(brain).ownerAuth.actorFor(actor ? String(actor) : null); } catch { runner.turn.actor = null; } }
     running.set(runner.turn.id, runner);
     if (!isBackgroundChat(chat)) lastUserTurnAt = Date.now();
     const bgEnd = isBackgroundChat(chat) ? resources.track(chat.objective ? 'objective' : 'evolution') : null;
@@ -938,6 +940,26 @@ function registerRest() {
   });
   // ---- Governance: equal owners, emergency stop, holds, policy, audit ----
   const gov = () => sharedOf(brain).governance;
+  // Owner sign-in: once any owner has a PIN, owner actions need that owner signed in (the emergency stop never does).
+  const auth = () => sharedOf(brain).ownerAuth;
+  const ownerOk = (by) => {
+    if (auth().allowed(String(by))) return true;
+    if (auth().required() && gov().isOwner(String(by))) throw new Error('Sign in as that owner first (Galaxy → Governance).');
+    return false;
+  };
+  const ownerGate = (by) => { if (!ownerOk(by)) throw new Error('only an owner can do that'); };
+  ipcMain.handle('auth:status', () => ({ ...auth().status(), owners: gov().owners().map((o) => ({ id: o.id, name: o.name, pin: auth().hasPin(o.id) })) }));
+  ipcMain.handle('auth:unlock', (_e, owner, pin) => { const r = auth().unlock(String(owner), String(pin ?? '')); gov().audit({ actor: String(owner), action: 'sign-in', detail: r.ok ? 'ok' : r.reason }); emit({ type: 'governance-changed' }); return r; });
+  ipcMain.handle('auth:lock', () => { const was = auth().current(); auth().lock(); if (was) gov().audit({ actor: was, action: 'sign-out', detail: '' }); emit({ type: 'governance-changed' }); return true; });
+  ipcMain.handle('auth:setPin', (_e, owner, pin, current) => {
+    if (auth().required() && auth().current() !== String(owner)) throw new Error('Sign in as that owner to set or change their PIN.');
+    auth().setPin(String(owner), String(pin ?? ''), current == null ? null : String(current));
+    auth().unlock(String(owner), String(pin));
+    gov().audit({ actor: String(owner), action: 'pin-set', detail: '' });
+    emit({ type: 'governance-changed' });
+    return auth().status();
+  });
+  ipcMain.handle('auth:resetPin', (_e, owner, by, byPin) => { auth().resetPin(String(owner), String(by), String(byPin ?? '')); gov().audit({ actor: String(by), action: 'pin-reset', detail: String(owner) }); emit({ type: 'governance-changed' }); return auth().status(); });
   ipcMain.handle('governance:status', () => ({ ...gov().status(), sandbox: process.platform === 'win32' }));
   ipcMain.handle('governance:stop', (_e, by, reason) => {
     const s = gov().stop(String(by), String(reason || ''));
@@ -946,18 +968,18 @@ function registerRest() {
     emit({ type: 'governance-changed', stopped: s });
     return s;
   });
-  ipcMain.handle('governance:resume', (_e, by) => { gov().resume(String(by)); emit({ type: 'governance-changed', stopped: null }); return true; });
-  ipcMain.handle('governance:hold', (_e, by, kind, reason) => { gov().hold(String(by), String(kind), String(reason || '')); emit({ type: 'governance-changed' }); return gov().status(); });
-  ipcMain.handle('governance:release', (_e, by, kind) => { const r = gov().release(String(by), String(kind)); emit({ type: 'governance-changed' }); return r; });
-  ipcMain.handle('governance:policy', (_e, by, kind, value) => { gov().setPolicy(String(by), String(kind), String(value)); emit({ type: 'governance-changed' }); return gov().status(); });
-  ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
+  ipcMain.handle('governance:resume', (_e, by) => { ownerGate(by); gov().resume(String(by)); emit({ type: 'governance-changed', stopped: null }); return true; });
+  ipcMain.handle('governance:hold', (_e, by, kind, reason) => { ownerGate(by); gov().hold(String(by), String(kind), String(reason || '')); emit({ type: 'governance-changed' }); return gov().status(); });
+  ipcMain.handle('governance:release', (_e, by, kind) => { ownerGate(by); const r = gov().release(String(by), String(kind)); emit({ type: 'governance-changed' }); return r; });
+  ipcMain.handle('governance:policy', (_e, by, kind, value) => { ownerGate(by); gov().setPolicy(String(by), String(kind), String(value)); emit({ type: 'governance-changed' }); return gov().status(); });
+  ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { ownerGate(by); gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
   ipcMain.handle('governance:verify', () => gov().verify());
   ipcMain.handle('governance:recent', (_e, n) => gov().recent(Math.min(200, Number(n) || 50)));
   // ---- Independent evaluator: fresh held-out tests scored by code; never starts the model by itself ----
   let evalRun = null;
   ipcMain.handle('evaluator:status', () => { const ev = sharedOf(brain).evaluator; return { history: ev.history(12), verify: ev.verify(), nextLevel: ev.nextLevel(), running: !!evalRun }; });
   ipcMain.handle('evaluator:run', async (_e, by, opts = {}) => {
-    if (!gov().isOwner(String(by))) throw new Error('only an owner can run the evaluator');
+    if (!ownerOk(by)) throw new Error('only an owner can run the evaluator');
     if (evalRun) throw new Error('an evaluation is already running');
     // Same rule as quick answers: with manual start, the model counts as on only after an owner turned it on.
     const k = store.settings.localKind;
@@ -979,7 +1001,7 @@ function registerRest() {
   const cogFile = () => path.join(sharedOf(brain).evaluator.dir, 'cognition.json');
   ipcMain.handle('cognition:last', () => { try { return JSON.parse(require('fs').readFileSync(cogFile(), 'utf8')); } catch { return null; } });
   ipcMain.handle('cognition:measure', async (_e, by) => {
-    if (!gov().isOwner(String(by))) throw new Error('only an owner can run the comparison');
+    if (!ownerOk(by)) throw new Error('only an owner can run the comparison');
     if (evalRun) throw new Error('an evaluation is already running');
     if (!(await idleUp(0)())) throw new Error('Turn the model on first (and let the current answer finish): the comparison never starts it by itself.');
     const ctl = new AbortController();
@@ -1008,20 +1030,20 @@ function registerRest() {
   ipcMain.handle('failures:summary', () => {
     const sh = sharedOf(brain);
     const acc = sh.world.accuracy();
-    return { openCount: sh.failures.list({ open: true }).length, total: sh.failures.list().length, patterns: sh.failures.patterns().slice(0, 6), world: { subjects: sh.world.subjects().length, stale: sh.world.stale().length, accuracy: acc } };
+    return { health: Object.entries(sh.health || {}).filter(([, h]) => !h.ok).map(([name, h]) => ({ name, error: h.error })), openCount: sh.failures.list({ open: true }).length, total: sh.failures.list().length, patterns: sh.failures.patterns().slice(0, 6), world: { subjects: sh.world.subjects().length, stale: sh.world.stale().length, accuracy: acc } };
   });
   // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
   const objs = () => sharedOf(brain).objectives;
   ipcMain.handle('objectives:list', () => objs().list().map(({ calls, effects, ...o }) => ({ ...o, checkpoints: o.checkpoints.slice(-5) })));
   ipcMain.handle('objectives:create', (_e, by, spec = {}) => {
-    if (!gov().isOwner(String(by))) throw new Error('only an owner can create an objective here');
+    if (!ownerOk(by)) throw new Error('only an owner can create an objective here');
     const o = objs().create({ ...spec, by: String(by) });
     gov().audit({ actor: String(by), action: 'objective-create', detail: o.title });
     return o.id;
   });
   ipcMain.handle('objectives:act', (_e, by, id, action) => {
     by = String(by); id = String(id);
-    if (!gov().isOwner(by)) throw new Error('only an owner can do that');
+    if (!ownerOk(by)) throw new Error('only an owner can do that');
     if (action === 'run') { const r = runObjectiveSession(id); if (r?.error) throw new Error(r.error); return true; }
     const fn = { approve: 'approve', pause: 'pause', resume: 'resume', cancel: 'cancel' }[action];
     if (fn) objs()[fn](id, by);
@@ -1034,13 +1056,13 @@ function registerRest() {
   ipcMain.handle('memory:immune', () => ({ quarantine: brain.quarantined(), last: brain.state.immune || null }));
   ipcMain.handle('memory:immunePass', () => brain.immunePass());
   ipcMain.handle('memory:release', (_e, name, by) => {
-    if (!gov().isOwner(String(by))) throw new Error('only an owner can release a quarantined memory');
+    if (!ownerOk(by)) throw new Error('only an owner can release a quarantined memory');
     const ok = brain.releaseQuarantine(String(name), String(by));
     if (ok) gov().audit({ actor: String(by), action: 'memory-release', detail: String(name) });
     return ok;
   });
   ipcMain.handle('galaxy:trust', (_e, name, trust, by) => {
-    if (!gov().isOwner(String(by))) throw new Error('only an owner can change how a tool runs');
+    if (!ownerOk(by)) throw new Error('only an owner can change how a tool runs');
     const t = sharedOf(brain).galaxy.setTrust(String(name), String(trust), String(by));
     gov().audit({ actor: String(by), action: 'tool-trust', tool: String(name), detail: String(trust) });
     return t;

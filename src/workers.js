@@ -26,7 +26,7 @@ class Workers {
     this.live = new Map(); this.waiting = []; this.perTurn = new Map(); this.seq = 0; this.reserved = 0;
     this.records = [];
     if (dir) {
-      try { this.records = JSON.parse(fs.readFileSync(path.join(dir, 'workers.json'), 'utf8')).records || []; } catch { /* new */ }
+      this.records = require('./jsonstore').loadJson(path.join(dir, 'workers.json'), {}).records || [];
       for (const r of this.records) if (r.state === 'running') { r.state = 'interrupted'; r.why = 'Duet restarted while it ran'; }
     }
   }

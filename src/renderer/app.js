@@ -1154,7 +1154,7 @@ async function onSendClick() {
       const who = participants.map((m) => NAMES[m]);
       toast(`${NAMES.local} isn't ready, so ${who.length <= 2 ? who.join(' and ') : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`} answer this one.`);
     }
-    const res = await api.send({ chatId: chat.id, mode: state.mode, rounds: state.rounds, prompt: text, files: attached.map((a) => a.file), participants });
+    const res = await api.send({ chatId: chat.id, mode: state.mode, rounds: state.rounds, prompt: text, files: attached.map((a) => a.file), participants, actor: localStorage.getItem('duetActor') || 'creator-a' });
     chat.title = res.title;
     if (!chat.turns.some((t) => t.id === res.turn.id)) {
       // turn-start normally arrives first; this covers the other ordering.
