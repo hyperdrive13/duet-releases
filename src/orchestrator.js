@@ -41,6 +41,18 @@ function identityLine(brain) {
 }
 const localName = (brain) => brain?.state?.localIdentity?.name || 'Local';
 
+/**
+ * One finished task as a fold: a short user/assistant pair (what was asked; what was done and answered, the tools it
+ * ran and the memories it touched). Deterministic, no model call, so it costs nothing and is ready for the next message.
+ */
+function foldTask({ ask, answer, tools = [], memories = [], chars = 3000, n = 1 }) {
+  const one = (t, max) => { const s = String(t || '').replace(/\s+\n/g, '\n').trim(); return s.length > max ? s.slice(0, max - 1).replace(/\s+\S*$/, '') + '…' : s; };
+  const acts = (tools || []).filter((t) => t && t.name).slice(-12).map((t) => `- ${t.name} ${one(JSON.stringify(t.args || {}), 140)} → ${t.status || 'done'}`);
+  const user = `[Folded task ${n}] ${one(ask, Math.max(400, Math.round(chars * 0.4)))}`;
+  const asst = [one(answer, chars), acts.length ? `Actions:\n${acts.join('\n')}` : '', memories.length ? `Memories: ${memories.slice(0, 10).join(', ')}` : ''].filter(Boolean).join('\n\n');
+  return [{ role: 'user', content: user }, { role: 'assistant', content: asst || '(no answer)' }];
+}
+
 /** Tells the local model about the agents it can create and run. */
 function agentsSection(brain) {
   const agents = brain?.listAgents?.() || [];
@@ -498,7 +510,7 @@ class TurnRunner {
       const keep = sess.messages.slice(-K);
       const old = sess.messages.slice(0, -K).map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
       const s = await this.local.summarize(old, { signal: this.abort.signal });
-      sess.messages = [{ role: 'user', content: `[Summary of our earlier conversation]\n${s.text}` }, { role: 'assistant', content: 'Understood.' }, ...keep];
+      sess.messages = [{ role: 'user', content: `[Folded: summary of our earlier conversation]\n${s.text}` }, { role: 'assistant', content: 'Understood.' }, ...keep];
       sess.compactions = (sess.compactions || 0) + 1;
     } finally { act.end(); }
   }
@@ -545,7 +557,7 @@ class TurnRunner {
     const common = this.localRunOptions(entry);
     // If the model isn't in memory yet, the wait before the first word is mostly loading it.
     const cfg = this.local.cfg();
-    const inMemory = cfg.kind === 'openai' || (await this.local.loaded().catch(() => [])).some((m) => m.name === cfg.model || m.name === `${cfg.model}:latest`);
+    const inMemory = cfg.kind === 'openai' || (cfg.kind === 'polystrata' ? (await this.local.loaded().catch(() => [])).length > 0 : (await this.local.loaded().catch(() => [])).some((m) => m.name === cfg.model || m.name === `${cfg.model}:latest`));
     // Rough size of what the model reads (~3.5 characters a token), shown until Ollama reports the exact count.
     const inputEst = Math.round((this.localSystem(takingOverFor).length + JSON.stringify(sess.messages).length + prompt.length) / 3.5);
     const speed = this.speedTracker(entry, { loading: !inMemory, inputEst, ctx: cfg.ctx });
@@ -611,8 +623,18 @@ class TurnRunner {
     }
     speed.finish(totals);
     if (strand) { try { strand.setAgent(localName(this.brain), { status: 'idle', lastResult: String(text).slice(0, 300) }); } catch { /* registry busy */ } }
-    const { clean } = extractMemoryOps(text);
-    sess.messages.push({ role: 'user', content: clipEnds(prompt, Number(this.settings.historyClip) || 8000) }, { role: 'assistant', content: clip(clean, Number(this.settings.historyClip) || 8000) });
+    const { clean, ops } = extractMemoryOps(text);
+    if (this.settings.memoryMobius !== false) {
+      // The inverted Möbius twist: the finished task folds back into the prefix of the next one. Its raw exchange
+      // (with this message's recall, registry and memory delta, which the next message gets fresh anyway) is
+      // replaced by one compact fold, appended after the earlier folds, so the history only ever grows at its end
+      // and the engine's prefix cache keeps everything before the newest fold.
+      sess.messages.push(...foldTask({ ask: (() => { const b = this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body; const p = String(this.prompt || ''); return p && b.length > p.length && b.includes(p) && !/^Debate round/.test(b) ? p : b; })(), answer: clean, tools: entry.tools,
+        memories: [...new Set([...(strand ? strand.recalledFor(body) : []), ...ops.map((o) => String(o.name || '')).filter(Boolean)])],
+        chars: Number(this.settings.memoryFoldChars) || 3000, n: (sess.folds = (sess.folds || 0) + 1) }));
+    } else {
+      sess.messages.push({ role: 'user', content: clipEnds(prompt, Number(this.settings.historyClip) || 8000) }, { role: 'assistant', content: clip(clean, Number(this.settings.historyClip) || 8000) });
+    }
     return this.done(entry, text, 'local');
   }
 
@@ -988,7 +1010,7 @@ class TurnRunner {
     const entries = this.turn.entries.filter((e) => e.status === 'done' && e.kind !== 'activity' && !e.handoff);
     if (!entries.length) return;
     const mems = [];
-    for (const n of strand.recalledFor(this.prompt)) mems.push({ name: n, kind: 'recalled' });
+    for (const n of new Set([...strand.recalledFor(this.prompt), ...strand.recalledSince(this.turn.createdAt || Date.now() - 10 * 60e3)])) mems.push({ name: n, kind: 'recalled' });
     for (const e of entries) {
       for (const r of e.recalled || []) mems.push({ name: r.name, kind: 'used' });
       for (const w of e.memories || []) if (w?.name && w.op !== 'skill' && w.op !== 'forget' && w.op !== 'delete') mems.push({ name: w.name, kind: 'wrote' });
@@ -1230,4 +1252,4 @@ function quietToolsFor(local, useBrain, head = useBrain ? AGENT_TOOL_DEFS : []) 
   return { tools: [...require('./local').TOOL_DEFS, ...head], toolChoice: 'none' };
 }
 
-module.exports = { TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };
+module.exports = { foldTask, TurnRunner, ORDER, localSystemPrompt, quietToolsFor, headToolDefsFor };

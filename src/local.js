@@ -22,6 +22,30 @@ function similar(a, b) {
   return 1 - dist / m;
 }
 
+/** Given an absolute file path, suggest similar files in the same directory. Returns a hint string or ''. */
+function suggestSimilar(absPath) {
+  const dir = path.dirname(absPath);
+  const wanted = path.basename(absPath).toLowerCase();
+  let hint = '';
+  try {
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+      const all = fs.readdirSync(dir);
+      const scored = all.map((n) => {
+        const lower = n.toLowerCase();
+        const fullScore = similar(wanted, lower);
+        const stemA = wanted.replace(/\.[^.]+$/, '');
+        const stemB = lower.replace(/\.[^.]+$/, '');
+        const stemScore = similar(stemA, stemB);
+        return { name: n, score: Math.max(fullScore, stemScore) };
+      }).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
+      if (scored.length) {
+        hint = `\nSimilar names in ${dir}:\n${scored.map((s) => `  ${s.name}`).join('\n')}`;
+      }
+    }
+  } catch { /* ignore */ }
+  return hint;
+}
+
 function levenshtein(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 0; i < a.length; i++) {
@@ -362,7 +386,27 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     if (name === 'run_command') {
       const cwd = args.cwd ? abs(args.cwd) : workspace;
       const r = await runPowerShell(String(args.command || ''), { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
-      return { exitCode: r.exitCode, output: r.output || '(no output)' };
+      let output = r.output || '(no output)';
+      if (r.exitCode !== 0) {
+        // (a) File path errors: suggest similar files in the target directory
+        const pathMatch = /Cannot find path '([^']+)'/u.exec(output);
+        if (pathMatch) {
+          const p = pathMatch[1];
+          const hint = suggestSimilar(p);
+          if (hint) output += hint;
+        }
+        // (b) Unrecognized command: check if it's a registered Duet tool
+        const termMatch = /The term '([\w-]+)' is not recognized/u.exec(output);
+        if (termMatch) {
+          const term = termMatch[1];
+          const duetToolNames = new Set(TOOL_DEFS.map((t) => t.name));
+          // Also check duet_self_update and duet_evolve which are called via run_command often
+          if (duetToolNames.has(term) || term === 'duet_self_update' || term === 'duet_evolve') {
+            output += `\nNote: ${term} is a Duet tool, call it directly as a tool, not inside run_command.`;
+          }
+        }
+      }
+      return { exitCode: r.exitCode, output };
     }
     if (name === 'read_file') {
       let text;
@@ -371,27 +415,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       } catch (e) {
         if (e.code === 'ENOENT') {
           const p = abs(args.path);
-          const dir = path.dirname(p);
-          const wanted = path.basename(p).toLowerCase();
-          let hint = '';
-          try {
-            if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
-              const all = fs.readdirSync(dir);
-              const scored = all.map((n) => {
-                const lower = n.toLowerCase();
-                const fullScore = similar(wanted, lower);
-                // Also compare stems (name without extension) so .html vs .js mismatches still rank high
-                const stemA = wanted.replace(/\.[^.]+$/, '');
-                const stemB = lower.replace(/\.[^.]+$/, '');
-                const stemScore = similar(stemA, stemB);
-                return { name: n, score: Math.max(fullScore, stemScore) };
-              }).filter((s) => s.score > 0.4).sort((a, b) => b.score - a.score).slice(0, 6);
-              if (scored.length) {
-                hint = `\nSimilar names in ${dir}:\n${scored.map((s) => `  ${s.name}`).join('\n')}`;
-              }
-            }
-          } catch { /* ignore */ }
-          return { output: `File not found: ${p}${hint}`, exitCode: 1 };
+          return { output: `File not found: ${p}${suggestSimilar(p)}`, exitCode: 1 };
         }
         throw e;
       }

@@ -68,8 +68,14 @@ class Strand {
   }
   /** The memory names the last recall for this text put in front of the model (within the last 30 minutes). */
   recalledFor(query) {
-    const r = this.lastRecall;
-    return r && r.query === String(query) && Date.now() - r.at < 30 * 60e3 ? r.names : [];
+    const q = String(query), now = Date.now();
+    const r = (this.recalls || []).slice().reverse().find((x) => x.query === q && now - x.at < 30 * 60e3);
+    return r ? r.names : [];
+  }
+  /** Every memory name recalled since a time (a turn's start): a debate turn recalls once per round. */
+  recalledSince(ts) {
+    const t = Number(new Date(ts || 0)) || 0;
+    return [...new Set((this.recalls || []).filter((x) => x.at >= t).flatMap((x) => x.names))];
   }
 
   s() { return this.getSettings() || {}; }
@@ -292,6 +298,7 @@ class Strand {
       }
     }
     this.lastRecall = { query: String(query), names, at: Date.now() };
+    (this.recalls ||= []).push(this.lastRecall); if (this.recalls.length > 40) this.recalls.shift();
     return (out ? `[Recalled from your memory for this message (search_memory finds more):${out}]\n\n` : '') +
       (eps ? `[Earlier episodes that match (search_episodes finds more):\n${eps}]\n\n` : '');
   }
