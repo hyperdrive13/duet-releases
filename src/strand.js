@@ -222,7 +222,7 @@ class Strand {
   async recall(query, { k, scope = 'local', exclude = null } = {}) {
     const s = this.s();
     k = k || Number(s.memoryRecallK) || 6;
-    const mems = this.brain.listMemories().filter((m) => m.scope.includes(scope) && !(exclude && exclude.has(m.name)));
+    const mems = this.brain.listMemories().filter((m) => m.scope.includes(scope) && !(exclude && exclude.has(m.name)) && !this.brain.isQuarantined?.(m.name));
     if (!mems.length || !String(query).trim()) return [];
     const wKey = Number(s.memoryWeightKeyword ?? 1), wVec = Number(s.memoryWeightVector ?? 1.2), wStr = Number(s.memoryWeightStrength ?? 0.3);
     const kw = this.bm25(query, mems);

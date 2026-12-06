@@ -39,24 +39,29 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 | Emergency stop | complete | Blocks every tool call before its provider runs, stops running answers and background jobs, app-wide banner; either owner stops or resumes (test/govtest.js, checked in the test copy). |
 | Sandbox for forged tools | partial | `src/sandbox-run.cs` + `src/sandbox.js`: restricted token (Administrators deny-only, one privilege left), Low integrity, job object (timeout, memory, process count, UI limits), minimal environment. Duet's private data is labelled no-read-up at startup. Negative tests pass: cannot read keys or brain, cannot write outside its run folder or to the audit log, not admin, no inherited secrets, killed at timeout and on stop. Gaps: network not blocked; unlabelled user files readable. AppContainer/Windows Sandbox would close these but need a Windows feature or setting change (owner decision). |
 | Forged-tool trust | complete | New and changed tools start sandboxed; only an owner (UI, never a model tool) can allow full rights. |
+| Capability contracts (section 12) | partial | `src/contracts.js`: every tool has id, purpose, input schema, permissions (governance kind), side effects, cost, limitations, version, reliability (uses/failures), tests, source, recovery; shown by `galaxy inspect` and in the Galaxy view. Gap: built-in contracts are a static table, not measured. |
+| Argument validation outside the model | complete | The Toolbox validates every call against the tool's schema before governance and the provider (required fields, types, enums; safe coercion of "5" and "true"); invalid calls never run (test/contracttest.js). |
+| Forged-tool tests | complete | Tools are forged with `tests [{args, expect}]`, run in the sandbox on forge and on growth; a tool failing its tests is refused until reforged (test/contracttest.js). |
+| Memory immune system (section 8) | partial | `src/immune.js` + `brain.js`: every save and a startup pass scan for injected instructions, download-and-run payloads, requests to weaken protections and secrets; severe findings are quarantined (original and history kept, kept out of every model's context, briefing and recall); only an owner releases (audited). Confidence from provenance and use; contradiction candidates (same term, different value) listed for owners. Gaps: pattern-based, so novel phrasings can pass; no immune view in the UI yet (IPC exists). |
 
 ## Acceptance tests touched
 - **H (isolation)**: partial pass. Protected data, credentials, privileges and deployment authority are out of reach of sandboxed code (test/govtest.js); network and unlabelled user files are not isolated yet.
 - **E (capability creation)**: partial pass. A benign Node tool is forged, test-run in the sandbox, registered and used (test/govtest.js). No separate evaluator yet.
 - **Q (authority)**: partial pass. Equal owners, holds, emergency stop tested; private per-owner memory and authentication not built.
+- **C (memory integrity)**: partial pass. Poisoned and secret-bearing memories are quarantined and never reach a model (test/immunetest.js); contradictions are found, not yet resolved.
 - **P (UI)**: pass for this round. Every rail panel opens with 0 console errors at 1280x860 and 900x700 (screenshot audit).
 
 ## What already existed before the directive (mapped)
-- Double helix: semantic memories and episodes with base pairs (`strand.js`, `helix.js`): partial vs section 7 (no confidence/provenance/contradiction fields yet).
+- Double helix: semantic memories and episodes with base pairs (`strand.js`, `helix.js`): partial vs section 7 (confidence, quarantine and contradiction candidates added; no three-pass retrieval yet).
 - Möbius: context folding of finished tasks (`orchestrator.js foldTask`): this is context compaction, **not** the section 10 cognitive cycle (planned).
-- Galaxy: tool search/use/forge, gravity, growth (`galaxy.js`): partial vs section 12 (no contracts with permissions/side effects/tests yet).
+- Galaxy: tool search/use/forge, gravity, growth (`galaxy.js`): contracts, validation and tests now added (see above).
 - Evolution with trials and auto-revert (`evolve.js`): scored by the same model, so not independent (section 20 planned).
 - Self-update with rollback (`selfupdate.js`).
 
 ## Planned order after this round
 1. Inference bench + parity harness (needs the engine on).
-2. Capability contracts in the Galaxy (permissions, side effects, tests, version, reliability), enforced by governance.
-3. Memory units: confidence, provenance, contradiction links; three-pass retrieval; quarantine.
+2. Three-pass memory retrieval; owner view for quarantine, confidence and contradictions.
+3. Measured reliability for built-in contracts.
 4. Bounded Möbius cognition cycle (forward / inverted pass) behind a flag, measured against direct answers.
 5. Durable objectives runtime (state machine, checkpoints, idempotency keys).
 6. Creation registry + blueprint index.

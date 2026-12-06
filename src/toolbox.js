@@ -22,6 +22,8 @@
  *   box.guard = (name, args, ctx) => { allow, reason }   checked before every call (governance); a refused call
  *       never reaches its provider
  */
+const { validate } = require('./contracts');
+
 class Toolbox {
   constructor() { this.providers = []; this.observers = []; this.lens = null; this.guard = null; }
   observe(fn) { this.observers.push(fn); return this; }
@@ -57,6 +59,10 @@ class Toolbox {
       run: async (name, args, call = {}) => {
         const p = owner.get(name);
         if (!p) return { output: `Tool ${name} is not available here. Available: ${shown.map((d) => d.name).join(', ')}.`, exitCode: -1 };
+        // Arguments are checked against the tool's schema by Duet, never trusted from the model as written.
+        const v = validate(defs.find((d) => d.name === name)?.parameters, args);
+        if (!v.ok) return { output: `Invalid arguments for ${name}: ${v.errors.join('; ')}.`, exitCode: -1, invalid: true };
+        args = v.args;
         if (this.guard) {
           const g = this.guard(name, args || {}, { ...ctx, ...call, scope, provider: p.id });
           if (g && !g.allow) return { output: `Blocked: ${g.reason}.`, exitCode: -1, blocked: true };

@@ -875,6 +875,14 @@ function registerRest() {
   ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
   ipcMain.handle('governance:verify', () => gov().verify());
   ipcMain.handle('governance:recent', (_e, n) => gov().recent(Math.min(200, Number(n) || 50)));
+  ipcMain.handle('memory:immune', () => ({ quarantine: brain.quarantined(), last: brain.state.immune || null }));
+  ipcMain.handle('memory:immunePass', () => brain.immunePass());
+  ipcMain.handle('memory:release', (_e, name, by) => {
+    if (!gov().isOwner(String(by))) throw new Error('only an owner can release a quarantined memory');
+    const ok = brain.releaseQuarantine(String(name), String(by));
+    if (ok) gov().audit({ actor: String(by), action: 'memory-release', detail: String(name) });
+    return ok;
+  });
   ipcMain.handle('galaxy:trust', (_e, name, trust, by) => {
     if (!gov().isOwner(String(by))) throw new Error('only an owner can change how a tool runs');
     const t = sharedOf(brain).galaxy.setTrust(String(name), String(trust), String(by));
@@ -1301,6 +1309,8 @@ app.whenReady().then(async () => {
       sh.governance.audit({ actor: 'duet', action: 'protect', detail: res.map((r) => `${require('path').basename(r.path)}:${r.ok ? 'ok' : r.error}`).join(' ').slice(0, 800) });
     } catch (e) { console.error('sandbox protect failed', e.message); }
   }, 4000);
+  // memory immune pass: quarantines poisoned or secret-bearing memories before any model reads them again
+  setTimeout(() => { try { const p = brain.immunePass(); if (Object.keys(brain.quarantined()).length) sharedOf(brain).governance.audit({ actor: 'duet', action: 'immune-pass', detail: `scanned ${p.scanned}, quarantined ${Object.keys(brain.quarantined()).join(',')}`.slice(0, 800) }); } catch (e) { console.error('immune pass failed', e.message); } }, 6000);
   local.protect = (p) => strand.isProtected(p);
   // Deleted chats are compressed into a memory of their key points (local model if loaded, else Claude's small model).
   chatMemory = new (require('./chat-memory').ChatMemory)({

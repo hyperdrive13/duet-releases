@@ -23,7 +23,7 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   ok(r.output === 'searched', 'allowed call runs');
   r = await set.run('write_file', { path: path.join(data, 'governance', 'governance.json'), content: '{}' });
   ok(r.blocked && /protected/.test(r.output), 'model cannot write governance files');
-  r = await set.run('edit_file', { path: keys, old: 'a', new: 'b' });
+  r = await set.run('edit_file', { path: keys, old_text: 'a', new_text: 'b' });
   ok(r.blocked, 'model cannot edit credentials');
   r = await set.run('run_command', { command: `Remove-Item "${path.join(data, 'governance')}" -Recurse` });
   ok(r.blocked, 'shell command naming a protected path is refused');

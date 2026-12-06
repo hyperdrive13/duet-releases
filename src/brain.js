@@ -390,8 +390,55 @@ class Brain {
       const what = !existing ? 'created' : existing.body !== mem.body || existing.description !== mem.description ? 'changed' : scopeKey(existing.scope) !== scopeKey(mem.scope) ? 'shared' : 'changed';
       this.noteHistory(name, { by: meta.by || input.source || 'duet', how: meta.how || (existing ? 'edited' : 'written'), what, scope: mem.scope, ...(meta.chatId ? { chatId: meta.chatId, chatTitle: meta.chatTitle || '' } : {}), ...(meta.detail ? { detail: meta.detail } : {}) });
     }
+    if (changed) this.immuneCheck(name, { ...mem }, meta.by || input.source || 'duet');
     return { ...mem, file: path.join(this.memDir, name + '.md') };
   }
+
+  // ---------- memory immune system (immune.js decides; this keeps the state) ----------
+  isQuarantined(name) { return !!this.state.quarantine?.[name]; }
+  quarantined() { return { ...(this.state.quarantine || {}) }; }
+  /** Scans one memory; anything severe is quarantined (kept, with its history, but out of every model's context). */
+  immuneCheck(name, mem, by = 'duet') {
+    const found = require('./immune').scan(mem);
+    const severe = found.filter((f) => f.severity === 'quarantine');
+    if (!severe.length || this.state.quarantineReleased?.[name]) return found;
+    this.quarantine(name, severe.map((f) => f.detail), `immune (written by ${by})`);
+    return found;
+  }
+  quarantine(name, reasons, by) {
+    this.state.quarantine ||= {};
+    this.state.quarantine[name] = { reasons: [].concat(reasons).slice(0, 6), by, at: nowIso() };
+    this.saveState();
+    this.invalidate();
+    this.noteHistory(name, { by, how: 'quarantined', what: 'quarantined', reasons: [].concat(reasons).slice(0, 6) });
+  }
+  /** An owner lets a quarantined memory back in (it stays marked released, so the same text is not re-quarantined). */
+  releaseQuarantine(name, by = 'user') {
+    if (!this.state.quarantine?.[name]) return false;
+    delete this.state.quarantine[name];
+    this.state.quarantineReleased ||= {};
+    this.state.quarantineReleased[name] = { by, at: nowIso() };
+    this.saveState();
+    this.invalidate();
+    this.noteHistory(name, { by, how: 'released', what: 'released from quarantine' });
+    return true;
+  }
+  /** Full pass: scan every memory, quarantine what is severe, list possible contradictions and confidence. */
+  immunePass() {
+    const imm = require('./immune');
+    const mems = this.listMemories();
+    const findings = {};
+    for (const m of mems) {
+      const f = imm.scan(m);
+      if (f.length) findings[m.name] = f;
+      if (f.some((x) => x.severity === 'quarantine') && !this.isQuarantined(m.name) && !this.state.quarantineReleased?.[m.name]) this.quarantine(m.name, f.filter((x) => x.severity === 'quarantine').map((x) => x.detail), 'immune pass');
+    }
+    const contradictions = imm.contradictions(mems.filter((m) => !this.isQuarantined(m.name)));
+    this.state.immune = { at: nowIso(), findings, contradictions, scanned: mems.length };
+    this.saveState();
+    return this.state.immune;
+  }
+  confidence(name) { const m = this.getMemory(name); return m ? require('./immune').confidenceOf(m, this.state.memUse?.[name]) : null; }
 
   noteHistory(name, ev) {
     const list = this.state.memHistory[name] ||= [];
@@ -1276,7 +1323,7 @@ class Brain {
   /** Builds the brain context text one model reads (CLAUDE.md / GEMINI.md). */
   buildContext(model) {
     const t0 = Date.now();
-    const list = this.listMemories();
+    const list = this.listMemories().filter((m) => !this.isQuarantined(m.name));
     const key = this.memCache.key;
     const hit = this.ctxCache.get(model);
     if (hit?.key === key) return hit.text;
@@ -1322,7 +1369,7 @@ class Brain {
    * in one turn).
    */
   localBriefing({ rebase = false, noRebase = false, maxDeltaTokens = 1500, alreadySent = null } = {}) {
-    const all = this.localSet(this.listMemories());
+    const all = this.localSet(this.listMemories().filter((m) => !this.isQuarantined(m.name)));
     const blocks = new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
     const mode = this.strand ? this.strand.mode() : 'full';
     if (!this.localSnap || this.localSnap.mode !== mode || (rebase && !noRebase)) this.rebaseLocal(all, blocks);
@@ -1332,7 +1379,7 @@ class Brain {
     const mine = alreadySent ? this.localDelta(blocks, alreadySent) : d;
     return { base: this.localSnap.text, delta: mine.text, changes: mine.count, deltaTokens: d.tokens, snapshotAt: this.localSnap.at, sentNow: mine.sentNow || {} };
   }
-  rebaseLocal(all = this.localSet(this.listMemories()), blocks = null) {
+  rebaseLocal(all = this.localSet(this.listMemories().filter((m) => !this.isQuarantined(m.name))), blocks = null) {
     all = this.localSet(all);
     blocks ||= new Map(all.filter((m) => m.scope.includes('local')).map((m) => [m.name, this.memoryBlock(m)]));
     const hadSnap = !!this.localSnap;

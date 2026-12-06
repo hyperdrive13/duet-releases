@@ -93,8 +93,13 @@ class Galaxy {
       if (fs.existsSync(p)) { try { fs.renameSync(p, `${p}.prev`); } catch { /* keep going */ } }
     }
     fs.writeFileSync(path.join(dir, LANGS[language]), code, 'utf8');
+    let tests = spec.tests;
+    if (typeof tests === 'string') { try { tests = JSON.parse(tests); } catch { tests = []; } }
+    tests = (Array.isArray(tests) ? tests : []).slice(0, 10).map((t) => ({ args: t?.args && typeof t.args === 'object' ? t.args : {}, expect: String(t?.expect ?? '').slice(0, 300) }));
     const out = {
       name, description: description.slice(0, 1200), parameters, language,
+      tests, testStatus: tests.length ? 'pending' : 'untested', testResults: [],
+      sideEffects: String(spec.side_effects || spec.sideEffects || '').slice(0, 200) || undefined,
       constellation: String(spec.constellation || '').trim().slice(0, 30) || 'Forged',
       timeoutSec: Math.max(0, Math.min(86400, Number(spec.timeout_sec ?? spec.timeoutSec ?? 600) || 0)),
       by: prev?.by || by, created: prev?.created || new Date().toISOString(), updated: new Date().toISOString(),
@@ -124,6 +129,7 @@ class Galaxy {
   /** Runs a forged tool: its arguments as JSON in DUET_ARGS (and on stdin); stdout+stderr is the result. */
   runForged(name, args = {}, ctx = {}) {
     const spec = this.forged.get(name);
+    if (spec?.testStatus === 'failing' && !ctx.testing) return Promise.resolve({ output: `${name} fails its own tests, so it is not used. Forge it again with a fix (galaxy inspect ${name} shows the results).`, exitCode: -1 });
     if (spec && spec.trust !== 'host' && this.sandbox) return this.runSandboxed(spec, args, ctx);
     if (!spec) return Promise.resolve({ output: `No forged tool ${name}.`, exitCode: -1 });
     const dir = path.join(this.toolsDir, name);
@@ -169,6 +175,38 @@ class Galaxy {
     const timeout = Number(args?.timeout_sec) > 0 ? Number(args.timeout_sec) : spec.timeoutSec;
     const r = await this.sandbox.run({ files: { [file]: code }, command, env, timeoutSec: timeout, stdin: json, signal: ctx.signal, onOutput: ctx.onOutput });
     return { output: r.output, exitCode: r.exitCode };
+  }
+
+  /**
+   * Runs a forged tool's own tests (each: args and an expected substring, or /regex/) where the tool runs (the
+   * sandbox unless an owner allowed full rights). Sets testStatus passing | failing | untested.
+   */
+  async runTests(name, ctx = {}) {
+    const t = this.forged.get(name);
+    if (!t) throw new Error(`no forged tool ${name}`);
+    if (!t.tests?.length) { t.testStatus = 'untested'; t.testResults = []; }
+    else {
+      const results = [];
+      for (const c of t.tests) {
+        const r = await this.runForged(name, c.args, { ...ctx, testing: true });
+        const re = /^\/(.+)\/([a-z]*)$/.exec(c.expect);
+        let pass = r.exitCode === 0;
+        if (pass && c.expect) { try { pass = re ? new RegExp(re[1], re[2]).test(r.output) : r.output.includes(c.expect); } catch { pass = false; } }
+        results.push({ args: c.args, expect: c.expect, pass, exitCode: r.exitCode, output: String(r.output).slice(0, 400) });
+      }
+      t.testResults = results;
+      t.testStatus = results.every((x) => x.pass) ? 'passing' : 'failing';
+    }
+    fs.writeFileSync(path.join(this.toolsDir, name, 'tool.json'), JSON.stringify(t, null, 1));
+    this.event(`tests ${t.testStatus}`, name, { by: 'duet' });
+    this.save();
+    return t;
+  }
+
+  /** The contract of one star (purpose, schema, permissions, side effects, reliability, tests, recovery). */
+  contract(def, providerId) {
+    const { contractFor } = require('./contracts');
+    return contractFor({ def, provider: providerId, forged: this.forged.get(def.name) || null, stats: this.data.stars[def.name] || {}, kind: require('./governance').kindOf(def.name, providerId, {}) });
   }
 
   /** Owners only (never a model tool): let a tested tool run with full rights, or send it back to the sandbox. */
@@ -281,7 +319,9 @@ class Galaxy {
       const d = find(a.tool);
       if (!d) return { output: `No tool ${a.tool}. galaxy map lists them all.`, exitCode: -1 };
       const f = this.forged.get(d.name);
-      return { output: `${star(d)}\n${d.description}\nparameters: ${JSON.stringify(d.parameters || {}, null, 1)}${f ? `\nforged by ${f.by}, v${f.version}, ${f.language}, code: ${path.join(this.toolsDir, d.name, LANGS[f.language])}` : ''}` };
+      const c = this.contract(d, owners(d.name));
+      const tests = f?.testResults?.length ? `\ntest results:\n${f.testResults.map((x) => `  ${x.pass ? 'pass' : 'FAIL'} ${JSON.stringify(x.args)} expect ${JSON.stringify(x.expect)} → exit ${x.exitCode}: ${x.output.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n')}` : '';
+      return { output: `${star(d)}\n${d.description}\nparameters: ${JSON.stringify(d.parameters || {}, null, 1)}\ncontract: permissions ${c.permissions}; side effects ${c.sideEffects}; cost ${c.cost}; reliability ${c.reliability.successRate ?? '–'}% of ${c.reliability.uses} calls; tests ${c.tests.status}; recovery ${c.recovery}${c.limitations ? `; limits ${c.limitations}` : ''}${f ? `\nforged by ${f.by}, v${f.version}, ${f.language}, code: ${path.join(this.toolsDir, d.name, LANGS[f.language])}` : ''}${tests}` };
     }
     if (act === 'use') {
       const name = String(a.tool || '').trim();
@@ -293,8 +333,12 @@ class Galaxy {
     }
     if (act === 'forge') {
       const taken = new Set(all.filter((d) => owners(d.name) !== 'forged').map((d) => d.name));
-      const t = this.forge(a, ctx.agentName || 'self', taken);
+      let t = this.forge(a, ctx.agentName || 'self', taken);
       let test = '';
+      if (t.tests.length) {
+        t = await this.runTests(t.name, ctx);
+        test = `\nTests: ${t.testStatus} (${t.testResults.filter((x) => x.pass).length}/${t.testResults.length})${t.testStatus === 'failing' ? '. It will not be used until it passes: fix it and forge it again.' : ''}\n${t.testResults.map((x) => `  ${x.pass ? 'pass' : 'FAIL'} ${JSON.stringify(x.args)} → ${x.output.replace(/\s+/g, ' ').slice(0, 200)}`).join('\n')}`;
+      } else test = '\nNo tests given (status untested): add tests [{args, expect}] when you forge it again so it can be verified.';
       if (a.test_args !== undefined) {
         let ta = a.test_args;
         if (typeof ta === 'string') { try { ta = JSON.parse(ta); } catch { ta = {}; } }
@@ -359,7 +403,7 @@ class Galaxy {
     const prompt = `Your tools now:\n${all.map((d) => `- ${d.name}: ${firstLine(d.description)}`).join('\n')}\n\n` +
       `Recent failed calls:\n${failures.map((f) => `- ${f.tool} ${f.args}: ${f.error.replace(/\s+/g, ' ').slice(0, 240)}`).join('\n') || '- none'}\n\n` +
       `Sequences you keep repeating:\n${pats.map(([k, n]) => `- ${k} (${n}x)`).join('\n') || '- none'}\n\n` +
-      'Reply with JSON only, either\n{"forge":{"name":"snake_case","description":"what it does and when to use it","parameters":{"type":"object","properties":{}},"language":"powershell|node|python","code":"…","why":"one line"}}\n' +
+      'Reply with JSON only, either\n{"forge":{"name":"snake_case","description":"what it does and when to use it","parameters":{"type":"object","properties":{}},"language":"powershell|node|python","code":"…","tests":[{"args":{},"expect":"text its output must contain"}],"why":"one line"}}\n' +
       'or {"none":"why"}. The code reads its arguments as JSON from the environment variable DUET_ARGS and prints its result.';
     let text = '';
     try { text = await ask(system, prompt); } catch (e) { return { retired, note: `ask failed: ${e.message}` }; }
@@ -367,8 +411,9 @@ class Galaxy {
     if (!j?.forge) return { retired, note: j?.none ? `none: ${String(j.none).slice(0, 200)}` : 'no usable answer' };
     try {
       const taken = new Set(all.filter((d) => set.ownerOf?.(d.name) !== 'forged').map((d) => d.name));
-      const t = this.forge({ ...j.forge }, 'self-grown', taken);
-      return { forged: t.name, retired, note: t.why || 'forged' };
+      let t = this.forge({ ...j.forge }, 'self-grown', taken);
+      if (t.tests.length) t = await this.runTests(t.name, {});
+      return { forged: t.name, retired, tests: t.testStatus, note: t.why || 'forged' };
     } catch (e) { this.event('growth failed', String(j.forge.name || '?'), { why: e.message }); this.save(); return { retired, note: `forge failed: ${e.message}` }; }
   }
 
@@ -388,7 +433,7 @@ class Galaxy {
         return { name: d.name, constellation: this.constellationOf(d.name, pid), provider: pid, declared: declared.has(d.name), base: pid ? BASE.has(pid) : false,
           pinned: this.data.pinned[d.name] || null, forged: f ? { trust: f.trust || 'sandbox', by: f.by, version: f.version, language: f.language, created: f.created, why: f.why, file: path.join(this.toolsDir, d.name, LANGS[f.language]) } : null,
           uses: st.uses || 0, fails: st.fails || 0, last: st.last || null, gravity: Math.round(this.score(d.name, now) * 100) / 100, ms: st.ms || 0,
-          description: String(d.description || '').slice(0, 600), params: Object.keys(d.parameters?.properties || {}) };
+          description: String(d.description || '').slice(0, 600), params: Object.keys(d.parameters?.properties || {}), contract: this.contract(d, pid) };
       }),
       events: this.data.events.slice(-40).reverse(),
       answers: this.data.answers, sinceGrow: this.data.sinceGrow, lastGrow: this.data.lastGrow || null,
@@ -417,6 +462,8 @@ const GALAXY_DEF = {
     constellation: { type: 'string', description: 'forge: optional group name, e.g. Phone, Firmware, Web' },
     timeout_sec: { type: 'number', description: 'forge: longest one run may take (default 600, 0 = none)' },
     test_args: { type: 'object', description: 'forge: if given, runs the new tool once with these arguments and shows the result' },
+    tests: { type: 'array', description: 'forge: its tests, [{args, expect}] (expect: text the output must contain, or /regex/). Duet runs them in the sandbox; a tool failing its tests is not used.', items: { type: 'object' } },
+    side_effects: { type: 'string', description: 'forge: what it changes (none, files in its folder, network…), for its contract' },
   }, required: ['action'] },
 };
 

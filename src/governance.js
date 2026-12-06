@@ -61,12 +61,7 @@ class Governance {
   }
 
   // ---- what a call is ----
-  kindOf(tool, provider, args = {}) {
-    if (tool === 'galaxy') return args.action === 'forge' || args.action === 'retire' ? 'forge' : args.action === 'use' ? this.kindOf(String(args.tool || ''), null, args.args || {}) : 'read';
-    if (provider === 'forged') return 'exec';
-    if (provider === 'memory') return 'memory';
-    return TOOL_KIND[tool] || (provider === 'agents' ? 'agents' : 'exec');
-  }
+  kindOf(tool, provider, args = {}) { return kindOf(tool, provider, args); }
   isProtected(p) {
     if (!p) return false;
     const r = path.resolve(String(p)).toLowerCase();
@@ -182,6 +177,14 @@ class Governance {
   status() { return { owners: this.owners(), stopped: this.state.stopped, holds: this.state.holds, policy: this.state.policy, kinds: KINDS, audit: { entries: this.head.seq } }; }
 }
 
+/** The kind of action a call is (what holds and policy act on). */
+function kindOf(tool, provider, args = {}) {
+  if (tool === 'galaxy') return args.action === 'forge' || args.action === 'retire' ? 'forge' : args.action === 'use' ? kindOf(String(args.tool || ''), null, args.args || {}) : 'read';
+  if (provider === 'forged') return 'exec';
+  if (provider === 'memory') return 'memory';
+  return TOOL_KIND[tool] || (provider === 'agents' ? 'agents' : 'exec');
+}
+
 function sha(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
 /** Audit keeps a fingerprint of the arguments and their short shape, not the full text (privacy, size). */
 function digest(args) {
@@ -191,4 +194,4 @@ function digest(args) {
   return { sha: sha(s).slice(0, 16), brief: brief.slice(0, 240) };
 }
 
-module.exports = { Governance, KINDS };
+module.exports = { Governance, KINDS, kindOf };
