@@ -1317,6 +1317,16 @@ app.whenReady().then(async () => {
   evolution.brainDir = brain.dir;
   try { evolution.sourceDir = path.join(selfupdate.appDir(), 'src'); } catch { /* no source folder */ }
   require('./evolve').installSkill(brain.dir);
+  // The independent evaluator is the gate for trials: a rule or sampling change is kept only if the same fresh tests
+  // score no worse with it than without. It measures only while the model is already on and Duet is idle.
+  evolution.gate = require('./evaluator').trialGate({
+    evaluator: sharedOf(brain).evaluator,
+    chat: async ({ system, prompt, role, llamaRequest }) => require('./local').cleanModelText((await local.chatOnce({ messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools: null, role, llamaRequest })).content),
+    promptFor: (exclude) => evolution.promptSection(exclude),
+    getSettings: () => store.settings,
+    isUp: async () => !running.size && Date.now() - lastUserTurnAt > 2 * 60e3 && !!local?.configured() && (await local.loaded()).length > 0,
+    n: Number(store.settings.evolveEvalN) || 30,
+  });
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   // Turned off: the memory-search (embedding) server goes too, and the window shows the model as off.
   llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } emit({ type: 'local-state' }); };
@@ -1433,6 +1443,8 @@ app.whenReady().then(async () => {
   }, 3000));
   // Self-evolution code changes run in the background when Duet has been idle a while (Evolution panel → mode).
   setInterval(() => { autonomyTick(); }, 60e3);
+  // Trials waiting for the evaluator are measured once Duet is idle (the gate itself checks the model is on).
+  setInterval(() => { try { if (evolution?.trials().some((c) => c.gateAt) && !running.size) evolution.evaluate(); } catch (e) { console.error('evolution gate tick failed', e.message); } }, 5 * 60e3);
   // Auto-push: once a self-update has come up healthy, it goes to the user's GitHub fork (Matrix → Self-update).
   // A push that would publish a token, an email or the Windows user folder is held back and shown to the model as a problem.
   const pushNow = async () => {

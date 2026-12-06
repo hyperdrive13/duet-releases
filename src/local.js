@@ -913,7 +913,7 @@ class LocalModel {
     }
   }
 
-  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null }) {
+  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null, llamaRequest = null }) {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     if (c.kind === 'ollama') await this.ensureServer();
@@ -923,11 +923,11 @@ class LocalModel {
       c.url = this.llama.url;
       this.llama.begin();
     }
-    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role }); }
+    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role, llamaRequest }); }
     finally { if (c.kind === 'llamacpp') this.llama.end(); }
   }
 
-  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null }) {
+  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null, llamaRequest = null }) {
     const isOllama = c.kind === 'ollama';
     const url = isOllama ? `${c.url}/api/chat` : `${c.url}/v1/chat/completions`;
     // quick: small background jobs (a chat title) answer straight away, without thinking first.
@@ -935,7 +935,7 @@ class LocalModel {
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
       : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
-    if (!isOllama) applyRoleProfile(body, this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
+    if (!isOllama) applyRoleProfile(body, llamaRequest ? { ...this.getSettings(), llamaRequest } : this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
     // PolyStrata takes thinking as reasoning_effort at the top level (the Matrix profile's value, or none when off).
     if (c.kind === 'polystrata') {
       const kw = body.chat_template_kwargs || {};
@@ -953,7 +953,7 @@ class LocalModel {
       const detail = await r.text();
       if (/does not support tools/i.test(detail) && tools) {
         // Model can't use tools: answer without them.
-        return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role }).then((x) => ({ ...x, noTools: true }));
+        return this.chatOnceRaw({ messages, tools: null, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role, llamaRequest }).then((x) => ({ ...x, noTools: true }));
       }
       // Thinking switched on or off for a model that has no thinking mode: ask again without it.
       if (/does not support thinking|think value .* not supported|invalid think/i.test(detail) && think !== undefined && !noThink) {

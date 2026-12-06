@@ -166,10 +166,38 @@ class Evolution {
         Object.assign(c, { status: 'reverted', endedAt: Date.now(), endWhy: `score fell ${Math.round(c.baseline * 100)} → ${Math.round(now * 100)}` });
         this.log(`auto-reverted ${c.key ? `${c.key} → ${c.from ?? 'default'}` : `rule "${c.text}"`}: ${c.endWhy}`);
       } else {
-        Object.assign(c, { status: 'kept', endedAt: Date.now(), endWhy: c.baseline == null ? 'no earlier score to compare' : `score ${Math.round(c.baseline * 100)} → ${Math.round(now * 100)}` });
+        const why = c.baseline == null ? 'no earlier score to compare' : `score ${Math.round(c.baseline * 100)} → ${Math.round(now * 100)}`;
+        // With the independent evaluator as the gate, a held-up behaviour score is not enough: the change is kept only
+        // when the evaluator measures no regression. Until it can measure (model off, evaluator failed) it stays a trial.
+        if (this.gate && this.s().evolveEvalGate !== false) { this.gateTrial(c, why); continue; }
+        Object.assign(c, { status: 'kept', endedAt: Date.now(), endWhy: why });
         this.log(`kept ${c.key ? `${c.key} = ${c.to}` : `rule "${c.text}"`}: ${c.endWhy}`);
       }
     }
+  }
+
+  /** Asks the evaluator gate about one trial (one at a time; a pending trial is asked again after 30 minutes). */
+  gateTrial(c, scoreWhy) {
+    const retryMs = (Number(this.s().evolveGateRetryMin ?? 30)) * 60e3;
+    if (this.gating || (c.gateAt && Date.now() - c.gateAt < retryMs)) return;
+    c.gateAt = Date.now();
+    this.gating = (async () => {
+      let r;
+      try { r = await this.gate.check(c); } catch (e) { r = { pending: true, why: `evaluator failed: ${e.message}` }; }
+      if (c.status !== 'trial') return;
+      if (r.allow) {
+        Object.assign(c, { status: 'kept', endedAt: Date.now(), endWhy: `${scoreWhy}; ${r.why}`, evalRuns: r.runs });
+        this.log(`kept ${c.key ? `${c.key} = ${c.to}` : `rule "${c.text}"`}: ${c.endWhy}`);
+      } else if (r.pending) {
+        c.gateWhy = r.why;
+        this.log(`not promoted yet ${c.key || `rule "${c.text}"`}: ${r.why}`);
+      } else {
+        if (c.key && getPath(this.s(), c.key) === c.to) this.setValue(c.key, c.from);
+        Object.assign(c, { status: 'reverted', endedAt: Date.now(), endWhy: r.why, evalRuns: r.runs });
+        this.log(`auto-reverted ${c.key ? `${c.key} → ${c.from ?? 'default'}` : `rule "${c.text}"`}: ${r.why}`);
+      }
+      this.save();
+    })().finally(() => { this.gating = null; });
   }
 
   // ---- code ----
@@ -237,9 +265,9 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
 
   // ---- what the model sees ----
   /** Its self-taught rules, in its system prompt. */
-  promptSection() {
+  promptSection(exclude = null) {
     if (this.mode() === 'off') return '';
-    const live = this.data.rules.filter((r) => r.status === 'trial' || r.status === 'kept');
+    const live = this.data.rules.filter((r) => (r.status === 'trial' || r.status === 'kept') && r.id !== exclude);
     if (!live.length) return '';
     const groups = Object.entries(KINDS).map(([k, title]) => {
       const rs = live.filter((r) => r.kind === k);

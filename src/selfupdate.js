@@ -92,6 +92,37 @@ async function status() {
   return { output: lines.join('\n') };
 }
 
+/**
+ * The executable gate: every test/*.js in the source tree runs with Node (one at a time, each with a timeout).
+ * A build is made only when all pass; apply refuses a build that has no passing test result.
+ */
+async function runTests(dir, { timeoutSec = 600 } = {}) {
+  const tdir = path.join(dir, 'test');
+  if (!fs.existsSync(tdir)) return { ok: true, skipped: 'no test folder', files: [] };
+  const files = fs.readdirSync(tdir).filter((f) => f.endsWith('.js')).sort();
+  const out = [];
+  for (const file of files) {
+    const t0 = Date.now();
+    const r = await new Promise((resolve) => {
+      let text = '', done = false;
+      const child = spawn(process.execPath, [path.join(tdir, file)], { cwd: dir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true });
+      const add = (d) => { text = (text + d).slice(-4000); };
+      child.stdout.on('data', add); child.stderr.on('data', add);
+      const timer = setTimeout(() => { if (done) return; done = true; try { child.kill(); } catch { /* gone */ } resolve({ code: -1, text: `${text}\ntimed out after ${timeoutSec} s` }); }, timeoutSec * 1000);
+      child.on('close', (code) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, text }); });
+      child.on('error', (e) => { if (done) return; done = true; clearTimeout(timer); resolve({ code: -1, text: e.message }); });
+    });
+    out.push({ file, ok: r.code === 0, ms: Date.now() - t0, tail: r.text.trim().split('\n').slice(-12).join('\n') });
+  }
+  return { ok: out.every((f) => f.ok), files: out, at: Date.now() };
+}
+/** Whether a build may be installed, from its recorded test result. */
+function testsGate(info) {
+  if (!info?.tests) return { allow: false, why: 'this build has no test result: build again (builds now run the test suites first)' };
+  if (!info.tests.ok) return { allow: false, why: `its tests failed: ${(info.tests.files || []).filter((f) => !f.ok).map((f) => f.file).join(', ')}` };
+  return { allow: true, why: info.tests.skipped || `${(info.tests.files || []).length} test suites passed` };
+}
+
 // One build at a time: two chats building at once would share the stage folder.
 let building = null;
 function build(opts) {
@@ -103,6 +134,9 @@ async function buildOnce({ message } = {}) {
   if (!available()) return status();
   const errors = syntaxCheck();
   if (errors.length) return { output: `Build stopped: fix these first.\n${errors.join('\n')}`, exitCode: 1 };
+  // Executable gate: the test suites must pass before anything is committed or packed.
+  const tests = await runTests(appDir());
+  if (!tests.ok) return { output: `Build stopped: these test suites fail. Fix the code (not the tests), then build again.\n${tests.files.filter((f) => !f.ok).map((f) => `--- ${f.file}\n${f.tail}`).join('\n')}`, exitCode: 1 };
   let commit;
   try {
     await gitAsync(['add', '-A']);
@@ -121,9 +155,9 @@ async function buildOnce({ message } = {}) {
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
   await asar.createPackageWithOptions(stage, distAsar(), { unpackDir: 'node_modules/node-pty' });
   const hash = sha(distAsar());
-  const info = { commit, hash, at: Date.now(), message: String(message || '') };
+  const info = { commit, hash, at: Date.now(), message: String(message || ''), tests: { ok: tests.ok, skipped: tests.skipped, files: tests.files.map(({ file, ok, ms }) => ({ file, ok, ms })) } };
   fs.writeFileSync(buildInfoFile(), JSON.stringify(info, null, 1));
-  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check. Call duet_self_update with action "apply" to install it (Duet restarts).` };
+  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check; ${testsGate(info).why}. Call duet_self_update with action "apply" to install it (Duet restarts).` };
 }
 
 // The updater runs outside Duet's process tree (started through WMI) so nothing that closes Duet can stop it halfway.
@@ -214,6 +248,8 @@ async function apply() {
   const b = readJson(buildInfoFile());
   if (!b || !fs.existsSync(distAsar())) return { output: 'No build yet: call duet_self_update with action "build" first.', exitCode: -1 };
   if (sha(distAsar()) !== b.hash) return { output: 'dist\\app.asar changed since the last build: build again.', exitCode: -1 };
+  const tg = testsGate(b);
+  if (!tg.allow) return { output: `Not applied: ${tg.why}.`, exitCode: -1 };
   try { if ((await gitAsync(['rev-parse', '--short', 'HEAD'])) !== b.commit || (await gitAsync(['status', '--porcelain']))) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
   // A second apply in the same answer replaces the first (one updater, the newest build).
   if (updaterPid && pidAlive(updaterPid)) { try { process.kill(updaterPid); } catch { /* gone */ } }
@@ -239,7 +275,7 @@ function markHealthy(version) {
 
 const TOOL_DEF = {
   name: 'duet_self_update',
-  description: 'Change Duet itself (the app you run in). Edit its source under the folder "status" shows (app\\src), then: "build" checks every file, commits your change with git and packs a new app.asar; ' +
+  description: 'Change Duet itself (the app you run in). Edit its source under the folder "status" shows (app\\src), then: "build" checks every file, runs the test suites in app\\test (protected: fix the code, never the tests; a failing suite stops the build), commits your change with git and packs a new app.asar; ' +
     '"apply" installs that build and restarts Duet (it rolls back by itself if the new version does not start); "rollback" restores the previous version; "status" shows changes, commits and the last update result.',
   parameters: { type: 'object', properties: {
     action: { type: 'string', enum: ['status', 'build', 'apply', 'rollback'] },
@@ -346,4 +382,4 @@ async function autoPush() {
   }
 }
 
-module.exports = { setup, run, onTurnDone, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks };
+module.exports = { setup, run, onTurnDone, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };

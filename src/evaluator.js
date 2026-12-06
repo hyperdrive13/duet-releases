@@ -213,4 +213,44 @@ class Evaluator {
   }
 }
 
-module.exports = { Evaluator, FAMILIES, finalAnswer, wilson };
+/**
+ * The gate for self-evolution trials: a paired evaluation, the same fresh items once without the change and once
+ * with it, scored by code. Returns { allow } (kept), { allow: false } (revert), or { pending } (cannot measure now:
+ * the model is off or the evaluator failed; the trial is not promoted until it can be measured).
+ *
+ *   chat({ system, prompt, role, llamaRequest }) → answer text
+ *   promptFor(excludeRuleId) → the self-taught rules section, without that rule
+ *   isUp() → whether the model is on (the gate never starts it)
+ */
+function trialGate({ evaluator, chat, promptFor, getSettings, isUp, n = 30, families }) {
+  const setPath = (o, keys, v) => { let x = o; for (const k of keys.slice(0, -1)) x = x[k] ||= {}; if (v == null) delete x[keys.at(-1)]; else x[keys.at(-1)] = v; return o; };
+  return {
+    async check(c) {
+      if (!(await isUp())) return { pending: true, why: 'the model is off or Duet is busy, so the evaluator cannot measure it yet' };
+      let without, withIt;
+      if (c.key) {
+        if (!/^llamaRequest\.(head|background)\./.test(c.key)) return { allow: true, unmeasured: true, why: `${c.key} changes memory or context handling, which the answer tests do not reach; kept on its behaviour score` };
+        const [, role, ...rest] = c.key.split('.');
+        const base = JSON.parse(JSON.stringify(getSettings().llamaRequest || {}));
+        const lr = (v) => setPath(JSON.parse(JSON.stringify(base)), [role, ...rest], v);
+        without = (p) => chat({ system: promptFor(null), prompt: p, role, llamaRequest: lr(c.from) });
+        withIt = (p) => chat({ system: promptFor(null), prompt: p, role, llamaRequest: lr(c.to) });
+      } else {
+        without = (p) => chat({ system: promptFor(c.id), prompt: p, role: 'head' });
+        withIt = (p) => chat({ system: promptFor(null), prompt: p, role: 'head' });
+      }
+      try {
+        const seed = crypto.randomInt(2 ** 31), level = evaluator.nextLevel();
+        const a = await evaluator.run({ ask: without, seed, level, n, families, label: `trial ${c.id} without` });
+        const b = await evaluator.run({ ask: withIt, seed, level, n, families, label: `trial ${c.id} with` });
+        const g = evaluator.gate(a, b);
+        const why = `evaluator ${a.passed}/${a.n} without → ${b.passed}/${b.n} with (${g.why})`;
+        if (g.allow) return { allow: true, why, runs: [a.id, b.id] };
+        if (g.verdict === 'regressed') return { allow: false, why, runs: [a.id, b.id] };
+        return { pending: true, why };
+      } catch (e) { return { pending: true, why: `evaluator failed: ${e.message}` }; }
+    },
+  };
+}
+
+module.exports = { Evaluator, FAMILIES, finalAnswer, wilson, trialGate };

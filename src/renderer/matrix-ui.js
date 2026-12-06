@@ -83,6 +83,8 @@ const MX_ROWS = [
   ['Evolution', 'evolve', 'Self-evolution', 'select', 'auto', NEXT, 'auto = it reviews itself every few answers; tool = only when it decides to mid-answer.', sel('auto', 'tool', 'off')],
   ['Evolution', 'evolveEvery', 'Evolution pass every N answers', 'int', 6, NEXT, ''],
   ['Evolution', 'evolveTrial', 'Answers a change is measured over', 'int', 8, NEXT, 'Then it is kept, or undone if the score fell.'],
+  ['Evolution', 'evolveEvalGate', 'Independent evaluator decides', 'bool', true, NEXT, 'A rule or sampling change is kept only if the same fresh tests score no worse with it than without (measured while the model is on and Duet is idle). Off: the behaviour score alone decides.'],
+  ['Evolution', 'evolveEvalN', 'Evaluator tests per trial', 'int', 30, NEXT, 'Run twice (without and with the change). Fewer than 30 cannot show a difference beyond chance.'],
   ['Evolution', 'evolveCode', 'Code changes', 'select', 'idle', NEXT, 'idle = run by themselves when Duet is idle; ask = you press Run now.', sel('idle', 'ask', 'off')],
   ['Evolution', 'evolveAutonomous', 'Full autonomy', 'bool', true, NEXT, 'While the model is loaded and you are idle, it reviews and improves itself on its own, web research included.'],
   ['Evolution', 'evolveReviewMin', 'Minutes between self-reviews', 'int', 60, NEXT, ''],

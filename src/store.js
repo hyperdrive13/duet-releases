@@ -140,6 +140,8 @@ class Store {
       evolve: 'auto',             // 'auto' = it evolves by itself | 'tool' = only when it decides to mid-answer | 'off'
       evolveEvery: 6,             // answers between evolution passes
       evolveTrial: 8,             // answers a change is measured over before it is kept or reverted
+      evolveEvalGate: true,       // the independent evaluator must measure no regression before a trial is kept
+      evolveEvalN: 30,            // evaluator items per side of a trial (without / with)
       evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews

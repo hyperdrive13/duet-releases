@@ -1295,7 +1295,10 @@ function sharedOf(brain) {
     // Governance: the model may never write these. readProtected: what the sandbox labels unreadable for sandboxed code.
     // The independent evaluator: its held-out tests and history are protected (no writes) and secret (no reads) for the model.
     const evalDir = path.join(data, 'evaluator');
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir], secretPaths: [evalDir] });
+    // The source's test suites gate every self-update build, so the model may not change them either.
+    let testDir = null;
+    try { const a = require('./selfupdate').appDir(); if (a) testDir = path.join(a, 'test'); } catch { /* no source folder */ }
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
     const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
       sandbox, governance, evaluator,
