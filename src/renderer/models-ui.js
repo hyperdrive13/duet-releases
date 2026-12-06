@@ -33,15 +33,17 @@ async function refreshModels() {
     }
     const s0 = state.settings;
     const installed = status.models.some((m) => m.name === s0.localModel || m.name === s0.localModel + ":latest");
-    state.localReady = !!s0.localModel && status.running && (installed || status.kind === 'openai');
+    // PolyStrata: ready when its run script is set up (it starts when you turn the model on, like llama.cpp).
+    state.localReady = status.kind === 'polystrata' ? !!status.installed : !!s0.localModel && status.running && (installed || status.kind === 'openai');
+    state.localName = effModel(s0, status);
     const pill = document.querySelector('.cli-pill[data-cli="local"]');
     pill.classList.toggle('ok', state.localReady);
     pill.classList.toggle('bad', !state.localReady);
-    pill.title = state.localReady ? `${s0.localModel} on ${status.url}`
+    pill.title = state.localReady ? `${state.localName} on ${status.url}`
       : !status.running ? `Local server not running (${status.url})` : s0.localModel ? `${s0.localModel} is not installed` : 'No local model selected: open Models';
     renderPower(status, s0);
-    $("#localModelName").textContent = shortModel(s0.localModel);
-    $("#localModelName").title = s0.localModel || '';
+    $("#localModelName").textContent = shortModel(state.localName);
+    $("#localModelName").title = state.localName || '';
     renderParts();
     if (modelsDlg.open) renderModels();
   } catch (e) { console.error(e); }
@@ -103,13 +105,14 @@ function renderModels() {
   }
 
   // memory (loaded in GPU/RAM?)
-  const lm = (st.loadedModels || []).find((m) => m.name === s.localModel || m.name === s.localModel + ':latest');
+  const name = effModel(s, st);
+  const lm = (st.loadedModels || []).find((m) => m.name === name || m.name === name + ':latest');
   const mem = $('#memRow');
-  if (st.kind === 'openai' || !s.localModel) mem.style.display = 'none';
+  if (st.kind === 'openai' || !name) mem.style.display = 'none';
   else {
     mem.style.display = '';
     const gpu = lm ? Math.round((lm.vram / Math.max(1, lm.size)) * 100) : 0;
-    mem.innerHTML = `<span class="st ${lm ? 'ok' : ''}"></span><div class="grow"><b title="${esc(s.localModel)}">${esc(shortModel(s.localModel))} is ${st.loading ? 'loading…' : lm ? 'loaded in memory' : 'not loaded'}</b>` +
+    mem.innerHTML = `<span class="st ${lm ? 'ok' : ''}"></span><div class="grow"><b title="${esc(name)}">${esc(shortModel(name))} is ${st.loading ? 'loading…' : lm ? 'loaded in memory' : 'not loaded'}</b>` +
       `<small>${lm ? `${fmtBytes(lm.size)} · ${gpu}% on the GPU${gpu < 100 ? `, ${100 - gpu}% in system RAM` : ''} · ${lm.expires && new Date(lm.expires).getFullYear() < 2100 ? `releases itself at ${new Date(lm.expires).toLocaleTimeString()}` : 'stays loaded until you release it'}` : 'Loading puts it in GPU/RAM and primes it with your memories and tools. Messages load it automatically too.'}</small></div>` +
       (lm ? '<button class="small" id="memRelease">Release</button>' : `<button class="small primary" id="memLoad" ${st.loading ? 'disabled' : ''}>${st.loading ? 'Loading…' : 'Load now'}</button>`);
     $('#memLoad')?.addEventListener('click', () => toggleModelPower(true));
@@ -210,19 +213,22 @@ document.querySelectorAll('input[name="localTools"]').forEach((r) => (r.onchange
 
 
 // ---------- power button: load / release the local model ----------
+/** The local model's name as the window shows it: PolyStrata's own model, else the selected GGUF/Ollama model. */
+function effModel(s, st) { return st?.kind === 'polystrata' ? (st.model || 'PolyStrata') : s?.localModel || ''; }
 function renderPower(st, s) {
   const btn = $('#modelPower');
-  const lm = (st.loadedModels || []).find((m) => m.name === s.localModel || m.name === s.localModel + ':latest');
-  // llama.cpp: Duet starts its own server on load, so a selected model is enough (stock Duet only allowed Ollama here).
-  const usable = !!s.localModel && (st.kind === 'llamacpp' || (st.kind === 'ollama' && st.running));
+  const name = effModel(s, st);
+  const lm = (st.loadedModels || []).find((m) => m.name === name || m.name === name + ':latest');
+  // llama.cpp and PolyStrata: Duet starts the server on load, so a set-up model is enough (stock Duet only allowed Ollama here).
+  const usable = st.kind === 'polystrata' ? !!st.installed : !!s.localModel && (st.kind === 'llamacpp' || (st.kind === 'ollama' && st.running));
   btn.classList.toggle('on', !!lm);
   btn.classList.toggle('loading', !!st.loading);
   btn.disabled = !usable && !lm;
   btn.dataset.loaded = lm ? '1' : '';
   btn.title = !usable ? 'No local model to load (set one up in Models)'
-    : st.loading ? `Loading ${s.localModel}…`
-    : lm ? `${shortModel(s.localModel)} is loaded (${fmtBytes(lm.size)}). Click to release it and free GPU/RAM.`
-    : `Load ${s.localModel} into memory, primed with your memories and tools`;
+    : st.loading ? `Loading ${name}…`
+    : lm ? `${shortModel(name)} is loaded (${fmtBytes(lm.size)}). Click to release it and free GPU/RAM.`
+    : `Load ${name} into memory, primed with your memories and tools`;
 }
 async function toggleModelPower(load) {
   const btn = $('#modelPower');
@@ -230,9 +236,10 @@ async function toggleModelPower(load) {
   btn.classList.add('loading');
   try {
     if (wantLoad) {
-      toast(`Loading ${state.settings.localModel}… large models can take a minute.`);
+      const n = shortModel(state.localName || state.settings.localModel);
+      toast(`Loading ${n}… large models can take a minute.`);
       await api.local.load();
-      toast(`${state.settings.localModel} is loaded, with your memories and tools.`);
+      toast(`${n} is loaded, with your memories and tools.`);
     } else {
       await api.local.release();
       toast('Local model released: GPU and RAM are free.');

@@ -650,7 +650,8 @@ class LocalModel {
     if (c.kind === 'llamacpp') return this.llamaStatus(c);
     if (c.kind === 'polystrata') {
       const up = await this.ps.health();
-      return { running: up, kind: c.kind, url: c.url, models: [{ name: 'strata' }], model: 'strata', installed: this.ps.installed(), starting: !!this.ps.starting, elevated: isElevated() };
+      const name = this.ps.displayName();
+      return { running: up, kind: c.kind, url: c.url, models: [{ name }], model: name, installed: this.ps.installed(), starting: !!this.ps.starting, elevated: isElevated() };
     }
     try {
       if (c.kind === 'ollama') {
@@ -759,6 +760,12 @@ class LocalModel {
   async loaded() {
     const c = this.cfg();
     if (c.kind === 'llamacpp') return this.llama.loaded();
+    if (c.kind === 'polystrata') {
+      if (!(await this.ps.health())) return [];
+      // The engine keeps about 95% of this MoE's experts in VRAM on a 24 GB card and the rest in RAM.
+      const size = this.ps.modelBytes();
+      return [{ name: this.ps.displayName(), size, vram: Math.round(size * 0.95), expires: null, ctx: c.ctx }];
+    }
     if (c.kind !== 'ollama') return [];
     try {
       const r = await this.fetchJson(`${c.url}/api/ps`, {}, 3000);
@@ -778,6 +785,14 @@ class LocalModel {
       await this.llama.ensure(c.model);
       // With the chat's tool list (tools off): the template puts tools first, so without them nothing would match a chat.
       const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false },
+        ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: toolChoice || 'none' } : {}) });
+      await r.text();
+      return { loaded: true, models: await this.loaded() };
+    }
+    if (c.kind === 'polystrata') {
+      // Start the engine and read the system prompt (memories, tools) once, so its conversation cache holds that prefix.
+      await this.psEnsure();
+      const r = await longPost(`${c.url}/v1/chat/completions`, { model: 'strata', messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, reasoning_effort: 'none',
         ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: toolChoice || 'none' } : {}) });
       await r.text();
       return { loaded: true, models: await this.loaded() };

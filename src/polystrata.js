@@ -46,7 +46,16 @@ class PolyStrata {
   }
   installed() { return !!this.script(); }
 
-  /** The engine config the run script reads (terminalstrata-*.json named in it). */
+  /** The model's name from the engine config (display_name), for the window. */
+  displayName() {
+    try { const j = JSON.parse(fs.readFileSync(this.configFile(), 'utf8')); return String(j.display_name || j.model_name || 'PolyStrata'); } catch { return 'PolyStrata'; }
+  }
+  /** Size of the model file the engine runs (the --model argument), in bytes. */
+  modelBytes() {
+    try { const j = JSON.parse(fs.readFileSync(this.configFile(), 'utf8')); const i = j.args.indexOf('--model'); return fs.statSync(j.args[i + 1]).size; } catch { return 0; }
+  }
+
+  /** The engine config the run script reads (terminal\strata-*.json named in it). */
   configFile() {
     const s = this.script();
     if (!s) return null;
