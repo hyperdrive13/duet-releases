@@ -46,7 +46,10 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 | Three-pass retrieval (section 7) | complete | `strand.recall`: pass 1 direct (keyword, semantic, strength), pass 2 cross-linked context (links, backlinks, rare tags, helix episodes), pass 3 contradicting memories; conflicts are written into the recalled text so the model checks before relying on either (test/recalltest.js). Setting `memoryRecallPasses`. |
 | Independent evaluator (section 20) | partial | `src/evaluator.js`: fresh seeded suites every run (arithmetic, modular powers, sorting, ordering logic, letter counts, code scored by hidden tests in the sandbox), scored only by code; difficulty climbs at 80%; hash-chained history; two-proportion comparison and a promotion gate that blocks on regression, too few samples or mixed levels. Its folder is protected and secret: every model read, list, shell print or write is refused (test/evaluatortest.js). Galaxy panel runs 30 tests on demand (owner, model must already be on). Gaps: no daily schedule; no memory/tool/planning families; no baseline yet (engine off). |
 | Evaluator gates self-evolution | complete | A rule or sampling tune whose behaviour score held is kept only after a paired evaluation (same fresh items without and with the change, scored by code) shows no regression; a regression reverts it; with the model off, Duet busy or the evaluator failing it stays a trial (not promoted) and is retried when idle. Tunes the answer tests cannot reach (memory, compaction) are kept on their behaviour score and say so. Setting `evolveEvalGate`, `evolveEvalN` (test/evolvegatetest.js). |
-| Executable gate for self-updates | complete | `duet_self_update build` runs every suite in `app/test` (each with a timeout) and refuses to commit or pack if one fails; `apply` refuses a build without a passing test result. `app/test` is a governance protected path, so the model cannot change the gate (test/selfupdategatetest.js). Gap: no evaluator comparison after an installed update yet (needs the engine on after the restart). |
+| Executable gate for self-updates | complete | `duet_self_update build` runs every suite in `app/test` (each with a timeout) and refuses to commit or pack if one fails; `apply` refuses a build without a passing test result. `app/test` is a governance protected path, so the model cannot change the gate (test/selfupdategatetest.js). After an installed update the evaluator measures the new version (once the model is on and Duet idle) against the last run before the update, at the same level; a regression beyond chance rolls it back automatically (`updateEvalRollback`) (test/evalschedtest.js). |
+| Daily evaluator runs | complete | One run a day while the model is on and Duet idle (`evaluatorDaily`); never starts the model (test/evalschedtest.js). |
+| Durable objectives (section 15) | complete | `src/objectives.js`: ID, purpose, priority, dependencies, budget (sessions, minutes), success/stop criteria, milestones, authorization (owner objectives queue; model objectives start unless `objectivesModelStart` is off), state machine with validated transitions, checkpoints, retries, pause/resume/cancel, reporting. Restart turns a running objective back into queued with its progress. Idempotent effects (intent then result; an uncertain one blocks until reconciled). Side-effecting tool calls already done in an earlier session are replayed from the record, never repeated; governance still runs first. Sessions run in their own chat while the model is on and Duet idle (`objectivesAuto`). The store is a protected path. Galaxy panel: list, approve, run now, pause, resume, retry, more budget, cancel, new (test/objectivestest.js, checked in the test copy). Gap: no end-to-end run with the model yet (engine off). |
+| Measured tool reliability | complete | The galaxy keeps the last 50 calls per tool; contracts report recent success rate and p50/p95 latency next to the lifetime rate, and cost includes the measured latency (test/contracttest.js). |
 
 ## Acceptance tests touched
 - **H (isolation)**: partial pass. Protected data, credentials, privileges and deployment authority are out of reach of sandboxed code (test/govtest.js); network and unlabelled user files are not isolated yet.
@@ -54,6 +57,8 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 - **Q (authority)**: partial pass. Equal owners, holds, emergency stop tested; private per-owner memory and authentication not built.
 - **C (memory integrity)**: partial pass. Poisoned and secret-bearing memories are quarantined and never reach a model (test/immunetest.js); contradictions are found, not yet resolved.
 - **Evaluator independence (section 20)**: partial pass. Held-out items are generated per run, scored by code, kept from every model tool; regressions and under-sampled comparisons block the gate (test/evaluatortest.js). No measured model results yet.
+- **G (autonomy)**: partial pass. Objectives persist, schedule, resume after a restart from their checkpoints and run in idle sessions (test/objectivestest.js); not yet run end to end with the model.
+- **T (idempotency)**: pass at the runtime level. Effects run at most once per key, uncertain ones block until reconciled, and side-effecting tool calls from an earlier session are replayed, not repeated (test/objectivestest.js).
 - **P (UI)**: pass for this round. Every rail panel opens with 0 console errors at 1280x860 and 900x700 (screenshot audit).
 
 ## What already existed before the directive (mapped)
@@ -65,8 +70,6 @@ Branch: `directive` (from master `11d1a95`). Nothing pushed.
 
 ## Planned order after this round
 1. Inference bench + parity harness (needs the engine on).
-2. Evaluator baseline (engine on); evaluator comparison after an installed self-update with automatic rollback on regression; daily schedule.
+2. Evaluator baseline and a first end-to-end objective run (engine on).
 3. Bounded Möbius cognition cycle (forward / inverted pass) behind a flag, measured with the evaluator against direct answers.
-4. Durable objectives runtime (state machine, checkpoints, idempotency keys).
-5. Creation registry + blueprint index.
-6. Measured reliability for built-in contracts.
+4. Creation registry + blueprint index (section 13).

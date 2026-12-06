@@ -25,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const BASE = new Set(['core', 'memory', 'agents', 'jobs', 'plan', 'galaxy']);
+const BASE = new Set(['core', 'memory', 'agents', 'jobs', 'plan', 'objectives', 'galaxy']);
 const CONSTELLATION = { core: 'Hands', memory: 'Helix', agents: 'Agents', jobs: 'Build', plan: 'Build', system: 'Senses', 'self-update': 'Self', evolve: 'Self', ui: 'Interface', artifacts: 'Interface', galaxy: 'Core' };
 const LANGS = { powershell: 'main.ps1', node: 'main.js', python: 'main.py' };
 const NAME_RE = /^[a-z][a-z0-9_]{2,40}$/;
@@ -240,6 +240,9 @@ class Galaxy {
     if (!ok) st.fails += 1;
     st.last = new Date(now).toISOString();
     st.ms = Math.round((st.ms * (st.uses - 1) + ms) / st.uses);
+    // rolling window of the last 50 calls ([ok 1/0, ms]) for measured reliability and latency in the contract
+    (st.win ||= []).push([ok ? 1 : 0, Math.round(ms)]);
+    if (st.win.length > 50) st.win.splice(0, st.win.length - 50);
     this.data.runs.push(name);
     if (!ok) this.data.failures.push({ at: st.last, tool: name, args: JSON.stringify(args || {}).slice(0, 300), error: String(output || '').slice(0, 400) });
     try { this.emit({ type: 'galaxy-pulse', tool: name, ok }); } catch { /* no window */ }

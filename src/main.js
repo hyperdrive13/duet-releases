@@ -126,6 +126,65 @@ async function autonomyTick() {
   } catch (e) { console.error('autonomy tick failed', e.message); } finally { autonomyBusy = false; }
 }
 
+// ---- Independent evaluator in the background: daily runs, and the check after an installed self-update ----
+const updateEvalFile = () => path.join(app.getPath('userData'), 'update-eval.json');
+/** The model counts as available only when it is already on and Duet has been idle `min` minutes (never loads it). */
+const idleUp = (min) => async () => !running.size && Date.now() - lastUserTurnAt > min * 60e3 && !!local?.configured() && (await local.loaded()).length > 0;
+const evalAsk = (signal) => async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal })).content);
+let evalTickBusy = false;
+async function evaluatorTick() {
+  if (evalTickBusy || !brain) return;
+  evalTickBusy = true;
+  try {
+    const { dailyDue, afterUpdate } = require('./evaluator');
+    const sh = sharedOf(brain), ev = sh.evaluator;
+    let marker = null;
+    try { marker = JSON.parse(require('fs').readFileSync(updateEvalFile(), 'utf8')); } catch { /* no update to check */ }
+    if (marker) {
+      const r = await afterUpdate({ evaluator: ev, marker, result: selfupdate.readResult(), ask: evalAsk(), isUp: idleUp(5), n: Number(store.settings.evolveEvalN) || 30 });
+      if (r.action === 'wait' || r.action === 'none') return;
+      require('fs').rmSync(updateEvalFile(), { force: true });
+      sh.governance.audit({ actor: 'duet', action: 'update-eval', detail: `${marker.commit} ${r.action}: ${r.why}`.slice(0, 800) });
+      emit({ type: 'galaxy-changed' });
+      if (r.action === 'rollback' && store.settings.updateEvalRollback !== false) {
+        emit({ type: 'toast', text: `The update ${marker.commit} made answers worse (${r.why}). Rolling back to the previous version.` });
+        const rb = await selfupdate.run({ action: 'rollback' });
+        if (!rb.exitCode) selfupdate.onTurnDone();
+      }
+      return;
+    }
+    if (store.settings.evaluatorDaily !== false && dailyDue(ev) && (await idleUp(10)())) {
+      const run = await ev.run({ ask: evalAsk(), n: Number(store.settings.evolveEvalN) || 30, label: 'daily' });
+      sh.governance.audit({ actor: 'duet', action: 'evaluate', detail: `daily: ${run.passed}/${run.n} at level ${run.level}` });
+      emit({ type: 'galaxy-changed' });
+    }
+  } catch (e) { console.error('evaluator tick failed', e.message); } finally { evalTickBusy = false; }
+}
+
+// ---- Durable objectives: one working session at a time, while the model is on and Duet is idle ----
+function runObjectiveSession(force = null) {
+  if (!brain || running.size) return force ? { error: 'Wait until the current answer finishes.' } : null;
+  const objs = sharedOf(brain).objectives;
+  const o = force ? objs.get(force) : objs.next();
+  if (!o) return force ? { error: 'Nothing to run.' } : null;
+  let chat = o.chatId && findChat(o.chatId);
+  if (!chat) { chat = createChat(); chat.title = `Objective: ${o.title}`.slice(0, 100); chat.titleByUser = true; }
+  chat.objective = o.id;
+  store.saveChats();
+  try { objs.begin(o.id, { chatId: chat.id }); } catch (e) { emit({ type: 'objectives-changed' }); return force ? { error: e.message } : null; }
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: objs.brief(o.id), participants: ['local'] });
+  emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
+  emit({ type: 'objectives-changed' });
+  return { ...res, chatId: chat.id };
+}
+let objectiveBusy = false;
+async function objectiveTick() {
+  if (objectiveBusy || store?.settings?.objectivesAuto === false) return;
+  objectiveBusy = true;
+  try { if (await idleUp(Number(store.settings.evolveIdleMin) || 10)()) runObjectiveSession(); }
+  catch (e) { console.error('objective tick failed', e.message); } finally { objectiveBusy = false; }
+}
+
 /** Teachers review: each signed-in, switched-on cloud model coaches the local model; Duet applies their plans as trials. */
 let teachersRunning = null;
 function runTeachers() {
@@ -237,6 +296,8 @@ const emit = (ev) => {
   if (ev.type === 'turn-done') { try { selfupdate.onTurnDone(); } catch { /* not loaded yet */ } }
   if (ev.type === 'turn-done' && liveUi?.pendingReload) { liveUi.pendingReload = false; setTimeout(() => liveUi.reload(), 1500); }
   if (ev.type === 'turn-done') {
+    // An objective session that ended without done/fail goes back in the queue for its next session.
+    try { const objs = brain && sharedOf(brain).objectives; const o = objs?.forChat(ev.chatId); if (o) { objs.endSession(o.id); sendNow({ type: 'objectives-changed' }); } } catch (e) { console.error('objective session end failed', e.message); }
     notifyTurnDone(ev);
     autoTitle(ev).catch((err) => console.error('auto title failed', err.message))
       .finally(() => suggestNext(ev).catch((err) => console.error('suggestion failed', err.message)));
@@ -901,6 +962,27 @@ function registerRest() {
   });
   ipcMain.handle('evaluator:stop', () => { evalRun?.abort(); return true; });
   ipcMain.handle('evaluator:compare', (_e, a, b) => sharedOf(brain).evaluator.compare(String(a), String(b)));
+  // ---- Objectives (owners act from the Galaxy; the model uses its objective tool) ----
+  const objs = () => sharedOf(brain).objectives;
+  ipcMain.handle('objectives:list', () => objs().list().map(({ calls, effects, ...o }) => ({ ...o, checkpoints: o.checkpoints.slice(-5) })));
+  ipcMain.handle('objectives:create', (_e, by, spec = {}) => {
+    if (!gov().isOwner(String(by))) throw new Error('only an owner can create an objective here');
+    const o = objs().create({ ...spec, by: String(by) });
+    gov().audit({ actor: String(by), action: 'objective-create', detail: o.title });
+    return o.id;
+  });
+  ipcMain.handle('objectives:act', (_e, by, id, action) => {
+    by = String(by); id = String(id);
+    if (!gov().isOwner(by)) throw new Error('only an owner can do that');
+    if (action === 'run') { const r = runObjectiveSession(id); if (r?.error) throw new Error(r.error); return true; }
+    const fn = { approve: 'approve', pause: 'pause', resume: 'resume', cancel: 'cancel' }[action];
+    if (fn) objs()[fn](id, by);
+    else if (action === 'retry') objs().transition(id, 'queued', { by, why: 'retry by an owner' });
+    else if (action === 'more') { const o = objs().get(id); o.budget.sessions += 10; o.budget.minutes += 120; objs().save(); if (o.state === 'blocked') objs().transition(id, 'queued', { by, why: 'budget raised' }); }
+    else throw new Error(`unknown action ${action}`);
+    gov().audit({ actor: by, action: `objective-${action}`, detail: id });
+    return true;
+  });
   ipcMain.handle('memory:immune', () => ({ quarantine: brain.quarantined(), last: brain.state.immune || null }));
   ipcMain.handle('memory:immunePass', () => brain.immunePass());
   ipcMain.handle('memory:release', (_e, name, by) => {
@@ -1307,7 +1389,9 @@ app.whenReady().then(async () => {
   handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
   handoff.installSkill();
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
-  selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings });
+  selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings,
+    // The evaluator's newest run is the baseline the new version is measured against after the restart.
+    onBeforeApply: (b) => require('fs').writeFileSync(updateEvalFile(), JSON.stringify({ commit: b.commit, baselineId: sharedOf(brain).evaluator.history(1)[0]?.id || null, at: new Date().toISOString() })) });
   selfupdate.installSkill(brain.dir);
   require('./build-skill').installSkill(brain.dir);
   // Self-evolution: rules, own settings and code changes, each a scored trial (kept only if it helps).
@@ -1443,6 +1527,8 @@ app.whenReady().then(async () => {
   }, 3000));
   // Self-evolution code changes run in the background when Duet has been idle a while (Evolution panel → mode).
   setInterval(() => { autonomyTick(); }, 60e3);
+  setInterval(() => { evaluatorTick(); }, 5 * 60e3);
+  setInterval(() => { objectiveTick(); }, 2 * 60e3);
   // Trials waiting for the evaluator are measured once Duet is idle (the gate itself checks the model is on).
   setInterval(() => { try { if (evolution?.trials().some((c) => c.gateAt) && !running.size) evolution.evaluate(); } catch (e) { console.error('evolution gate tick failed', e.message); } }, 5 * 60e3);
   // Auto-push: once a self-update has come up healthy, it goes to the user's GitHub fork (Matrix → Self-update).

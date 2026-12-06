@@ -26,6 +26,12 @@ const { validate } = require('./contracts');
 
 class Toolbox {
   constructor() { this.providers = []; this.observers = []; this.lens = null; this.guard = null; }
+  /** Chains another guard after the current one (the first refusal or replay wins). */
+  addGuard(fn) {
+    const prev = this.guard;
+    this.guard = prev ? (n, a, c) => { const g = prev(n, a, c); return g && (!g.allow || g.replay) ? g : fn(n, a, c); } : fn;
+    return this;
+  }
   observe(fn) { this.observers.push(fn); return this; }
 
   /** Adds (or replaces, by id) a provider. */
@@ -65,6 +71,7 @@ class Toolbox {
         args = v.args;
         if (this.guard) {
           const g = this.guard(name, args || {}, { ...ctx, ...call, scope, provider: p.id });
+          if (g?.replay) return { ...g.replay, replayed: true };
           if (g && !g.allow) return { output: `Blocked: ${g.reason}.`, exitCode: -1, blocked: true };
         }
         const t0 = Date.now();
@@ -77,7 +84,7 @@ class Toolbox {
           r = { output: `${name} failed: ${e.message}`, exitCode: -1 };
         }
         const ok = !(typeof r.exitCode === 'number' && r.exitCode !== 0);
-        for (const fn of this.observers) { try { fn({ name, scope, ok, ms: Date.now() - t0, args, output: r.output }); } catch { /* observer */ } }
+        for (const fn of this.observers) { try { fn({ name, scope, ok, ms: Date.now() - t0, args, output: r.output, exitCode: r.exitCode, ctx: { ...ctx, ...call }, provider: p.id }); } catch { /* observer */ } }
         return r;
       },
     };

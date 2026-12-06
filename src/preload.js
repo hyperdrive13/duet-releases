@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('duet', {
     growNow: () => ipcRenderer.invoke('galaxy:growNow'),
     trust: (name, trust, by) => ipcRenderer.invoke('galaxy:trust', name, trust, by),
   },
+  objectives: {
+    list: () => ipcRenderer.invoke('objectives:list'),
+    create: (by, spec) => ipcRenderer.invoke('objectives:create', by, spec),
+    act: (by, id, action) => ipcRenderer.invoke('objectives:act', by, id, action),
+  },
   evaluator: {
     status: () => ipcRenderer.invoke('evaluator:status'),
     run: (by, opts) => ipcRenderer.invoke('evaluator:run', by, opts),

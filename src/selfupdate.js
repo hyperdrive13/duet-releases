@@ -30,11 +30,13 @@ function onTurnDone() {
 }
 let userData = path.join(os.homedir(), 'AppData', 'Roaming', 'Duet');
 let getSettings = () => ({});
+let beforeApply = null; // (build info) → called just before the updater starts (the evaluator notes its baseline)
 
-function setup({ quit, dataDir, settings }) {
+function setup({ quit, dataDir, settings, onBeforeApply }) {
   if (quit) quitApp = quit;
   if (dataDir) userData = dataDir;
   if (settings) getSettings = settings;
+  if (onBeforeApply) beforeApply = onBeforeApply;
 }
 
 function root() {
@@ -253,6 +255,7 @@ async function apply() {
   try { if ((await gitAsync(['rev-parse', '--short', 'HEAD'])) !== b.commit || (await gitAsync(['status', '--porcelain']))) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
   // A second apply in the same answer replaces the first (one updater, the newest build).
   if (updaterPid && pidAlive(updaterPid)) { try { process.kill(updaterPid); } catch { /* gone */ } }
+  try { beforeApply?.(b); } catch (e) { console.error('before-apply hook failed', e.message); }
   updaterPid = await launchUpdater(distAsar(), b.commit);
   if (!(await updaterAlive(updaterPid))) { updaterPid = 0; return { output: `The updater stopped straight away, so nothing will be installed. Duet keeps running; see ${logFile()} (and .transcript.txt next to it) and tell the user.`, exitCode: 1 }; }
   scheduleQuit();

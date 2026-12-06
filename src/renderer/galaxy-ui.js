@@ -36,7 +36,7 @@
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const C = { neon: '#00f0ff', pink: '#ff2a6d', yellow: '#fcee0a', green: '#39ff9c', text: '#e8f3ff', muted: '#7482a6', red: '#ff4d6d', violet: '#9d6bff' };
 
-  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false;
+  let snap = null, sel = null, hover = null, raf = 0, t0 = performance.now(), poll = 0, gov = null, auditCheck = null, evst = null, evBusy = false, objs = null;
   const actor = () => localStorage.getItem('duetActor') || 'creator-a';
   let nodes = [];             // hit targets of the last frame: { x, y, r, kind, ref }
   const pulses = [];          // { tool, start, ok }
@@ -45,6 +45,7 @@
   async function load() {
     try { gov = await api.governance.status(); } catch { gov = null; }
     try { evst = await api.evaluator?.status(); } catch { evst = null; }
+    try { objs = await api.objectives?.list(); } catch { objs = null; }
     try { snap = await api.galaxy.snapshot(typeof currentChat === 'function' ? currentChat()?.id : null); } catch (e) { snap = snap || null; side.innerHTML = `<p class="ho-muted">${escH(e.message || e)}</p>`; return; }
     if (sel && sel.kind === 'star') sel.ref = snap.stars.find((s) => s.name === sel.ref.name) || null;
     if (sel && !sel.ref) sel = null;
@@ -310,6 +311,7 @@
       <p class="ho-muted">Tools: ${snap.mode === 'flat' ? 'flat (every tool declared)' : 'galaxy (core orbit + the galaxy tool)'} · growth check in ${Math.max(0, (state?.settings?.galaxyGrowEvery || 6) - (snap.sinceGrow || 0))} answers · last grew ${escH(when(snap.lastGrow))}</p>
       <div class="gx-actions"><button type="button" data-gx="grow" title="Ask the model now whether one new tool would make it better">Grow now</button><button type="button" data-gx="matrix">Matrix: Tool galaxy</button></div>
       ${govHtml()}
+      ${objectivesHtml()}
       ${immuneHtml()}
       ${evalHtml()}
       ${snap.patterns?.length ? `<h4>Steps it keeps repeating</h4><ul class="gx-list">${snap.patterns.map((p) => `<li><code>${escH(p.seq)}</code> ×${p.n}</li>`).join('')}</ul>` : ''}
@@ -358,6 +360,16 @@
         if (!confirm(`Release ${n} from quarantine? Every model can read it again.`)) return;
         await api.immune.release(n, actor()); if (sel?.kind === 'memory') sel = null; await load(); return;
       }
+      if (a === 'obj') {
+        if (b.dataset.act === 'cancel' && !confirm('Cancel this objective? It cannot be resumed.')) return;
+        await api.objectives.act(actor(), b.dataset.id, b.dataset.act); await load(); return;
+      }
+      if (a === 'objnew') {
+        const title = prompt('Objective (what should it achieve?):', ''); if (!title) return;
+        const success = prompt('Done when (how will it know it succeeded?):', '') || '';
+        const ms = prompt('Milestones, separated by ; (optional):', '') || '';
+        await api.objectives.create(actor(), { title, success, milestones: ms.split(';').map((x) => x.trim()).filter(Boolean) }); await load(); return;
+      }
       if (a === 'evrun') {
         evBusy = true; renderSide();
         try { const r = await api.evaluator.run(actor(), { n: 30 }); if (typeof toast === 'function') toast(`Evaluator: ${r.passed}/${r.n} at level ${r.level}.`); }
@@ -381,6 +393,26 @@
 
   const KIND_LABEL = { exec: 'Commands', write: 'File writes', network: 'Network', self: 'Self-update', forge: 'Forging', agents: 'Agents' };
   const ownerName = (id) => gov?.owners.find((o) => o.id === id)?.name || id;
+  function objectivesHtml() {
+    if (!objs) return '';
+    const live = objs.filter((o) => !['done', 'cancelled'].includes(o.state)).sort((a, b) => b.priority - a.priority);
+    const finished = objs.filter((o) => ['done', 'cancelled'].includes(o.state)).slice(-4).reverse();
+    const btn = (o, act, label, cls = '') => `<button type="button" class="ghost-link ${cls}" data-gx="obj" data-act="${act}" data-id="${escH(o.id)}">${label}</button>`;
+    const acts = (o) => [
+      o.state === 'proposed' && btn(o, 'approve', 'approve'),
+      o.state === 'queued' && btn(o, 'run', 'run now'),
+      ['queued', 'running'].includes(o.state) && btn(o, 'pause', 'pause'),
+      o.state === 'paused' && btn(o, 'resume', 'resume'),
+      ['blocked', 'failed'].includes(o.state) && btn(o, 'retry', 'retry'),
+      o.state === 'blocked' && /budget/.test(o.blockedWhy || '') && btn(o, 'more', 'more budget'),
+      btn(o, 'cancel', 'cancel'),
+    ].filter(Boolean).join(' ');
+    const row = (o) => `<li><b>${escH(o.title)}</b> <span class="ho-muted">[${escH(o.state)}] p${o.priority} · ${o.milestones.filter((m) => m.done).length}/${o.milestones.length} milestones · ${o.sessions} sessions${o.by && !/^creator/.test(o.by) ? ` · by ${escH(o.by)}` : ''}</span>${o.blockedWhy ? `<br><span class="ho-muted">${escH(o.blockedWhy)}</span>` : ''}${o.checkpoints?.length ? `<br><span class="ho-muted">last: ${escH(o.checkpoints.at(-1).note.slice(0, 140))}</span>` : ''}<br>${acts(o)}</li>`;
+    return `<h4>Objectives</h4>
+      <p class="ho-muted">Goals that survive restarts. They get a working session while the model is on and Duet is idle; checkpoints and side effects are kept, so nothing is lost or done twice. <button type="button" class="ghost-link" data-gx="objnew">New objective</button></p>
+      ${live.length ? `<ul class="gx-list">${live.map(row).join('')}</ul>` : '<p class="ho-muted">None open.</p>'}
+      ${finished.length ? `<p class="ho-muted">Finished: ${finished.map((o) => `${escH(o.title)} (${o.state})`).join(' · ')}</p>` : ''}`;
+  }
   function evalHtml() {
     if (!evst) return '';
     const h = evst.history || [];
@@ -436,6 +468,7 @@
   syncBanner();
 
   api.onTurnEvent((ev) => {
+    if (ev.type === 'objectives-changed' && dlg.open) load();
     if (ev.type === 'governance-changed') { syncBanner(); if (dlg.open) load(); }
     if (ev.type === 'galaxy-pulse') { if (dlg.open && !RM.matches) pulses.push({ tool: ev.tool, ok: ev.ok, start: performance.now() }); else if (dlg.open) flash.set(ev.tool, performance.now()); }
     if (ev.type === 'galaxy-changed') {

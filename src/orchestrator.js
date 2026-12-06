@@ -1298,10 +1298,11 @@ function sharedOf(brain) {
     // The source's test suites gate every self-update build, so the model may not change them either.
     let testDir = null;
     try { const a = require('./selfupdate').appDir(); if (a) testDir = path.join(a, 'test'); } catch { /* no source folder */ }
-    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
+    const governance = new (require('./governance').Governance)({ dir: path.join(data, 'governance'), protectedPaths: [path.join(data, 'keys.json'), path.join(data, 'sandbox', 'bin'), evalDir, path.join(dir, 'objectives'), ...(testDir ? [testDir] : [])], secretPaths: [evalDir] });
     const evaluator = new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandbox : null });
     shared.set(dir, { jobs: new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') }), plans: new (require('./plan').Plans)({ dir: path.join(dir, 'plans') }),
       sandbox, governance, evaluator,
+      objectives: new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) }),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
       galaxy: new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandbox : null }) });
   }
@@ -1317,7 +1318,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   const { Toolbox } = require('./toolbox');
   const su = require('./selfupdate');
   const box = new Toolbox();
-  const { jobs, plans, galaxy, governance } = sharedOf(brain);
+  const { jobs, plans, galaxy, governance, objectives } = sharedOf(brain);
   box.add(require('./local').coreProvider(() => local?.protect || null));
   box.add({ id: 'agents', defs: (scope) => (brain && scope !== 'agent' ? AGENT_TOOL_DEFS : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add({ id: 'memory', defs: (scope) => (brain?.strand ? brain.strand.toolDefs({ head: scope !== 'agent' }) : []), run: (n, a, ctx) => brain.strand.runTool(n, a, ctx.agentName || localName(brain)) });
@@ -1327,9 +1328,11 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add({ id: 'artifacts', defs: () => (artifacts ? [require('./artifacts').TOOL_DEF] : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add(jobs.provider());
   box.add(plans.provider());
+  box.add(objectives.provider({ canStart: () => (brain?.strand?.s?.() || {}).objectivesModelStart !== false }));
   box.add(require('./sysinfo').sysProvider());
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
   governance.attach(box); // every call checked (emergency stop, holds, protected paths) and written to the audit chain
+  objectives.attach(box); // side effects done in an earlier session of an objective are replayed, not repeated
   return box;
 }
 

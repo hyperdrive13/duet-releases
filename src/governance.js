@@ -185,7 +185,10 @@ class Governance {
 
   /** The Toolbox seam: every call is checked before its provider runs. */
   attach(box) {
-    box.guard = (name, args, ctx) => this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace });
+    // Governance must be the first guard (attach it before anything else that guards), so nothing bypasses it.
+    const fn = (name, args, ctx) => this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace });
+    const prev = box.guard;
+    box.guard = prev ? (n, a, c) => { const g = fn(n, a, c); return g && !g.allow ? g : prev(n, a, c); } : fn;
     return box;
   }
 

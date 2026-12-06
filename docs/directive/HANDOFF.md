@@ -4,7 +4,7 @@
 
 ## Last verified (2026-12-06)
 - `node test/govtest.js` 32/32 (governance, audit chain, emergency stop, sandbox negative tests, sandboxed forged tools)
-- `node test/galaxytest.js` 35/35, `node test/toolboxtest.js` 27/27, `node test/contracttest.js` 20/20, `node test/immunetest.js` 22/22, `node test/recalltest.js` 7/7, `node test/evaluatortest.js` 22/22, `node test/evolvegatetest.js` 11/11, `node test/selfupdategatetest.js` 8/8 (builds now run all of these first)
+- `node test/galaxytest.js` 35/35, `node test/toolboxtest.js` 27/27, `node test/contracttest.js` 20/20, `node test/immunetest.js` 22/22, `node test/recalltest.js` 7/7, `node test/evaluatortest.js` 22/22, `node test/evolvegatetest.js` 11/11, `node test/selfupdategatetest.js` 8/8, `node test/evalschedtest.js` 10/10, `node test/objectivestest.js` 29/29, contracttest now 23/23 (builds run every suite in test/ first)
 - Older suites (kept outside the repo during this round): 106/106 (rerun after the contract and immune work)
 - UI: every rail panel opens with 0 console errors at 1280x860 and 900x700, in an isolated test copy (`DUET_USER_DATA=<test folder>`)
 
@@ -19,7 +19,6 @@
 - Evaluator baseline: same reason (Galaxy → Independent evaluator → Run 30 tests, once the model is on).
 
 ## Next actions
-1. With the engine on: TTFT / prompt / generation tok/s / VRAM baseline, evaluator baseline, then Duet-vs-direct parity at equal settings.
-2. After an installed self-update: evaluator comparison against the previous version, automatic rollback on regression; daily evaluator schedule.
-3. Bounded Möbius cognition cycle behind a flag, measured with the evaluator against direct answers.
-4. Durable objectives runtime (state machine, checkpoints, idempotency keys).
+1. With the engine on: TTFT / prompt / generation tok/s / VRAM baseline, evaluator baseline, a first objective run end to end, then Duet-vs-direct parity at equal settings.
+2. Bounded Möbius cognition cycle behind a flag, measured with the evaluator against direct answers.
+3. Creation registry + blueprint index (section 13).

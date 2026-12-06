@@ -60,6 +60,15 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   r = await gs().run('galaxy', { action: 'forge', name: 'no_tests', description: 'Prints hi with no tests.', language: 'powershell', code: "'hi'" });
   ok(/untested/.test(r.output) && (await gs().run('galaxy', { action: 'use', tool: 'no_tests', args: {} })).output.trim() === 'hi', 'untested tools work but are flagged');
 
+  // measured reliability: a rolling window of real calls
+  // 10 old slow calls (5 failed), then 50 recent fast ones taking 100..149 ms (1 failed)
+  for (let i = 0; i < 10; i++) g.record({ name: 'read_file', ok: i % 2 === 1, ms: 4000 });
+  for (let i = 0; i < 50; i++) g.record({ name: 'read_file', ok: i !== 25, ms: 100 + i });
+  const rc = g.contract(TOOL_DEFS.find((d) => d.name === 'read_file'), 'core').reliability;
+  ok(rc.uses === 60 && rc.recent.n === 50 && rc.recent.successRate === 98 && rc.recent.p50 === 125 && rc.recent.p95 === 147, `recent window: last 50 calls, success and p50/p95 latency (${JSON.stringify(rc.recent)})`);
+  ok(rc.successRate === 90, 'lifetime success rate kept alongside (54/60)');
+  ok(/measured/.test(g.contract(TOOL_DEFS.find((d) => d.name === 'read_file'), 'core').cost), 'cost reports the measured latency');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('ERR', e); process.exit(1); });

@@ -34,16 +34,23 @@ function contractFor({ def, provider = null, forged = null, stats = {}, kind = n
   const b = BUILTIN[def.name] || {};
   const uses = stats.uses || 0;
   const reliability = uses ? Math.round(((uses - (stats.fails || 0)) / uses) * 1000) / 10 : null;
+  // Measured over the last calls (galaxy keeps [ok, ms] for each of the last 50).
+  const win = Array.isArray(stats.win) ? stats.win : [];
+  const ms = win.map((w) => w[1]).sort((a, b) => a - b);
+  const pct = (p) => (ms.length ? ms[Math.min(ms.length - 1, Math.floor(p * ms.length))] : null);
+  const recent = win.length ? { n: win.length, successRate: Math.round((win.filter((w) => w[0]).length / win.length) * 1000) / 10, p50: pct(0.5), p95: pct(0.95) } : null;
+  const fmt = (x) => (x < 1000 ? `${x} ms` : `${(x / 1000).toFixed(1)} s`);
+  const measured = recent ? `; measured p50 ${fmt(recent.p50)}, p95 ${fmt(recent.p95)} over ${recent.n} calls` : '';
   return {
     id: `${forged ? 'forged' : provider || 'builtin'}:${def.name}`,
     purpose: firstSentence(def.description),
     input: def.parameters || { type: 'object', properties: {} },
     permissions: kind || 'exec',
     sideEffects: forged ? (forged.sideEffects || (forged.trust === 'host' ? 'exec (full rights)' : 'sandboxed: writes only its own folder; network allowed')) : b.side || MEMORY_SIDE[def.name] || (provider === 'memory' ? 'memory' : 'unknown'),
-    cost: forged ? `up to ${forged.timeoutSec || 'no limit'}s, sandbox memory cap 4 GiB` : b.cost || 'low',
+    cost: (forged ? `up to ${forged.timeoutSec || 'no limit'}s, sandbox memory cap 4 GiB` : b.cost || 'low') + measured,
     limitations: forged ? (forged.trust === 'host' ? '' : 'no admin rights, no access to Duet private data, cannot write outside its run folder') : b.limits || '',
     version: forged ? forged.version : 'built in',
-    reliability: { uses, fails: stats.fails || 0, successRate: reliability },
+    reliability: { uses, fails: stats.fails || 0, successRate: reliability, recent },
     tests: forged ? { status: forged.testStatus || 'untested', results: forged.testResults || [] } : { status: 'covered by Duet\'s test suites' },
     source: forged ? `forged by ${forged.by}${forged.why ? `: ${forged.why}` : ''}` : provider === 'core' ? 'Duet core' : `Duet (${provider || 'built in'})`,
     recovery: forged ? 'retire it (kept in brain/galaxy/retired), or forge it again; changed code returns to the sandbox' : b.recovery || 'not needed',

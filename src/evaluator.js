@@ -253,4 +253,28 @@ function trialGate({ evaluator, chat, promptFor, getSettings, isUp, n = 30, fami
   };
 }
 
-module.exports = { Evaluator, FAMILIES, finalAnswer, wilson, trialGate };
+/** A scheduled run is due when the newest run is older than `hours` (or there is none). */
+function dailyDue(evaluator, { now = Date.now(), hours = 24 } = {}) {
+  const last = evaluator.history(1)[0];
+  return !last || now - Date.parse(last.at) >= hours * 3600e3;
+}
+
+/**
+ * After an installed self-update. marker = { commit, baselineId } written just before apply; result = the updater's
+ * report. Returns { action: none | wait | clear | keep | rollback, why, run? }. The new version is measured at the
+ * baseline's level with fresh items; a regression beyond chance means roll back.
+ */
+async function afterUpdate({ evaluator, marker, result, ask, isUp, n = 30, families }) {
+  if (!marker) return { action: 'none' };
+  if (!result || result.commit !== marker.commit) return { action: 'wait', why: 'the updater has not reported this update yet' };
+  if (!result.ok) return { action: 'clear', why: `the update did not install (${result.reason || 'rolled back by the updater'})` };
+  if (!(await isUp())) return { action: 'wait', why: 'the model is off or Duet is busy' };
+  const base = marker.baselineId ? evaluator.get(marker.baselineId) : null;
+  const run = await evaluator.run({ ask, n, families, level: base?.level, label: `after update ${marker.commit}` });
+  if (!base) return { action: 'keep', why: 'no baseline from before the update; this run is the new baseline', run };
+  const c = evaluator.compare(base, run, { minN: Math.min(evaluator.minSamples, base.n) });
+  const why = `evaluator ${base.passed}/${base.n} before → ${run.passed}/${run.n} after (${c.why})`;
+  return c.verdict === 'regressed' ? { action: 'rollback', why, run } : { action: 'keep', why, run };
+}
+
+module.exports = { Evaluator, FAMILIES, finalAnswer, wilson, trialGate, dailyDue, afterUpdate };
