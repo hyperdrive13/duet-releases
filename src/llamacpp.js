@@ -937,4 +937,4 @@ function freePort(start) {
   });
 }
 
-module.exports = { LlamaCpp, LlamaError, readGguf, ggufInfo, scanOllama, scanGgufDir, parseRepo, quantOf, splitArgs, download };
+module.exports = { LlamaCpp, LlamaError, readGguf, ggufInfo, scanOllama, scanGgufDir, parseRepo, quantOf, splitArgs, download, freePort };

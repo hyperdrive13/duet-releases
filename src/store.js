@@ -151,6 +151,13 @@ class Store {
       objectivesModelStart: true, // objectives the model creates start without an owner's approval
       bgTargetActive: 10,         // % of time background work may run while you are using Duet (last 10 minutes)
       bgTargetIdle: 100,          // % when you are not
+      crashRestart: true,         // installed Duet: a watcher starts Duet again after a crash (at most 3 times in 10 minutes)
+      helperEnabled: true,        // CPU helper: a small same-family model on the processor takes light background work (src/helper.js)
+      helperModel: 'mradermacher/Qwen3.5-4B-heretic-i1-GGUF/Qwen3.5-4B-heretic.i1-Q4_K_M.gguf',
+      helperThreads: 4,           // more threads did not make it faster and slowed the main model (memory bandwidth)
+      helperCtx: 16384,
+      helperPort: 8091,
+      helperYieldSec: 120,        // longest a helper request waits for an interactive answer to finish
       backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)
       bgActiveMin: 5,             // minutes after your last message that still count as using Duet
       bgMinFreeRamGB: 4,          // no new background work below this much free RAM

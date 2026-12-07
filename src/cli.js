@@ -4,7 +4,8 @@
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const pty = require('node-pty');
+// Terminals run in a separate host process (src/ptyhost.js): a ConPTY crash can't take Duet down with it.
+const pty = require('./ptyhost');
 
 const HOME = process.env.USERPROFILE || process.env.HOME || '';
 const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');

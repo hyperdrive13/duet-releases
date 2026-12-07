@@ -9,7 +9,9 @@ const { resolveExe, checkClis, runAgy, runClaude, cleanEnv } = require('./cli');
 const providers = require('./providers');
 const { Keys } = require('./keys');
 const { listModels } = require('./api-model');
-const pty = require('node-pty');
+// The Terminal panel's PowerShell runs in a separate host process (src/ptyhost.js): a ConPTY crash ends the
+// terminals, not Duet (Duet once died with heap corruption 0xc0000374 right after loading conpty.node).
+const pty = require('./ptyhost');
 const { Brain } = require('./brain');
 const { Usage } = require('./usage');
 const { Limits, resetFromError } = require('./limits');
@@ -17,6 +19,8 @@ const { LocalModel, isElevated, findOllama } = require('./local');
 const ollamaServer = require('./ollama-server');
 const { LlamaCpp } = require('./llamacpp');
 let llama = null;
+let helper = null; // the CPU helper model (src/helper.js)
+let watchdog = null; // crash restart and run state (src/watchdog.js)
 let polystrata = null; // PolyStrata engine (localKind polystrata)
 // Set once the local model is set up: rebuilds its memory snapshot during a quiet moment (see below).
 let refreshLocalBriefing = () => {};
@@ -43,6 +47,8 @@ app.setName('Duet');
 // Taskbar grouping and Windows notifications: the installed app must use the installer's id (build.appId).
 app.setAppUserModelId(app.isPackaged ? 'app.duet.chat' : 'Duet.Chat');
 if (process.env.DUET_USER_DATA) app.setPath('userData', process.env.DUET_USER_DATA);
+// Main-process log (duet-main.log in Duet's folder): what happened before a crash or a stuck turn.
+try { require('fs').mkdirSync(app.getPath('userData'), { recursive: true }); require('./mainlog').install(path.join(app.getPath('userData'), 'duet-main.log')); } catch (e) { console.error('main log', e.message); }
 // One Duet per data folder: opening it again (shortcut, Start menu) brings the running one forward.
 // (After setPath, so a test copy with its own data folder never mistakes itself for your Duet.)
 // Started as Administrator while a normal Duet is running (often in the tray): the normal one closes and this one
@@ -144,7 +150,7 @@ async function admitBackground(kind) { const a = await resources.admit(kind); la
 // Every evaluator request has the same fixed budget: thinking off and a token cap unless set otherwise. Without it a
 // model that thinks writes thousands of tokens per short item (a 45-item run took hours and held the engine), and runs
 // with different budgets would not be comparable.
-const evalOpts = () => ({ ...(store.settings.evaluatorThink === true ? {} : { quick: true }), maxTokens: Math.max(64, Number(store.settings.evaluatorMaxTokens) || 1024) });
+const evalOpts = () => ({ pinMain: true, ...(store.settings.evaluatorThink === true ? {} : { quick: true }), maxTokens: Math.max(64, Number(store.settings.evaluatorMaxTokens) || 1024) });
 const evalBudget = () => `${store.settings.evaluatorThink === true ? 'think' : 'direct'}/${evalOpts().maxTokens}`;
 const evalAsk = (signal) => async (prompt) => require('./local').cleanModelText((await local.chatOnce({ messages: [{ role: 'user', content: prompt }], tools: null, role: 'background', signal, ...evalOpts() })).content);
 let evalTickBusy = false;
@@ -1269,6 +1275,7 @@ function registerRest() {
     return [chatProjectDir(chat), store.settings.projectDir, store.workspace].find((d) => d && require('fs').existsSync(d)) || store.workspace;
   };
   ipcMain.handle('term:dir', (_e, chatId) => termDir(chatId));
+  pty.onCrash = (c) => { console.error(`terminal host ended unexpectedly (code ${c.code}, ${c.terminals} terminal(s) open) ${c.stderr || ''}`); if (c.terminals) emit({ type: 'toast', text: 'A terminal crashed and was closed. Duet itself is fine.' }); };
   ipcMain.handle('term:start', (_e, { cols, rows, chatId }) => {
     const id = crypto.randomUUID();
     const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -1459,7 +1466,7 @@ Continue this work from the Next step. Do it yourself with your tools, check the
     const r = backup.restoreBackup(dataDir(), file, { safetyDir: path.join(backupDir(), 'Safety copies'), version: appVersion, flush: () => store.flush(), currentSettings: store.settings });
     // Restart without saving the old in-memory state over the restored files.
     store.frozen = true;
-    setTimeout(() => { app.relaunch(); app.exit(0); }, 400);
+    setTimeout(() => { try { watchdog?.markClean(); } catch { /* best effort */ } app.relaunch(); app.exit(0); }, 400);
     return r;
   });
   ipcMain.handle('backup:pickDir', async () => {
@@ -1612,10 +1619,27 @@ app.whenReady().then(async () => {
   llama = new LlamaCpp({ dir: app.getPath('userData'), getSettings: () => store.settings });
   if (llama.restoreArmed(modelOnFile())) console.log('model switched on again after the update restart (it was on before)');
   // Turned off: the memory-search (embedding) server goes too, and the window shows the model as off.
-  llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } emit({ type: 'local-state' }); };
+  llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } try { helper?.stop(); } catch { /* not started */ } emit({ type: 'local-state' }); };
   polystrata = new (require('./polystrata').PolyStrata)({ getSettings: () => store.settings, logDir: app.getPath('userData') });
   polystrata.onState = () => emit({ type: 'local-state' });
   local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama, ps: polystrata });
+  // The CPU helper follows the main model's power switch: on with it, off with it (Matrix → Resources → helper*).
+  helper = new (require('./helper').Helper)({ llama, getSettings: () => store.settings, logFile: require('path').join(app.getPath('userData'), 'llama-helper.log'), busy: () => local.fgInflight || 0 });
+  local.helper = helper;
+  { const arm0 = llama.arm.bind(llama); llama.arm = () => { arm0(); helper.start(); }; }
+  if (llama.armed) helper.start();
+  // Run state and crash restart: a Duet that crashed while the model was on comes back with it on, and (installed
+  // Duet, Matrix → crashRestart) a watcher outside Duet's process tree starts it again after a crash.
+  try {
+    watchdog = new (require('./watchdog').Watchdog)({ dir: app.getPath('userData'), args: process.argv.slice(1).filter((a) => !/^--(inspect|squirrel)/.test(a)) });
+    const last = watchdog.begin();
+    if (last.crashed) console.error(`the last run (pid ${last.prevPid}) ended without a clean quit${last.armed ? '; the model was on, switching it on again' : ''}`);
+    if (last.crashed && last.armed && !llama.armed) llama.arm();
+    watchdog.setArmed(llama.armed);
+    { const a1 = llama.arm.bind(llama); llama.arm = () => { a1(); watchdog?.setArmed(true); }; }
+    { const d1 = llama.disarm.bind(llama); llama.disarm = () => { d1(); watchdog?.setArmed(false); }; }
+    if (app.isPackaged && store.settings.crashRestart !== false) watchdog.watch().then((pid) => console.log(pid ? `crash watchdog ${pid}` : 'crash watchdog could not start'));
+  } catch (e) { console.error('watchdog', e.message); }
   // The Möbius strand (memory core of the multimodel spec build): creator anchor, registry, mailbox, recall, loop.
   strand = new (require("./strand").Strand)({ brain, llama, getSettings: () => store.settings });
   brain.strand = strand;
@@ -1794,14 +1818,16 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } });
-process.on('exit', () => { try { llama?.stopNow(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
+process.on('exit', (code) => { try { llama?.stopNow(); } catch { /* gone */ } if (code === 0) { try { watchdog?.markClean(); } catch { /* best effort */ } } });
 
 app.on('before-quit', (e) => {
   appQuitting = true;
+  try { watchdog?.markClean(); } catch { /* best effort */ }
   for (const r of running.values()) r.stop();
   store?.flush();
   for (const p of terms.values()) { try { p.kill(); } catch { /* gone */ } }
+  try { pty.shutdown(); } catch { /* gone */ }
   // Free the GPU/RAM: unload the local model when Duet closes (Settings: release on quit).
   if (!quitting && local && store?.settings.releaseOnQuit !== false && store.settings.localKind !== 'openai') {
     quitting = true;

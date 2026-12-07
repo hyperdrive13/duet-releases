@@ -1033,11 +1033,22 @@ class LocalModel {
     // Background requests (role background, or quick jobs such as chat titles) share backgroundModelSlots engine slots,
     // so the next message a creator sends never waits behind background work (src/slotgate.js).
     if (opts?.role === 'background' || (opts?.quick && !opts?.role)) {
+      // The CPU helper (src/helper.js) takes background work without tools when it is loaded; the evaluator and
+      // experiments pin the main model (pinMain), since they measure it. Falls back to the main model on any failure.
+      if (!opts.pinMain && !opts.tools && this.helper?.usable?.()) {
+        let shown = false;
+        const o = { ...opts, onDelta: opts.onDelta && ((d) => { shown = true; opts.onDelta(d); }) };
+        try { const r = await this.helper.run((c) => this.chatRequest(c, o), { signal: opts.signal }); return { ...r, via: 'helper' }; } catch (e) {
+          if (opts.signal?.aborted || shown) throw e;
+        }
+      }
       this.bgGate ||= new (require('./slotgate').SlotGate)({ limit: () => this.getSettings().backgroundModelSlots ?? 1 });
       const release = await this.bgGate.acquire(opts.signal);
       try { return await this.chatOnceGated(opts); } finally { release(); }
     }
-    return this.chatOnceGated(opts);
+    // Interactive answers in progress: the helper steps aside while there are any.
+    this.fgInflight = (this.fgInflight || 0) + 1;
+    try { return await this.chatOnceGated(opts); } finally { this.fgInflight--; }
   }
 
   async chatOnceGated(opts) {
@@ -1069,7 +1080,7 @@ class LocalModel {
     }
   }
 
-  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null, llamaRequest = null }) {
+  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, thinkOff = false, maxTokens = 0, role = null, llamaRequest = null }) {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     if (c.kind === 'ollama') await this.ensureServer();
@@ -1079,18 +1090,18 @@ class LocalModel {
       c.url = this.llama.url;
       this.llama.begin();
     }
-    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, maxTokens, role, llamaRequest }); }
+    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, thinkOff, maxTokens, role, llamaRequest }); }
     finally { if (c.kind === 'llamacpp') this.llama.end(); }
   }
 
-  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, maxTokens = 0, role = null, llamaRequest = null }) {
+  async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, thinkOff = false, maxTokens = 0, role = null, llamaRequest = null }) {
     const isOllama = c.kind === 'ollama';
     const url = isOllama ? `${c.url}/api/chat` : `${c.url}/v1/chat/completions`;
     // quick: small background jobs (a chat title) answer straight away, without thinking first.
-    const think = noThink ? undefined : quick ? false : c.think;
+    const think = noThink ? undefined : quick || thinkOff ? false : c.think;
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
-      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(c.kind === 'helper' ? llamaParams(c, false) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
     if (!isOllama) applyRoleProfile(body, llamaRequest ? { ...this.getSettings(), llamaRequest } : this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
     // PolyStrata takes thinking as reasoning_effort at the top level (the Matrix profile's value, or none when off).
     if (c.kind === 'polystrata') {
@@ -1161,7 +1172,7 @@ class LocalModel {
     const stallSet = Number(this.getSettings().localStallSec);
     const stallSec = Number.isFinite(stallSet) && this.getSettings().localStallSec !== '' && this.getSettings().localStallSec != null ? stallSet : 300; // 0 = off
     const arm = (first) => {
-      if (c.kind !== 'llamacpp' || stallSec <= 0) return;
+      if ((c.kind !== 'llamacpp' && c.kind !== 'helper') || stallSec <= 0) return;
       clearTimeout(stallTimer);
       stallTimer = setTimeout(() => { stalled = true; try { r.body.destroy(new Error('stalled')); } catch { /* gone */ } }, (first ? Math.max(stallSec, 900) : stallSec) * 1000);
     };
@@ -1267,7 +1278,7 @@ class LocalModel {
     // A call that changes things (writes, edits, commands, UI patches...) resets the count for every other call, so
     // "run the tests, fix, run the tests again" or "check, wait, check again" is never blocked.
     const seen = new Map(); // call key -> { n, output }
-    let failStreak = 0, continues = 0, overflows = 0, stuck = false;
+    let failStreak = 0, continues = 0, overflows = 0, stuck = false, emptyRetried = false, thinkOff = false;
     const NO_GUARD = new Set(['read_messages', 'list_registry', 'list_agents']);
     const READ_ONLY = new Set(['read_file', 'list_dir', 'web_search', 'fetch_url', 'search_memory', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
     const changes = (call) => !READ_ONLY.has(call.name) && !(call.name === 'duet_ui' && ['list', 'read', 'eval'].includes(call.args?.action)) && !(call.name === 'artifact' && call.args?.action !== 'save');
@@ -1287,7 +1298,8 @@ class LocalModel {
       const tools = c.tools === 'off' || textMode ? null : toolDefs;
       let r;
       try {
-        r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role });
+        r = await this.chatOnce({ messages, tools, onDelta: (d) => { text += d; onDelta?.(d); }, onThinking, onUsage, signal, role, thinkOff });
+        thinkOff = false;
       } catch (e) {
         // Never out of context: the server refused a prompt that no longer fits, so older material is cut harder
         // and the same step runs again (up to five times, each a bit tighter).
@@ -1313,7 +1325,17 @@ class LocalModel {
       let calls = r.toolCalls;
       let viaText = false;
       if (!calls.length && c.tools !== 'off') { calls = parseTextToolCalls(r.content, toolNames); viaText = calls.length > 0; }
-      if (!calls.length) return { text: cleanModelText(text), usage, steps: step, modelName: c.model };
+      if (!calls.length) {
+        // Never stuck on an empty answer: the model only thought (or put its tool call inside its thinking) and
+        // wrote nothing. Asked once more, with thinking off for that step, to answer or call the tool.
+        if (!cleanModelText(text).trim() && !emptyRetried && !signal?.aborted) {
+          emptyRetried = true; thinkOff = true;
+          if (r.content) messages.push({ role: 'assistant', content: r.content });
+          messages.push({ role: 'user', content: '[Duet: your last reply was empty: only thinking, no answer and no tool call. Do it now: call the tool you need, or write the answer.]' });
+          step--; continue;
+        }
+        return { text: cleanModelText(text), usage, steps: step, modelName: c.model };
+      }
       if (text && !text.endsWith('\n')) { text += '\n\n'; onDelta?.('\n\n'); }
       if (viaText) messages.push({ role: 'assistant', content: r.content });
       else messages.push(isOllama
