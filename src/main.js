@@ -850,6 +850,7 @@ function registerRest() {
   ipcMain.handle('local:status', async () => ({
     ...(await local.status()), loadedModels: await local.loaded(), loading: !!loadingModel,
     pulling: pulling && { name: pulling.name, progress: pulling.progress },
+    helper: helper?.status() || null, // the CPU helper model: on, port, failures, last error
   }));
   // Load = bring the model into GPU/RAM and prime it with the brain (memories, tools, skills).
   const loadLocalModel = () => {

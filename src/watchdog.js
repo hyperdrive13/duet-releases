@@ -38,7 +38,9 @@ class Watchdog {
     this.args = args;
     this.pid = pid;
     this.launch = launch || launchOutside;
-    this.clean = path.join(dir, 'watchdog-clean.json');
+    // One marker per run: a Duet starting right after this one (an update restart) can never remove it before this
+    // run's watcher has read it.
+    this.clean = path.join(dir, `watchdog-clean-${pid}.json`);
     this.stateFile = path.join(dir, 'run-state.json');
     this.log = path.join(dir, 'watchdog.log');
   }
@@ -48,8 +50,14 @@ class Watchdog {
     let prev = null;
     try { prev = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')); } catch { /* first run or damaged */ }
     try { fs.rmSync(this.clean, { force: true }); } catch { /* gone */ }
-    // Job files of earlier runs (each watcher reads its own once, at start).
-    try { for (const n of fs.readdirSync(this.dir)) if (/^duet-watchdog-\d+\.json$/.test(n) && n !== `duet-watchdog-${this.pid}.json`) fs.rmSync(path.join(this.dir, n), { force: true }); } catch { /* best effort */ }
+    // Job files and clean markers of earlier runs, once their watchers have had time to read them (a minute).
+    try {
+      for (const n of fs.readdirSync(this.dir)) {
+        if (!/^(duet-watchdog-\d+|watchdog-clean(-\d+)?)\.json$/.test(n) || n.includes(`-${this.pid}.`)) continue;
+        const f = path.join(this.dir, n);
+        if (Date.now() - fs.statSync(f).mtimeMs > 60e3) fs.rmSync(f, { force: true });
+      }
+    } catch { /* best effort */ }
     this.state = { armed: false, clean: false, pid: this.pid, started: Date.now() };
     this.save();
     // The last run crashed (no clean quit) while the model was switched on.

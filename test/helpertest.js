@@ -7,14 +7,18 @@ const { LocalModel } = require(S + 'local.js');
 let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log((c ? 'ok   ' : 'FAIL ') + n); };
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
-function fakeProc() { const p = { pid: 0, exitCode: null, killed: false, kill() { this.killed = true; this.exitCode = 1; } }; return p; }
+function fakeProc() {
+  const p = new (require('events').EventEmitter)();
+  Object.assign(p, { pid: 0, exitCode: null, killed: false, kill() { this.killed = true; this.exitCode = 1; } });
+  return p;
+}
 
 (async () => {
   const settings = { helperEnabled: true, helperModel: 'small.gguf', helperThreads: 4, helperYieldSec: 5 };
-  const llama = { resolve: (n) => (n === 'small.gguf' ? { path: 'C:/m/small.gguf' } : null), exe: () => 'llama-server' };
+  const llama = { resolve: (n) => (n === 'small.gguf' ? { path: 'C:/m/small.gguf' } : null), exe: () => process.execPath };
   let spawned = [], healthy = true;
   const mk = (over = {}) => new Helper({
-    llama, getSettings: () => settings, logFile: require('os').tmpdir() + '/duet-helpertest.log',
+    llama, getSettings: () => settings, logFile: require('path').join(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'duet-helper-')), 'llama-helper.log'), restartDelayMs: 20,
     spawnFn: (exe, args) => { const p = fakeProc(); spawned.push({ exe, args, p }); return p; },
     fetchFn: async () => ({ ok: healthy }), portFn: async (p) => p, ...over,
   });
@@ -34,6 +38,31 @@ function fakeProc() { const p = { pid: 0, exitCode: null, killed: false, kill() 
   settings.helperEnabled = false;
   ok((await mk().start()) === false && spawned.length === 1, 'switched off in the Matrix: never starts');
   settings.helperEnabled = true;
+
+  // ---- a program that cannot start ----
+  const bad = mk({ spawnFn: () => { const p = fakeProc(); setImmediate(() => p.emit('error', new Error('spawn EACCES'))); return p; } });
+  ok((await bad.start()) === false && /EACCES/.test(bad.status().lastError), 'a program that cannot start leaves it off with the reason (nothing thrown into Duet)');
+  const noExe = new Helper({ llama: { ...llama, exe: () => 'C:/no/such/llama-server.exe' }, getSettings: () => settings, logFile: require('path').join(require('os').tmpdir(), 'duet-helper-x.log'), fetchFn: async () => ({ ok: true }), portFn: async (p) => p });
+  ok((await noExe.start()) === false && /not installed/.test(noExe.status().lastError), 'llama.cpp not installed: off, with the reason');
+
+  // ---- it exits by itself while wanted: started again, at most 3 times in 10 minutes ----
+  const ex = mk();
+  await ex.start();
+  const before = spawned.length;
+  ex.proc.exitCode = 1; ex.proc.emit('exit');
+  ok(!ex.usable(), 'an unexpected exit is noticed at once');
+  await tick(900);
+  ok(ex.usable() && spawned.length === before + 1, 'and it is started again');
+  for (let i = 0; i < 3; i++) { ex.proc.exitCode = 1; ex.proc.emit("exit"); await tick(900); }
+  ok(!ex.usable() && /3 times/.test(ex.status().lastError), 'after 3 restarts in 10 minutes it stays off (no restart loop)');
+  const st = mk(); await st.start(); const n0 = spawned.length; const pp = st.proc; st.stop(); pp.emit('exit'); await tick(100);
+  ok(!st.usable() && spawned.length === n0, 'switched off on purpose: not started again');
+
+  // ---- a refused request (4xx) is not a failure of the helper ----
+  const rf = mk(); await rf.start();
+  for (let i = 0; i < 4; i++) { try { await rf.run(async () => { throw new Error('Local model error (400).'); }); } catch { /* expected */ } }
+  ok(rf.usable(), 'requests it refuses (too long) do not take it out of use');
+  ok(rf.fits([{ role: 'user', content: 'x'.repeat(1000) }]) && !rf.fits([{ role: 'user', content: 'x'.repeat(60000) }]), 'it knows which requests fit its context');
 
   // ---- yields to interactive answers ----
   let busy = 1;
@@ -60,6 +89,7 @@ function fakeProc() { const p = { pid: 0, exitCode: null, killed: false, kill() 
   m.chatOnceRaw = async () => { routed.push('main'); return { content: 'main', toolCalls: [], usage: {} }; };
   ok((await m.chatOnce({ messages: [], role: 'background' })).via === 'helper', 'background work goes to the helper');
   ok((await m.chatOnce({ messages: [], quick: true })).content === 'helper', 'quick jobs (chat titles) too');
+  ok((await m.chatOnce({ messages: [{ role: 'user', content: 'x'.repeat(60000) }], role: 'background' })).content === 'main', 'a request too long for the helper goes straight to the main model');
   ok((await m.chatOnce({ messages: [], role: 'background', pinMain: true })).content === 'main', 'the evaluator (pinMain) always measures the main model');
   ok((await m.chatOnce({ messages: [], role: 'background', tools: [{ name: 'x' }] })).content === 'main', 'background work with tools stays on the main model');
   ok((await m.chatOnce({ messages: [], role: 'head' })).content === 'main', 'interactive answers stay on the main model');

@@ -55,6 +55,24 @@ function shellNames(command, q) {
   const distinctive = /[.\-]/.test(name) || name.length >= 9;
   return distinctive && cmd.includes('duet') && new RegExp(`(^|[\\\\\\s"'])${escapeRe(name)}($|[\\\\\\s"';])`).test(cmd);
 }
+/**
+ * Git commands that throw away uncommitted work (a creator's edits in progress): stash (push/save/drop/clear),
+ * reset --hard, checkout -- / checkout ., restore (except --staged alone), clean -f. Duet's self-evolution once
+ * stashed a creator's uncommitted work to commit its own change. Reading and restoring (stash list/show/pop/apply)
+ * stay allowed; committing is always the safe way.
+ */
+function discardsWork(command) {
+  const cmd = String(command || '').toLowerCase();
+  for (const m of cmd.matchAll(/\bgit\b((?:\s+-c\s+\S+|\s+-C\s+\S+)*)\s+([a-z-]+)([^;&|\n]*)/gi)) {
+    const sub = m[2], rest = m[3] || '';
+    if (sub === 'stash' && !/^\s+(list|show|pop|apply|branch)\b/.test(rest)) return true;
+    if (sub === 'reset' && /--hard\b/.test(rest)) return true;
+    if (sub === 'checkout' && /(^|\s)(--|\.)(\s|$)/.test(rest)) return true;
+    if (sub === 'restore' && !/^\s+--staged\s+(?!.*--worktree)/.test(rest)) return true;
+    if (sub === 'clean' && /(^|\s)-[a-z]*f/.test(rest)) return true;
+  }
+  return false;
+}
 function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 class Governance {
@@ -115,6 +133,7 @@ class Governance {
     if (this.state.stopped) { allow = false; reason = `emergency stop by ${this.ownerName(this.state.stopped.by)}${this.state.stopped.reason ? `: ${this.state.stopped.reason}` : ''}`; }
     else if (this.touchesSecret(tool, args, workspace)) { allow = false; reason = 'it would read the independent evaluator (held-out tests are kept from the model under test)'; }
     else if (this.touchesProtected(tool, args, workspace)) { allow = false; reason = 'it would change a protected path (governance, audit, credentials, backups or the evaluator)'; }
+    else if ((tool === 'run_command' || tool === 'job') && actor === 'model' && discardsWork(args.command)) { allow = false; reason = 'it would throw away uncommitted work (git stash, reset --hard, checkout --, restore, clean -f). Commit the changes you want to keep instead (git add, git commit); nobody\'s work in progress is discarded'; }
     else if (this.state.holds[kind]?.length) { const h = this.state.holds[kind][0]; allow = false; reason = `${kind} actions are on hold by ${this.ownerName(h.by)}${h.reason ? `: ${h.reason}` : ''}`; }
     else if (this.state.policy[kind] === 'deny') { allow = false; reason = `${kind} actions are switched off by the owners`; }
     this.audit({ actor, action: 'tool', tool, kind, scope, decision: allow ? 'allow' : 'deny', reason: reason || undefined, args: digest(args) });
@@ -229,4 +248,4 @@ function digest(args) {
   return { sha: sha(s).slice(0, 16), brief: brief.slice(0, 240) };
 }
 
-module.exports = { Governance, KINDS, kindOf };
+module.exports = { Governance, KINDS, kindOf, discardsWork };

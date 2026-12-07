@@ -1035,7 +1035,7 @@ class LocalModel {
     if (opts?.role === 'background' || (opts?.quick && !opts?.role)) {
       // The CPU helper (src/helper.js) takes background work without tools when it is loaded; the evaluator and
       // experiments pin the main model (pinMain), since they measure it. Falls back to the main model on any failure.
-      if (!opts.pinMain && !opts.tools && this.helper?.usable?.()) {
+      if (!opts.pinMain && !opts.tools && this.helper?.usable?.() && (this.helper.fits?.(opts.messages, opts.maxTokens) ?? true)) {
         let shown = false;
         const o = { ...opts, onDelta: opts.onDelta && ((d) => { shown = true; opts.onDelta(d); }) };
         try { const r = await this.helper.run((c) => this.chatRequest(c, o), { signal: opts.signal }); return { ...r, via: 'helper' }; } catch (e) {
