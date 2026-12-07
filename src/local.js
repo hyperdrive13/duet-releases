@@ -133,7 +133,7 @@ function findOllama() {
 const TOOL_DEFS = [
   {
     name: 'run_command',
-    description: 'Run a PowerShell command on the user\'s Windows PC and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs.',
+    description: 'Run a PowerShell command on the user\'s Windows PC and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs. For code search, prefer search_files (native fs.walk, no PowerShell quirks).',
     parameters: {
       type: 'object',
       properties: {
@@ -201,6 +201,11 @@ const TOOL_DEFS = [
     name: 'list_dir',
     description: 'List the files and folders in a directory.',
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  },
+  {
+    name: 'search_files',
+    description: 'Recursively search files in a folder for lines matching a pattern. Returns up to max (default 50) matches as relpath:line: text (lines trimmed to 200 chars). Skips node_modules, .git, dist and files over 2 MB. Use this instead of Select-String/Get-ChildItem pipelines to avoid PowerShell 5.1 quirks (no -Recurse on Select-String, ForEach-Object binding, governance false positives). If path is omitted, searches the workspace folder.',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder to search (defaults to workspace)' }, pattern: { type: 'string', description: 'Text or regex pattern to match' }, regex: { type: 'boolean', description: 'Treat pattern as a regex (default false)' }, glob: { type: 'string', description: 'Optional filename glob filter (e.g. *.js)' }, max: { type: 'number', description: 'Max matches to return (default 50, max 500)' } }, required: ['pattern'] },
   },
 ];
 
@@ -661,6 +666,75 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
         return `${d.isDirectory() ? '[dir] ' : ''}${d.name}${size}`;
       });
       return { output: `${p}\n${result.join('\n') || '(empty)'}` };
+    }
+    if (name === 'search_files') {
+      const searchRoot = args.path ? abs(args.path) : workspace;
+      const max = Math.min(500, Math.max(1, Number(args.max) || 50));
+      const useRegex = !!args.regex;
+      const globFilter = args.glob || null;
+      const skipDirs = new Set(['node_modules', '.git', 'dist']);
+      const maxFileSize = 2 * 1024 * 1024; // 2 MB
+      const results = [];
+      let regexError = null;
+      function walk(dir) {
+        if (results.length >= max || regexError) return;
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          if (results.length >= max || regexError) break;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) {
+            if (!skipDirs.has(ent.name)) walk(full);
+          } else {
+            // glob filter
+            if (globFilter) {
+              const pat = globFilter.replace('*', '.*').replace('?', '.');
+              if (!new RegExp('^' + pat + '$').test(ent.name)) continue;
+            }
+            // size check
+            try {
+              const st = fs.statSync(full);
+              if (st.size > maxFileSize) continue;
+            } catch { continue; }
+            // read and search
+            try {
+              const text = fs.readFileSync(full, 'utf8');
+              const lines = text.split(/\r?\n/);
+              for (let i = 0; i < lines.length; i++) {
+                if (results.length >= max || regexError) break;
+                const line = lines[i];
+                let matched = false;
+                if (useRegex) {
+                  try { matched = new RegExp(args.pattern, 'u').test(line); } catch (re) { regexError = re.message; break; }
+                } else {
+                  matched = line.includes(args.pattern);
+                }
+                if (matched) {
+                  const rel = path.relative(searchRoot, full);
+                  const trimmed = line.length > 200 ? line.slice(0, 200) + '…' : line;
+                  results.push(`${rel}:${i + 1}: ${trimmed}`);
+                }
+              }
+            } catch { /* skip binary / unreadable */ }
+          }
+        }
+      }
+      // Secret path check for read-only: still refuse if path is in protected scope
+      const absRoot = abs(args.path);
+      if (protect && protect(absRoot)) return { output: `Refused: ${absRoot} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
+      try {
+        const st = fs.statSync(absRoot);
+        if (!st.isDirectory()) return { output: `Not a directory: ${absRoot}`, exitCode: 1 };
+      } catch (e) {
+        if (e.code === 'ENOENT') {
+          const hint = suggestSimilar(absRoot);
+          return { output: `Directory not found: ${absRoot}${hint}`, exitCode: 1 };
+        }
+        throw e;
+      }
+      walk(absRoot);
+      if (regexError) return { output: `Invalid regex: ${args.pattern} — ${regexError}`, exitCode: 1 };
+      return { output: results.length ? results.join('\n') : '(no matches)' };
     }
     return { output: `Unknown tool: ${name}`, exitCode: -1 };
   } catch (e) {
