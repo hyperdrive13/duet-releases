@@ -509,6 +509,11 @@ async function fetchUrl(url, offset = 0) {
   return `URL: ${r.url}\nStatus: ${r.status}\n\n${chunk}${more}`;
 }
 
+// Paths the model may not read at any depth (governance secret paths: the evaluator's held-out tests, private memory).
+// Set by the orchestrator; recursive tools (search_files) skip them inside the folders they walk.
+let readGuard = null;
+function setReadGuard(f) { readGuard = typeof f === 'function' ? f : null; }
+
 async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
   const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
   try {
@@ -668,73 +673,56 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       return { output: `${p}\n${result.join('\n') || '(empty)'}` };
     }
     if (name === 'search_files') {
-      const searchRoot = args.path ? abs(args.path) : workspace;
-      const max = Math.min(500, Math.max(1, Number(args.max) || 50));
-      const useRegex = !!args.regex;
-      const globFilter = args.glob || null;
-      const skipDirs = new Set(['node_modules', '.git', 'dist']);
-      const maxFileSize = 2 * 1024 * 1024; // 2 MB
-      const results = [];
-      let regexError = null;
-      function walk(dir) {
-        if (results.length >= max || regexError) return;
-        let entries;
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-        for (const ent of entries) {
-          if (results.length >= max || regexError) break;
-          const full = path.join(dir, ent.name);
-          if (ent.isDirectory()) {
-            if (!skipDirs.has(ent.name)) walk(full);
-          } else {
-            // glob filter
-            if (globFilter) {
-              const pat = globFilter.replace('*', '.*').replace('?', '.');
-              if (!new RegExp('^' + pat + '$').test(ent.name)) continue;
-            }
-            // size check
-            try {
-              const st = fs.statSync(full);
-              if (st.size > maxFileSize) continue;
-            } catch { continue; }
-            // read and search
-            try {
-              const text = fs.readFileSync(full, 'utf8');
-              const lines = text.split(/\r?\n/);
-              for (let i = 0; i < lines.length; i++) {
-                if (results.length >= max || regexError) break;
-                const line = lines[i];
-                let matched = false;
-                if (useRegex) {
-                  try { matched = new RegExp(args.pattern, 'u').test(line); } catch (re) { regexError = re.message; break; }
-                } else {
-                  matched = line.includes(args.pattern);
-                }
-                if (matched) {
-                  const rel = path.relative(searchRoot, full);
-                  const trimmed = line.length > 200 ? line.slice(0, 200) + '…' : line;
-                  results.push(`${rel}:${i + 1}: ${trimmed}`);
-                }
-              }
-            } catch { /* skip binary / unreadable */ }
-          }
-        }
-      }
-      // Secret path check for read-only: still refuse if path is in protected scope
-      const absRoot = abs(args.path);
-      if (protect && protect(absRoot)) return { output: `Refused: ${absRoot} is protected (the creator anchor and the agent registry are written only by Duet and its creators).`, exitCode: -1 };
+      // Native recursive search. It runs inside Duet, so it yields every 100 files (the window stays responsive),
+      // stops after 50,000 files or 20 s (and says so), and never enters a folder the model may not read (the
+      // evaluator's held-out tests, private memory: readGuard) at any depth, not just where the search starts.
+      const root = args.path ? abs(args.path) : workspace;
+      if (!args.pattern) return { output: 'pattern is required.', exitCode: 1 };
+      if (readGuard && readGuard(root)) return { output: `Refused: ${root} can't be read by the model.`, exitCode: -1 };
       try {
-        const st = fs.statSync(absRoot);
-        if (!st.isDirectory()) return { output: `Not a directory: ${absRoot}`, exitCode: 1 };
+        if (!fs.statSync(root).isDirectory()) return { output: `Not a directory: ${root}`, exitCode: 1 };
       } catch (e) {
-        if (e.code === 'ENOENT') {
-          const hint = suggestSimilar(absRoot);
-          return { output: `Directory not found: ${absRoot}${hint}`, exitCode: 1 };
-        }
+        if (e.code === 'ENOENT') return { output: `Directory not found: ${root}${suggestSimilar(root)}`, exitCode: 1 };
         throw e;
       }
-      walk(absRoot);
-      if (regexError) return { output: `Invalid regex: ${args.pattern} — ${regexError}`, exitCode: 1 };
-      return { output: results.length ? results.join('\n') : '(no matches)' };
+      const max = Math.min(500, Math.max(1, Number(args.max) || 50));
+      let re = null;
+      if (args.regex) { try { re = new RegExp(String(args.pattern), 'u'); } catch (e) { return { output: `Invalid regex: ${args.pattern} (${e.message})`, exitCode: 1 }; } }
+      const globRe = args.glob ? new RegExp(`^${String(args.glob).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i') : null;
+      const skipDirs = new Set(['node_modules', '.git', 'dist']);
+      const results = [];
+      const stack = [root];
+      const t0 = Date.now();
+      let files = 0, stopped = '';
+      while (stack.length && results.length < max) {
+        if (signal?.aborted) return { output: 'Stopped.', exitCode: -1 };
+        const dir = stack.pop();
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        for (const ent of entries) {
+          if (results.length >= max) break;
+          const full = path.join(dir, ent.name);
+          if (readGuard && readGuard(full)) continue;
+          if (ent.isDirectory()) { if (!skipDirs.has(ent.name)) stack.push(full); continue; }
+          if (!ent.isFile() || (globRe && !globRe.test(ent.name))) continue;
+          if (++files % 100 === 0) {
+            await new Promise((r) => setImmediate(r));
+            if (files >= 50000) { stopped = `stopped after ${files} files`; break; }
+            if (Date.now() - t0 > 20000) { stopped = 'stopped after 20 s'; break; }
+          }
+          try {
+            if (fs.statSync(full).size > 2 * 1024 * 1024) continue;
+            const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+            for (let i = 0; i < lines.length && results.length < max; i++) {
+              const line = lines[i];
+              if (re ? re.test(line) : line.includes(args.pattern)) results.push(`${path.relative(root, full)}:${i + 1}: ${line.length > 200 ? `${line.slice(0, 200)}…` : line}`);
+            }
+          } catch { /* unreadable or binary */ }
+        }
+        if (stopped) break;
+      }
+      const note = stopped ? `\n(${stopped}: search a smaller folder or add a glob for complete results)` : results.length >= max ? `\n(first ${max} matches)` : '';
+      return { output: (results.length ? results.join('\n') : '(no matches)') + note };
     }
     return { output: `Unknown tool: ${name}`, exitCode: -1 };
   } catch (e) {
@@ -1498,4 +1486,4 @@ function coreProvider(getProtect = () => null) {
   };
 }
 
-module.exports = { coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };
+module.exports = { setReadGuard, coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };

@@ -116,6 +116,13 @@ class Governance {
     return false;
   }
 
+  /** A path inside a secret folder (the model may not read it). */
+  isSecretPath(p) {
+    if (!p || !this.secretPaths.length) return false;
+    const r = path.resolve(String(p)).toLowerCase();
+    return this.secretPaths.some((q) => r === q || r.startsWith(q + path.sep));
+  }
+
   /** Secret paths (the evaluator's held-out tests and history): the model may not even read them. Best effort for shell commands. */
   touchesSecret(tool, args = {}, workspace) {
     if (!this.secretPaths.length) return false;
