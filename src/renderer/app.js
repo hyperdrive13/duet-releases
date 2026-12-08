@@ -796,7 +796,7 @@ function streamEntryText(entry, el = entryEl(entry.id)) {
   // The first text (replacing the typing dots and the "thinking…" line), an error or a finished reply: the full update.
   if (!md || entry.status !== 'running' || !entry.text || !md._stream && !md.dataset.streaming) { updateEntryBody(entry, el); if (md && entry.status === 'running' && entry.text) md.dataset.streaming = '1'; return; }
   renderStreaming(md, entry.text);
-  if (entry.selfChecking) renderSelfCheck(entry, el);
+  if (entry.selfChecking || entry.duo?.running) renderSelfCheck(entry, el);
   updateTime(entry, el);
 }
 
@@ -838,18 +838,37 @@ function renderSelfCheck(entry, el) {
   if (!box) return;
   const live = entry.selfChecking ? (/<self_check>([\s\S]*?)(<\/self_check>|<final>|$)/.exec(entry.text || '') || [])[1] : null;
   const qa = entry.selfCheck || live;
-  if (!entry.selfChecking && !entry.selfCheck) { box.innerHTML = ''; return; }
+  const duo = duoHtml(entry);
+  if (!entry.selfChecking && !entry.selfCheck) { box.innerHTML = duo; if (duo) bindDuoDraft(box, entry); return; }
   const items = String(qa || '').split(/\n(?=Q:)/).map((b) => {
     const q = (/Q:\s*([\s\S]*?)(?=\nA:|$)/.exec(b) || [])[1];
     const a = (/A:\s*([\s\S]*)/.exec(b) || [])[1];
     return q ? `<li><b>${esc(q.trim())}</b>${a ? `<span>${esc(a.trim())}</span>` : ''}</li>` : '';
   }).join('');
   const n = (String(qa || '').match(/^Q:/gm) || []).length;
-  const wasOpen = box.querySelector('details')?.open;
-  box.innerHTML = `<details class="selfcheck"${entry.selfChecking || wasOpen ? ' open' : ''}><summary>${entry.selfChecking ? '<span class="spinner"></span>Questioning its answer' : `Questioned its answer${n ? ` (${n} question${n === 1 ? '' : 's'})` : ''}`}</summary>` +
+  const wasOpen = box.querySelector('details.selfcheck:not(.duo)')?.open;
+  box.innerHTML = duo + `<details class="selfcheck"${entry.selfChecking || wasOpen ? ' open' : ''}><summary>${entry.selfChecking ? '<span class="spinner"></span>Questioning its answer' : `Questioned its answer${n ? ` (${n} question${n === 1 ? '' : 's'})` : ''}`}</summary>` +
     `<ol>${items || '<li class="dim">Thinking about what could be wrong…</li>'}</ol>` +
     (entry.draft && !entry.selfChecking ? `<details class="draft"><summary>First draft</summary><div class="md small"></div></details>` : '') + '</details>';
-  const d = box.querySelector('.draft .md');
+  const d = box.querySelector('details.selfcheck:not(.duo) .draft .md');
+  if (d) renderMarkdown(d, entry.draft);
+  bindDuoDraft(box, entry);
+}
+
+/** The duo review: the helper model's points and the main model's revisions, round by round (src/duo.js). */
+function duoHtml(entry) {
+  const d = entry.duo;
+  if (!d || (!d.running && !d.steps?.length)) return '';
+  const rounds = (d.steps || []).map((s) => `<li><b>Round ${s.round}: helper ${s.critique === 'OK' ? 'found nothing to fix' : 'raised'}</b>` +
+    (s.critique === 'OK' ? '' : `<span>${esc(s.critique)}</span><span class="dim">${s.revised ? 'Revised the answer.' : d.running ? 'Revising…' : 'Kept the answer.'}</span>`) + '</li>').join('');
+  const revised = (d.steps || []).filter((s) => s.revised).length;
+  const summary = d.running ? '<span class="spinner"></span>Going over the answer with the helper model'
+    : `Went over it with the helper model (${d.steps.length} round${d.steps.length === 1 ? '' : 's'}${revised ? `, revised ${revised}×` : ', no changes'})`;
+  return `<details class="selfcheck duo"${d.running ? ' open' : ''}><summary>${summary}</summary><ol>${rounds || '<li class="dim">The helper is reading the answer…</li>'}</ol>` +
+    (entry.draft && !d.running && revised && !entry.selfCheck ? '<details class="draft"><summary>First draft</summary><div class="md small"></div></details>' : '') + '</details>';
+}
+function bindDuoDraft(box, entry) {
+  const d = box.querySelector('details.duo .draft .md');
   if (d) renderMarkdown(d, entry.draft);
 }
 

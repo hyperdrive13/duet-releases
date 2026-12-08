@@ -158,6 +158,8 @@ class Store {
       helperCtx: 16384,
       helperPort: 8091,
       helperYieldSec: 120,        // longest a helper request waits for an interactive answer to finish
+      duoMode: 'deep',            // duo review: the helper reviews the main model's answer and it revises (off | deep | always)
+      duoRounds: 2,               // at most this many review-and-revise rounds
       backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)
       bgActiveMin: 5,             // minutes after your last message that still count as using Duet
       bgMinFreeRamGB: 4,          // no new background work below this much free RAM

@@ -1091,6 +1091,14 @@ class LocalModel {
    * When the model's runner crashes while starting on the graphics card (Ollama: "llama-server process has
    * terminated … CUDA error"), Ollama starts a fresh one on the next request, which usually works: one more try.
    */
+  /** One question to the CPU helper only (the duo review): no fallback to the main model, which is the one reviewed. */
+  async askHelper(messages, { signal, maxTokens = 400 } = {}) {
+    if (!this.helper?.usable?.()) throw new LocalError('The helper model is not running.');
+    if (this.helper.fits && !this.helper.fits(messages, maxTokens)) throw new LocalError('Too long for the helper model.');
+    const r = await this.helper.run((c) => this.chatRequest(c, { messages, tools: null, quick: true, maxTokens, signal, role: 'background' }), { signal });
+    return cleanModelText(r.content);
+  }
+
   async chatOnce(opts) {
     // Background requests (role background, or quick jobs such as chat titles) share backgroundModelSlots engine slots,
     // so the next message a creator sends never waits behind background work (src/slotgate.js).

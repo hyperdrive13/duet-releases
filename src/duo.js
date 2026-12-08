@@ -1,0 +1,81 @@
+'use strict';
+// The duo exchange: the main model and the CPU helper pass an answer back and forth before it is final.
+// The main model drafts; the helper reviews the draft and lists concrete problems (or says OK); the main model
+// checks each point (it may use tools), fixes the real ones and ignores the wrong ones; the helper reviews the new
+// version; and so on, for at most `rounds` rounds or until the helper finds nothing more. The main model always
+// writes the final answer: the helper only points things out (it is much smaller and can be wrong).
+//
+// Interface:
+//   exchange({ request, draft, review, revise, rounds, signal, onStep }) → { text, steps, ended }
+//     review(messages) → the helper's text            (throws when the helper is unavailable: the exchange ends)
+//     revise(prompt, round) → the main model's new answer
+//     steps: [{ round, critique, revised }]           ended: 'agreed' | 'rounds' | 'helper-unavailable' | 'stopped'
+//   wants({ setting, depth, helperReady, kind, draft }) → whether a reply gets the exchange
+
+const REVIEW_SYSTEM = 'You review another assistant\'s answer before the user sees it. Be specific and brief. You only point out problems; you do not rewrite the answer.';
+const MAX_REQUEST = 3000;  // characters of the request the helper reads
+const MAX_DRAFT = 6000;    // and of the answer (the helper reads about 50 tokens a second on the processor)
+
+function reviewMessages(request, draft) {
+  const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}\n…(cut: ${s.length - n} more characters)` : s);
+  return [
+    { role: 'system', content: REVIEW_SYSTEM },
+    { role: 'user', content:
+      `Request:\n"""\n${clip(String(request), MAX_REQUEST)}\n"""\n\nAnswer to review:\n"""\n${clip(String(draft), MAX_DRAFT)}\n"""\n\n` +
+      'Report only problems that make the answer wrong or leave part of the request undone: a wrong fact, a mistake in code or numbers, a missing part, an unsafe or made-up claim. ' +
+      'Wording, style, formatting and extra explanation are not problems. When you are not sure something is wrong, it is not a problem.\n' +
+      'If there are no such problems, reply with exactly: OK\n' +
+      'Otherwise reply with at most 5 numbered points, each naming one problem and what would fix it. No praise, no rewrite.' },
+  ];
+}
+
+/** The helper found nothing material to fix. */
+function agrees(text) {
+  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  if (!t) return true;
+  if (/^(ok|okay|lgtm|no (issues|problems)( found)?|looks (good|correct)|nothing to (fix|change))\b[.!]?$/i.test(t)) return true;
+  return /^ok\b[.!]?\s*$/i.test(t.split('\n')[0]) && !/^\s*\d+[.)]/m.test(t);
+}
+
+function revisePrompt(request, critique, round) {
+  return `[Duet: duo review, round ${round}. A second model running alongside you (smaller, on the processor) reviewed your answer and raised these points:]\n\n${critique}\n\n` +
+    '[Check each point against the request and what you know; use tools to verify where that settles it. Fix the points that are right, ignore the ones that are wrong. ' +
+    'Then reply with your complete final answer only: no mention of the review, no list of what changed.]';
+}
+
+async function exchange({ request, draft, review, revise, rounds = 2, signal, onStep = () => {} }) {
+  let text = String(draft || '');
+  const steps = [];
+  const n = Math.max(0, Math.min(5, Number(rounds) || 0));
+  for (let round = 1; round <= n; round++) {
+    if (signal?.aborted) return { text, steps, ended: 'stopped' };
+    let critique;
+    onStep({ round, phase: 'review', steps });
+    try { critique = String(await review(reviewMessages(request, text)) || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); } catch (e) {
+      if (signal?.aborted) return { text, steps, ended: 'stopped' };
+      return { text, steps, ended: 'helper-unavailable', error: e.message };
+    }
+    if (agrees(critique)) { steps.push({ round, critique: 'OK', revised: false }); onStep({ round, phase: 'agreed', steps }); return { text, steps, ended: 'agreed' }; }
+    const step = { round, critique, revised: false };
+    steps.push(step);
+    onStep({ round, phase: 'revise', steps });
+    let next;
+    try { next = String(await revise(revisePrompt(request, critique, round), round) || '').trim(); } catch (e) {
+      if (signal?.aborted) return { text, steps, ended: 'stopped' };
+      throw e;
+    }
+    if (next) { step.revised = next !== text; text = next; }
+    onStep({ round, phase: 'revised', steps });
+  }
+  return { text, steps, ended: 'rounds' };
+}
+
+/** off: never · deep: requests that need more than a quick answer (code, several steps, long, critical) · always */
+function wants({ setting = 'deep', depth = 'fast', helperReady = false, kind = 'answer', draft = '' }) {
+  if (!helperReady || kind === 'debate' || String(draft).trim().length < 40) return false;
+  if (setting === 'always') return true;
+  if (setting === 'deep') return depth === 'deep' || depth === 'critical';
+  return false;
+}
+
+module.exports = { exchange, wants, agrees, reviewMessages, revisePrompt };

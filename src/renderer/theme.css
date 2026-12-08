@@ -150,6 +150,7 @@ body.is-admin::after { content: ''; position: fixed; top: 0; left: 0; right: 0; 
 .selfcheck > summary { list-style: none; cursor: pointer; padding: 7px 11px; font-family: var(--ui); color: var(--text-2); display: flex; align-items: center; gap: 8px; }
 .selfcheck > summary::-webkit-details-marker { display: none; }
 .selfcheck > summary::before { content: "?"; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--local-hi); color: var(--local-hi); font-size: 10.5px; font-weight: 700; }
+.selfcheck.duo > summary::before { content: "\21C4"; }
 .selfcheck ol { margin: 0; padding: 2px 14px 10px 32px; display: flex; flex-direction: column; gap: 8px; }
 .selfcheck li b { display: block; color: var(--text); font-weight: 600; }
 .selfcheck li span { display: block; color: var(--text-2); margin-top: 2px; }

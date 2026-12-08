@@ -632,9 +632,61 @@ class TurnRunner {
     this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
     let text = r.text;
 
+    // Duo review (Matrix → duoMode, duoRounds): the CPU helper reviews the draft, this model checks each point and
+    // revises, back and forth until the helper finds nothing more or the rounds run out (src/duo.js). The main
+    // model always writes the answer. When it ran, the plain self-check below is not repeated.
+    let duoRan = false;
+    {
+      const duo = require('./duo');
+      const duoDepth = depth !== 'off' ? depth : cog.classify(body);
+      const draftOnly = extractMemoryOps(text);
+      if (!this.abort.signal.aborted && duo.wants({ setting: this.settings.duoMode ?? 'deep', depth: duoDepth, helperReady: !!this.local.helper?.usable?.(), kind: entry.kind, draft: draftOnly.clean })) {
+        const act = this.activity(`${this.localLabel()} and the helper model are going over the answer`, { model: 'local', chatId: this.chat.id });
+        const draft0 = text;
+        const show = () => this.send('entry-update', { entry: { id: entry.id, duo: JSON.parse(JSON.stringify(entry.duo)) } });
+        entry.duo = { running: true, steps: [] };
+        show();
+        let hist = [...sess.messages, { role: 'user', content: prompt, ...(images.length ? { images } : {}) }, { role: 'assistant', content: text }];
+        try {
+          const res = await duo.exchange({
+            request: this.noteCli ? body.split(this.noteCli).join(this.noteLocal) : body,
+            draft: text,
+            rounds: Number(this.settings.duoRounds) || 2,
+            signal: this.abort.signal,
+            review: (messages) => this.local.askHelper(messages, { signal: this.abort.signal, maxTokens: 400 }),
+            revise: async (p) => {
+              entry.text = ''; this.send('reset', { entryId: entry.id });
+              const r3 = await this.local.runAgent({ ...common, system: this.localSystem(takingOverFor), history: hist, prompt: p, maxSteps: Number(this.settings.selfCheckSteps) || 15 });
+              add(r3.usage);
+              this.recordUsage('local', entry, { modelName: r3.modelName, input: r3.usage.input, output: r3.usage.output });
+              hist = [...hist, { role: 'user', content: p }, { role: 'assistant', content: r3.text }];
+              return r3.text;
+            },
+            onStep: ({ steps }) => { entry.duo.steps = steps.map((s) => ({ ...s })); show(); },
+          });
+          text = res.text || draft0;
+          entry.duo = { running: false, steps: res.steps, ended: res.ended };
+          duoRan = res.steps.some((s) => s.revised);
+          if (duoRan) entry.draft = draft0;
+          // Memory notes in the draft are kept even if a revision leaves them out.
+          const kept = new Set(extractMemoryOps(text).ops.map((o) => o.name));
+          const lost = draftOnly.ops.filter((o) => !kept.has(o.name));
+          if (lost.length) text = [text, ...lost.map((o) => '```duet-memory\n' + JSON.stringify(o) + '\n```')].join('\n\n');
+        } catch (err) {
+          if (this.abort.signal.aborted) throw err;
+          text = draft0; // a failed revision: the draft stands
+          entry.duo = { ...entry.duo, running: false, ended: 'error' };
+        } finally {
+          act.end();
+          entry.text = text; show();
+          this.send('entry-update', { entry: { id: entry.id, text, draft: entry.draft || null } });
+        }
+      }
+    }
+
     // Active self-questioning: the model interrogates its own draft (and may verify with tools) before answering.
     const cycleOn = (depth === 'deep' || depth === 'critical') && entry.kind !== 'debate';
-    const selfCheck = cycleOn || this.settings.localSelfCheck !== false && entry.kind !== 'debate' || (entry.kind === 'debate' && entry.label === 'Initial answer' && this.settings.localSelfCheck !== false);
+    const selfCheck = (!duoRan || cycleOn) && (cycleOn || this.settings.localSelfCheck !== false && entry.kind !== 'debate' || (entry.kind === 'debate' && entry.label === 'Initial answer' && this.settings.localSelfCheck !== false));
     // Nothing to question when the draft is only memory notes (or a word or two around them): the self-check would
     // review the previous answer instead, and its final text would drop the notes.
     const draftOps = extractMemoryOps(text);

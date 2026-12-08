@@ -109,6 +109,8 @@ const MX_ROWS = [
   ['Resources', 'helperModel', 'Helper model', 'text', '', NEXT, 'A downloaded GGUF (its name in Models). Smaller is faster on the processor.'],
   ['Resources', 'helperThreads', 'Helper CPU threads', 'int', 4, NEXT, 'Measured on a 10-core CPU: 2 threads 6.6 tok/s, 4 threads 8.1, 8 threads 8.3 (and slower main model). Memory bandwidth is the limit, not cores.'],
   ['Resources', 'helperCtx', 'Helper context (tokens)', 'int', 16384, NEXT, 'Longer requests go to the main model.'],
+  ['Resources', 'duoMode', 'Duo review (both local models)', 'select', 'deep', NEXT, 'After the main model drafts an answer, the CPU helper reviews it and lists concrete problems; the main model checks each point (with tools if needed), fixes the real ones and the helper looks again, back and forth. The main model always writes the answer. deep = requests with code, several steps or more than a quick question; always = every answer (each round adds about half a minute to a minute); off = never.', sel('off', 'deep', 'always')],
+  ['Resources', 'duoRounds', 'Duo review rounds', 'int', 2, NEXT, 'At most this many review-and-revise rounds; it stops sooner when the helper finds nothing more to fix.'],
   ['Resources', 'helperYieldSec', 'Helper waits for your answer (s)', 'int', 120, NEXT, 'While you are getting an answer the helper waits (it shares memory bandwidth with the main model), at most this long.'],
   ['Resources', 'bgActiveMin', 'Counts as using Duet for (min)', 'int', 5, NEXT, 'After your last message.'],
   ['Resources', 'bgMinFreeRamGB', 'Pause background work below free RAM (GB)', 'int', 4, NEXT, ''],
