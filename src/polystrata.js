@@ -7,7 +7,7 @@
  *
  * Sampling comes from the Matrix (Models → Control request profiles per role and Models → Configuration), as for
  * llama.cpp; fields left blank fall back to the engine's model-card defaults. Thinking off = reasoning_effort none.
- * Note: PolyStrata's MTP drafts run only for greedy requests (temperature 0).
+ * MTP drafts are checked against the sampled token, so they work at any temperature (88% accepted at 0.6/0.7 in the log).
  */
 const fs = require('fs');
 const path = require('path');
