@@ -16,22 +16,38 @@ const REVIEW_SYSTEM = 'You review another assistant\'s answer before the user se
 const MAX_REQUEST = 3000;  // characters of the request the helper reads
 const MAX_DRAFT = 6000;    // and of the answer (the helper reads about 50 tokens a second on the processor)
 
-function reviewMessages(request, draft) {
+function reviewMessages(request, draft, earlier = '') {
   const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}\n…(cut: ${s.length - n} more characters)` : s);
   return [
     { role: 'system', content: REVIEW_SYSTEM },
     { role: 'user', content:
-      `Request:\n"""\n${clip(String(request), MAX_REQUEST)}\n"""\n\nAnswer to review:\n"""\n${clip(String(draft), MAX_DRAFT)}\n"""\n\n` +
+      `Request:\n"""\n${clip(String(request), MAX_REQUEST)}\n"""\n\n` +
+      (earlier ? `Your earlier review of a previous version raised:\n"""\n${clip(String(earlier), 1500)}\n"""\nThe author has revised the answer since. Report only problems that are still present or new; do not repeat points that were fixed.\n\n` : '') +
+      `Answer to review:\n"""\n${clip(String(draft), MAX_DRAFT)}\n"""\n\n` +
       'Report only problems that make the answer wrong or leave part of the request undone: a wrong fact, a mistake in code or numbers, a missing part, an unsafe or made-up claim. ' +
       'Wording, style, formatting and extra explanation are not problems. When you are not sure something is wrong, it is not a problem.\n' +
-      'If there are no such problems, reply with exactly: OK\n' +
-      'Otherwise reply with at most 5 numbered points, each naming one problem and what would fix it. No praise, no rewrite.' },
+      'Do not think out loud. Your whole reply is either exactly: OK\n' +
+      'or at most 5 numbered points, each one line naming one problem and what would fix it. No praise, no rewrite.' },
   ];
+}
+
+/** The numbered points of a review, without any thinking out loud around them (a small model sometimes adds it). */
+function points(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  for (const l of lines) {
+    if (/^\s*\d+[.)]\s+\S/.test(l)) out.push(l.trim());
+    else if (out.length && /^\s{2,}\S/.test(l)) out[out.length - 1] += ` ${l.trim()}`;
+  }
+  // The last list in the reply is its conclusion (after "Report:" or a re-check), so a restated list wins.
+  const starts = out.map((l, i) => (/^\s*1[.)]/.test(l) ? i : -1)).filter((i) => i >= 0);
+  return (starts.length ? out.slice(starts.at(-1)) : out).slice(0, 5);
 }
 
 /** The helper found nothing material to fix. */
 function agrees(text) {
-  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  // "1. No problems found." is still agreement, numbered or not.
+  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^\d+[.)]\s+(?=(ok|okay|no (issues|problems)|looks (good|correct)|nothing to (fix|change))\b[^\n]*$)/i, '');
   if (!t) return true;
   if (/^(ok|okay|lgtm|no (issues|problems)( found)?|looks (good|correct)|nothing to (fix|change))\b[.!]?$/i.test(t)) return true;
   return /^ok\b[.!]?\s*$/i.test(t.split('\n')[0]) && !/^\s*\d+[.)]/m.test(t);
@@ -51,11 +67,18 @@ async function exchange({ request, draft, review, revise, rounds = 2, signal, on
     if (signal?.aborted) return { text, steps, ended: 'stopped' };
     let critique;
     onStep({ round, phase: 'review', steps });
-    try { critique = String(await review(reviewMessages(request, text)) || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); } catch (e) {
+    const earlier = steps.filter((s) => s.critique !== 'OK').map((s) => s.critique).join('\n');
+    try { critique = String(await review(reviewMessages(request, text, earlier)) || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); } catch (e) {
       if (signal?.aborted) return { text, steps, ended: 'stopped' };
       return { text, steps, ended: 'helper-unavailable', error: e.message };
     }
-    if (agrees(critique)) { steps.push({ round, critique: 'OK', revised: false }); onStep({ round, phase: 'agreed', steps }); return { text, steps, ended: 'agreed' }; }
+    // Only concrete points go to the main model: the numbered list (its last version, if the helper restated it),
+    // or one short unnumbered complaint. Long talk without a list found nothing concrete.
+    if (!agrees(critique)) {
+      const pts = points(critique);
+      critique = pts.length ? pts.join('\n') : critique.length <= 300 ? critique : '';
+    }
+    if (!critique || agrees(critique)) { steps.push({ round, critique: 'OK', revised: false }); onStep({ round, phase: 'agreed', steps }); return { text, steps, ended: 'agreed' }; }
     const step = { round, critique, revised: false };
     steps.push(step);
     onStep({ round, phase: 'revise', steps });
@@ -78,4 +101,4 @@ function wants({ setting = 'deep', depth = 'fast', helperReady = false, kind = '
   return false;
 }
 
-module.exports = { exchange, wants, agrees, reviewMessages, revisePrompt };
+module.exports = { exchange, wants, agrees, points, reviewMessages, revisePrompt };

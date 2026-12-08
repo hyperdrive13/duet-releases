@@ -16,13 +16,25 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   ok(!w({ setting: 'always', draft: 'Hi!' }), 'not for a one-line reply');
 
   // ---- agreement ----
-  for (const t of ['OK', 'ok.', 'OK\n', 'No issues found.', 'Looks good', '<think>hmm</think>OK']) ok(duo.agrees(t), `agrees: ${JSON.stringify(t)}`);
+  for (const t of ['OK', 'ok.', 'OK\n', 'No issues found.', 'Looks good', '<think>hmm</think>OK', '1. No problems found.']) ok(duo.agrees(t), `agrees: ${JSON.stringify(t)}`);
   for (const t of ['1. The sum is wrong: 17*3 is 51.', 'OK, but 1. step 2 is missing', 'The code never closes the file.']) ok(!duo.agrees(t), `raises points: ${JSON.stringify(t.slice(0, 30))}`);
+
+  // ---- only concrete points reach the main model ----
+  const ramble = '1. The function does not handle an empty array.\n2. Sorting is slightly less efficient.\n\nWait, let me re-check.\n- Results are correct.\n\nReport:\n1. The function fails for an empty array: sorted[mid - 1] is sorted[-1]. Fix: return null for [].';
+  const p = duo.points(ramble);
+  ok(p.length === 1 && /empty array: sorted/.test(p[0]), 'a review that thinks out loud and then restates its list: only the final list counts');
+  ok(duo.points('1. a\n   continued\n2. b').join('|') === '1. a continued|2. b', 'a point that wraps onto the next line stays one point');
+  let gotPrompt = '';
+  let r = await duo.exchange({ request: 'q', draft: 'a', rounds: 1, review: async () => 'Let me think. The answer seems right overall, the explanation is clear, '.repeat(8), revise: async (pp) => { gotPrompt = pp; return 'b'; } });
+  ok(r.ended === 'agreed' && !gotPrompt, 'long talk with no concrete point does not trigger a revision');
+  const earlierSeen = [];
+  r = await duo.exchange({ request: 'q', draft: 'a', rounds: 2, review: async (m) => { earlierSeen.push(/earlier review/.test(m[1].content)); return earlierSeen.length === 1 ? '1. x is wrong' : 'OK'; }, revise: async () => 'b' });
+  ok(earlierSeen.join() === 'false,true', 'from round 2 the helper sees what it raised before and reports only what is still wrong');
 
   // ---- back and forth ----
   const reviews = ['1. 17*3 is 51, not 41.', 'OK'];
   const seen = [];
-  let r = await duo.exchange({
+  r = await duo.exchange({
     request: 'What is 17*3?', draft: '17*3 is 41.', rounds: 3,
     review: async (m) => { seen.push(m[1].content); return reviews.shift(); },
     revise: async (p) => { ok(/17\*3 is 51/.test(p) && /complete final answer only/.test(p), 'the main model gets the helper\'s points and is told to verify them'); return '17*3 is 51.'; },
