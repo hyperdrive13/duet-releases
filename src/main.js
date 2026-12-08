@@ -1590,7 +1590,7 @@ app.whenReady().then(async () => {
   handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
   handoff.installSkill();
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
-  selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, dataDir: app.getPath('userData'), settings: () => store.settings,
+  selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, busy: () => running.size > 0, dataDir: app.getPath('userData'), settings: () => store.settings,
     // The evaluator's newest run is the baseline the new version is measured against after the restart.
     // Each build is a new version of the "duet" creation; its install result is recorded as a deployment at start-up.
     onBuild: (info) => sharedOf(brain).creations.register({ name: 'duet', kind: 'duet-update', objective: info.message || 'Duet update', source: `app @ ${info.commit}`, status: 'tested', tests: selfupdate.testsGate(info).why, by: 'duet', recovery: 'duet_self_update rollback (restores app.asar.prev)' }),

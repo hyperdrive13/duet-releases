@@ -18,24 +18,39 @@ try { fs = require('original-fs'); } catch { fs = require('fs'); }
 
 let quitApp = () => process.exit(0);
 let pending = null; // an update is waiting for the current turn to finish before Duet closes
-/** Duet closes for the update once the turn that asked for it has finished (at most 3 minutes later). */
-function scheduleQuit() {
-  clearTimeout(pending);
-  pending = setTimeout(() => quitApp(), 15 * 60000); // fallback only: normally the end of the answer closes Duet
+let idleCheck = null;
+let isBusy = () => false; // an answer is being generated (main: running turns)
+// The updater waits this long for Duet to close and then ends it by force (selfupdate UPDATER: Wait-Process 300 s).
+// Duet always closes by itself before that, so its stores are written and the quit is clean.
+const QUIT_BY_MS = 270e3;
+/**
+ * Duet closes for the update once the turn that asked for it has finished, or at once when no answer is running
+ * (an update applied from duetctl or a button), and in any case within QUIT_BY_MS.
+ */
+function scheduleQuit(now = Date.now) {
+  clearTimeout(pending); clearInterval(idleCheck);
+  const t0 = now();
+  pending = setTimeout(() => quitNow(), QUIT_BY_MS);
+  // The first check waits a moment, so the reply to the call that applied the update is delivered first.
+  idleCheck = setInterval(() => { if (!safeBusy() || now() - t0 >= QUIT_BY_MS) quitNow(); }, 2000);
+  idleCheck.unref?.();
 }
+function safeBusy() { try { return !!isBusy(); } catch { return false; } }
+function quitNow() { clearTimeout(pending); clearInterval(idleCheck); pending = null; idleCheck = null; quitApp(); }
 function onTurnDone() {
   if (!pending) return;
-  clearTimeout(pending);
-  pending = setTimeout(() => quitApp(), 1500);
+  clearTimeout(pending); clearInterval(idleCheck); idleCheck = null;
+  pending = setTimeout(() => quitNow(), 1500);
 }
 let userData = path.join(os.homedir(), 'AppData', 'Roaming', 'Duet');
 let getSettings = () => ({});
 let onBuilt = null;    // (build info) → called after a successful build (the creation registry records it)
 let beforeApply = null; // (build info) → called just before the updater starts (the evaluator notes its baseline)
 
-function setup({ quit, dataDir, settings, onBeforeApply, onBuild }) {
+function setup({ quit, busy, dataDir, settings, onBeforeApply, onBuild }) {
   if (onBuild) onBuilt = onBuild;
   if (quit) quitApp = quit;
+  if (busy) isBusy = busy;
   if (dataDir) userData = dataDir;
   if (settings) getSettings = settings;
   if (onBeforeApply) beforeApply = onBeforeApply;
@@ -398,4 +413,4 @@ async function autoPush() {
   }
 }
 
-module.exports = { setup, run, onTurnDone, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };
+module.exports = { setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };
