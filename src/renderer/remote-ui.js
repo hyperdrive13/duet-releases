@@ -1,0 +1,57 @@
+/* Settings → Phone: turn remote control on or off, pair a phone with a one-time code, remove paired devices.
+   Uses app.js globals ($, esc) and brain-ui.js toast. Top-level names start with "rm". */
+'use strict';
+
+let rmTimer = 0;
+const rmAgo = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'just now' : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+
+function rmRender(i) {
+  if (!i) return;
+  $('#rmOn').checked = !!i.enabled;
+  if (document.activeElement !== $('#rmPort')) $('#rmPort').value = i.port || 8766;
+  $('#rmState').textContent = i.error ? i.error : i.running ? `On, port ${i.port}` : 'Off';
+  $('#rmState').classList.toggle('rm-err', !!i.error);
+  $('#rmAddr').innerHTML = i.running
+    ? `Phone address: ${(i.addresses || []).map((a) => `<code>https://${esc(a.address)}:${i.port}</code> <small>${esc(a.ifname)}</small>`).join(' · ') || 'no network found'}`
+      + `<br><small>Certificate fingerprint (the app checks it when it pairs): <code>${esc((i.fingerprint || '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim())}…</code></small>`
+    : '';
+  $('#rmPair').disabled = !i.running;
+  $('#rmPairNote').textContent = i.running ? '' : 'Turn remote control on first.';
+  const c = i.pairing;
+  $('#rmCode').classList.toggle('hidden', !c);
+  if (c) {
+    const left = Math.max(0, Math.round((c.expires - Date.now()) / 1000));
+    $('#rmCode').innerHTML = `<div class="rm-big">${esc(c.code.slice(0, 4))} ${esc(c.code.slice(4))}</div><small>Type this code in the Duet Remote app (or the phone page). It works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} more.</small>`;
+  }
+  const d = i.devices || [];
+  $('#rmDevices').innerHTML = d.length
+    ? d.map((x) => `<div class="rm-dev"><span><b>${esc(x.name)}</b> <small>paired ${new Date(x.created).toLocaleDateString()} · last used ${rmAgo(x.lastSeen || x.created)}${x.pinned ? ' · certificate pinned' : ''}</small></span><button type="button" class="ghost-link" data-rm-revoke="${esc(x.id)}">Remove</button></div>`).join('')
+    : '<small class="muted-note">None yet.</small>';
+}
+
+async function rmRefresh() {
+  clearTimeout(rmTimer);
+  let i = null;
+  try { i = await window.duet.remote.status(); } catch { return; }
+  rmRender(i);
+  const pane = document.querySelector('#settings [data-spane="phone"]');
+  if ($('#settings').open && pane && !pane.classList.contains('hidden')) rmTimer = setTimeout(rmRefresh, i.pairing ? 1000 : 4000);
+}
+
+$('#rmOn').onchange = async () => {
+  try { rmRender(await window.duet.remote.enable($('#rmOn').checked, Number($('#rmPort').value) || 8766)); } catch (e) { toast(`Remote control: ${e.message}`); }
+  rmRefresh();
+};
+$('#rmPort').onchange = async () => {
+  if (!$('#rmOn').checked) return;
+  try { rmRender(await window.duet.remote.enable(true, Number($('#rmPort').value) || 8766)); } catch (e) { toast(`Remote control: ${e.message}`); }
+};
+$('#rmPair').onclick = async () => {
+  try { rmRender(await window.duet.remote.pair()); rmRefresh(); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
+};
+$('#rmDevices').onclick = async (e) => {
+  const b = e.target.closest('[data-rm-revoke]');
+  if (!b) return;
+  rmRender(await window.duet.remote.revoke(b.dataset.rmRevoke));
+};
+document.querySelector('#settingsTabs [data-stab="phone"]')?.addEventListener('click', rmRefresh);

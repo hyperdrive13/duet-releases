@@ -35,6 +35,8 @@ const { setupQuick } = require('./quick');
 
 let appQuitting = false; // true once Duet is really quitting (the close button may only hide it to the tray)
 let quick = null;
+let remote = null; // phone remote control (src/remote.js), off until an owner turns it on
+let powerOnLocal = null; // set where the local model's Load is defined; the phone's "Turn on" uses it
 
 // Artifacts are served from their own origin (duet-artifact://<id>/v<N>) into a sandboxed frame;
 // attachment thumbnails from duet-attach://<chatId>/<file>.
@@ -864,6 +866,7 @@ function registerRest() {
     return loadingModel;
   };
   ipcMain.handle('local:load', () => loadLocalModel());
+  powerOnLocal = loadLocalModel;
   // After a turn: if the local model's memory updates have grown (memories saved by any model, imports, reflection),
   // rebuild its snapshot and read it in now, while nobody is waiting, instead of on your next message. Only when
   // llama.cpp is already running and no turn is in progress.
@@ -1801,9 +1804,75 @@ app.whenReady().then(async () => {
     preload: path.join(__dirname, 'preload.js'), icon: path.join(__dirname, '..', 'build', 'icon.ico'),
   });
   quick.start();
+  setupRemote();
   if (process.env.DUET_TEST_NOTIFY) { global.__duetQuick = quick; global.__duetShowMain = showMain; global.__duetWin = () => win; } // test hooks
   updater.start();
 });
+
+// ---- remote control from a phone (src/remote.js). Off until an owner turns it on in Settings → Phone. ----
+function setupRemote() {
+  const { Remote } = require('./remote');
+  const userChat = (c) => c && !isBackgroundChat(c);
+  const busy = (chatId) => [...running.values()].some((r) => r.chat.id === chatId);
+  const errText = (e) => (!e ? '' : typeof e === 'string' ? e : String(e.message || ''));
+  const tail = (t, n) => { t = String(t || ''); return t.length > n ? '…' + t.slice(-n) : t; };
+  remote = new Remote({
+    dir: path.join(app.getPath('userData'), 'remote'),
+    port: Number(store.settings.remotePort) || 8766,
+    log: (m) => console.log(m),
+    api: {
+      get name() { return String(store.settings.remoteName || '').trim() || require('os').hostname(); },
+      version: app.getVersion(),
+      status: async () => {
+        let s = {};
+        try { s = await local.status(); } catch { /* off */ }
+        const on = providers.enabledModels(store.settings).filter((m) => m !== 'local' || local?.configured());
+        const h = helper?.status();
+        const off = !!(llama?.manual?.() && !llama.armed); // switched off in Duet (Power), even if the engine is up
+        return { models: on.map((id) => ({ id, name: providers.byId[id]?.name || id })), local: { ready: !off && !!(s.ready ?? s.running), off, loading: !!loadingModel }, helper: h?.enabled ? { ready: !!h.ready } : null };
+      },
+      chats: async () => store.chats.filter(userChat)
+        .map((c) => ({ id: c.id, title: c.title, updated: c.updatedAt || c.createdAt || 0, pinned: !!c.pinned, running: busy(c.id) }))
+        .sort((a, b) => (b.pinned - a.pinned) || (b.updated - a.updated)).slice(0, 100),
+      chat: async (id) => {
+        const c = findChat(id);
+        if (!userChat(c)) return null;
+        return {
+          id: c.id, title: c.title, running: busy(c.id),
+          turns: (c.turns || []).slice(-30).map((t) => ({
+            id: t.id, prompt: tail(t.prompt, 20000), status: t.status,
+            entries: (t.entries || []).map((e) => ({ id: e.id, model: e.model, label: e.label || null, status: e.status, text: tail(e.text, 30000), error: errText(e.error) })),
+          })),
+        };
+      },
+      ask: async ({ chatId, text, mode }) => {
+        let chat = chatId ? findChat(chatId) : null;
+        if (chatId && !userChat(chat)) throw new Error('That chat is no longer in Duet.');
+        if (!chat) { chat = createChat(); chat.title = text.replace(/\s+/g, ' ').slice(0, 60); emit({ type: 'chat-added', chat }); }
+        const on = providers.enabledModels(store.settings).filter((m) => m !== 'local' || local?.configured());
+        const all = mode === 'all';
+        const res = startTurn({ chatId: chat.id, prompt: text, mode: all ? 'collaborate' : mode, participants: all ? on : [mode], rounds: Number(store.settings.defaultRounds) || 2 });
+        return { chatId: chat.id, turnId: res.turnId };
+      },
+      powerOn: async () => { if (!powerOnLocal) throw new Error('Duet is still starting.'); powerOnLocal().catch((e) => console.error('remote power on:', e.message)); return true; },
+      stop: async (chatId) => { let n = 0; for (const r of running.values()) if (r.chat.id === chatId) { r.stop(); n++; } return n; },
+    },
+  });
+  const info = () => ({ enabled: !!store.settings.remoteEnabled, ...remote.info() });
+  const startIt = async () => { try { await remote.start(); } catch (e) { console.error('remote:', e.message); } };
+  if (store.settings.remoteEnabled) startIt();
+  ipcMain.handle('remote:status', () => info());
+  ipcMain.handle('remote:enable', async (_e, { on, port }) => {
+    const p = Math.max(1024, Math.min(65000, Number(port) || Number(store.settings.remotePort) || 8766));
+    store.saveSettings({ remoteEnabled: !!on, remotePort: p });
+    await remote.stop();
+    remote.port = p;
+    if (on) await startIt();
+    return info();
+  });
+  ipcMain.handle('remote:pair', () => { if (!remote.server) throw new Error('Turn on remote control first.'); remote.pair(); return info(); });
+  ipcMain.handle('remote:revoke', (_e, id) => { remote.revoke(String(id)); return info(); });
+}
 
 function showMain() {
   if (!win || win.isDestroyed()) return;
@@ -1829,6 +1898,7 @@ app.on('before-quit', (e) => {
   store?.flush();
   for (const p of terms.values()) { try { p.kill(); } catch { /* gone */ } }
   try { pty.shutdown(); } catch { /* gone */ }
+  remote?.stop().catch(() => {});
   // Free the GPU/RAM: unload the local model when Duet closes (Settings: release on quit).
   if (!quitting && local && store?.settings.releaseOnQuit !== false && store.settings.localKind !== 'openai') {
     quitting = true;

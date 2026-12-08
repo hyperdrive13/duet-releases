@@ -177,7 +177,7 @@ async function buildOnce({ message } = {}) {
   // Asynchronous: the synchronous copy (node_modules included) froze Duet for the whole build.
   try {
     await fs.promises.rm(stage, { recursive: true, force: true });
-    await fs.promises.cp(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) });
+    await fs.promises.cp(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) && !/^[\\/]?(android|\.github)([\\/]|$)/.test(src.slice(appDir().length)) }); // the phone app and CI are not part of Duet
   } catch (e) { return { output: `Copying the source to ${stage} failed: ${e.message}. Close anything using that folder (an Explorer window, a terminal) and build again.`, exitCode: 1 }; }
   // @electron/asar 4 is an ES module.
   const asar = await import(require('url').pathToFileURL(path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).href);

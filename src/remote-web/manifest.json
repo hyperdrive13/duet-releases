@@ -1,0 +1,9 @@
+{
+  "name": "Duet Remote",
+  "short_name": "Duet",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#14171b",
+  "theme_color": "#14171b",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

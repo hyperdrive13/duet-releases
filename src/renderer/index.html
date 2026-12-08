@@ -327,6 +327,7 @@
           <button type="button" data-stab="models" class="active">Models</button>
           <button type="button" data-stab="chats">Chats</button>
           <button type="button" data-stab="general">General</button>
+          <button type="button" data-stab="phone">Phone</button>
           <button type="button" data-stab="data">Your data</button>
           <button type="button" data-stab="updates">Updates<span class="tab-dot hidden" id="updateDot"></span></button>
         </nav>
@@ -395,6 +396,22 @@
         <div class="pref-row zoom-row"><span>Text size</span>
           <button type="button" id="zoomDown" aria-label="Smaller text">A−</button><output id="zoomVal">100%</output><button type="button" id="zoomUp" aria-label="Larger text">A+</button>
           <button type="button" id="zoomReset" class="ghost-link">Reset</button><small>Ctrl + and Ctrl − work anywhere</small></div>
+      </div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="phone">
+        <p class="pane-note">Use Duet from your phone on the same Wi-Fi, with the Duet Remote app for Android or any phone browser. A paired phone can do what you can do in this window, including the local model's tools on this PC: pair only your own devices. Changes here apply at once.</p>
+      <div class="data-box rm-box">
+        <div class="update-line"><b>Remote control</b><span id="rmState">Off</span></div>
+        <div class="rm-row">
+          <label class="check-inline"><input type="checkbox" id="rmOn" /> Let my paired phones use Duet</label>
+          <label class="rm-port">Port <input id="rmPort" type="number" min="1024" max="65000" /></label>
+        </div>
+        <div id="rmAddr" class="rm-addr"></div>
+        <div class="update-actions"><button type="button" id="rmPair">Pair a phone</button><small class="muted-note" id="rmPairNote"></small></div>
+        <div id="rmCode" class="rm-code hidden"></div>
+        <b class="rm-h">Paired devices</b>
+        <div id="rmDevices" class="rm-devices"></div>
+        <small class="muted-note">Get the Android app from this project's GitHub page: Releases → Duet Remote (APK). The first time, Windows may ask whether Duet may use the network: allow private networks. Away from home, use a VPN such as Tailscale and the PC's VPN address; never forward this port on your router.</small>
       </div>
       </section>
       <section class="tab-pane s-pane" data-spane="data">
@@ -949,5 +966,6 @@
   <script src="keys-ui.js"></script>
   <script src="nav-ui.js"></script>
   <script src="chat-tools-ui.js"></script>
+  <script src="remote-ui.js"></script>
 </body>
 </html>

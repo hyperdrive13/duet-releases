@@ -1304,3 +1304,18 @@ button.ghost:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset
 /* Matrix: a group that does not apply to the engine in use, or the one that does */
 .mx-gnote { margin-left: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--muted); font-size: 11px; }
 .mx-gnote.on { color: var(--ok); }
+
+/* Settings → Phone (remote-ui.js) */
+.rm-box { display: grid; gap: 10px; }
+.rm-row { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+.rm-port input { width: 7em; margin-left: 6px; }
+.rm-addr { font-size: 13px; line-height: 1.6; }
+.rm-err { color: #ef6b6b; }
+.rm-code { border: 1px dashed var(--accent, #7aa2ff); border-radius: 10px; padding: 12px; text-align: center; }
+.rm-big { font: 600 34px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 6px; }
+.rm-h { margin-top: 6px; }
+.rm-devices { display: grid; gap: 6px; }
+.rm-dev { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.rm-row > label { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; margin: 0; }
+.rm-row > label input[type="checkbox"] { width: auto; margin: 0; }
+.rm-row .rm-port input { width: 7em; margin: 0; }

@@ -191,6 +191,12 @@ contextBridge.exposeInMainWorld('duet', {
     reveal: (file) => ipcRenderer.invoke('code:reveal', file),
     openExternal: (file) => ipcRenderer.invoke('code:openExternal', file),
   },
+  remote: {
+    status: () => ipcRenderer.invoke('remote:status'),
+    enable: (on, port) => ipcRenderer.invoke('remote:enable', { on, port }),
+    pair: () => ipcRenderer.invoke('remote:pair'),
+    revoke: (id) => ipcRenderer.invoke('remote:revoke', id),
+  },
   setZoom: (factor) => ipcRenderer.invoke('zoom:set', factor),
   quick: {
     ask: (prompt, mode, background) => ipcRenderer.invoke('quick:ask', { prompt, mode, background }),
