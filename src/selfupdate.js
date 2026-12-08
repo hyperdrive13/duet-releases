@@ -46,8 +46,13 @@ let userData = path.join(os.homedir(), 'AppData', 'Roaming', 'Duet');
 let getSettings = () => ({});
 let onBuilt = null;    // (build info) → called after a successful build (the creation registry records it)
 let beforeApply = null; // (build info) → called just before the updater starts (the evaluator notes its baseline)
+let onLive = null;      // ({ commit, dir }) → main reloads the window from a live overlay once no answer is running
+let reviewer = null;    // (messages) → the CPU helper's reply (throws when the helper isn't running)
+let heldCommit = null;  // the build the check before installing held (apply again with reviewed=true to go ahead)
 
-function setup({ quit, busy, dataDir, settings, onBeforeApply, onBuild }) {
+function setup({ quit, busy, dataDir, settings, onBeforeApply, onBuild, live, review }) {
+  if (live) onLive = live;
+  if (review) reviewer = review;
   if (onBuild) onBuilt = onBuild;
   if (quit) quitApp = quit;
   if (busy) isBusy = busy;
@@ -66,6 +71,14 @@ const buildInfoFile = () => path.join(root(), 'dist', 'build.json');
 const resultFile = () => path.join(userData, 'self-update.json');
 const markerFile = () => path.join(userData, 'started-ok.json');
 const installedAsar = () => path.join(process.resourcesPath || '', 'app.asar');
+
+/** The commit of the installed app: from the package itself, else (older packages) the build whose package is installed. */
+function installedCommit() {
+  if (process.env.DUET_INSTALLED_COMMIT) return process.env.DUET_INSTALLED_COMMIT;
+  try { const j = JSON.parse(require('fs').readFileSync(path.join(require('electron').app.getAppPath(), 'build.json'), 'utf8')); if (j.commit) return j.commit; } catch { /* older package */ }
+  try { const b = readJson(buildInfoFile()); if (b && sha(installedAsar()) === b.hash) return b.commit; } catch { /* unknown */ }
+  return null;
+}
 
 function available() { return fs.existsSync(path.join(appDir(), 'package.json')) && fs.existsSync(path.join(appDir(), 'src')); }
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -108,6 +121,8 @@ async function status() {
   const r = readJson(resultFile());
   if (r) lines.push(`Last update: ${r.ok ? 'applied and Duet started fine' : `FAILED${r.rolledBack ? ', rolled back to the previous version' : ''}: ${r.reason || ''}`} (${r.commit || ''}, ${r.at || ''}).`);
   lines.push(`Previous version kept for rollback: ${fs.existsSync(installedAsar() + '.prev') ? 'yes' : 'no'}.`);
+  const live = readJson(path.join(userData, 'live', 'current.json'));
+  if (live) lines.push(`Window running live from ${live.commit} (on top of the installed ${live.base}).`);
   return { output: lines.join('\n') };
 }
 
@@ -179,6 +194,8 @@ async function buildOnce({ message } = {}) {
     await fs.promises.rm(stage, { recursive: true, force: true });
     await fs.promises.cp(appDir(), stage, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) && !/^[\\/]?(android|\.github)([\\/]|$)/.test(src.slice(appDir().length)) }); // the phone app and CI are not part of Duet
   } catch (e) { return { output: `Copying the source to ${stage} failed: ${e.message}. Close anything using that folder (an Explorer window, a terminal) and build again.`, exitCode: 1 }; }
+  // The package says which commit it is, so a running Duet knows exactly what is installed (live updates build on it).
+  try { fs.writeFileSync(path.join(stage, 'build.json'), JSON.stringify({ commit, at: Date.now() })); } catch { /* optional */ }
   // @electron/asar 4 is an ES module.
   const asar = await import(require('url').pathToFileURL(path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).href);
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
@@ -187,7 +204,7 @@ async function buildOnce({ message } = {}) {
   const info = { commit, hash, at: Date.now(), message: String(message || ''), impact, tests: { ok: tests.ok, skipped: tests.skipped, files: tests.files.map(({ file, ok, ms }) => ({ file, ok, ms })) } };
   fs.writeFileSync(buildInfoFile(), JSON.stringify(info, null, 1));
   try { onBuilt?.(info); } catch (e) { console.error('on-build hook failed', e.message); }
-  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check; ${testsGate(info).why}.${impact ? `\n${impact}\n` : ' '}Call duet_self_update with action "apply" to install it (Duet restarts).` };
+  return { output: `Built ${commit} → ${distAsar()} (${Math.round(fs.statSync(distAsar()).size / 1024)} KB). All files passed the syntax check; ${testsGate(info).why}.${impact ? `\n${impact}\n` : ' '}Call duet_self_update with action "apply" to install it (the helper model reviews the change first; a change to the window only applies live, anything else restarts Duet).` };
 }
 
 // The updater runs outside Duet's process tree (started through WMI) so nothing that closes Duet can stop it halfway.
@@ -273,21 +290,56 @@ async function updaterAlive(pid, ms = 3000) {
   return pid > 0 && pidAlive(pid);
 }
 
-async function apply() {
-  if (!require('electron').app.isPackaged) return { output: 'This Duet is running from source (not installed), so there is nothing to replace.', exitCode: -1 };
+async function apply({ reviewed } = {}) {
+  const packaged = require('electron').app.isPackaged;
+  if (!packaged && !process.env.DUET_INSTALLED_COMMIT) return { output: 'This Duet is running from source (not installed), so there is nothing to replace.', exitCode: -1 };
   const b = readJson(buildInfoFile());
   if (!b || !fs.existsSync(distAsar())) return { output: 'No build yet: call duet_self_update with action "build" first.', exitCode: -1 };
   if (sha(distAsar()) !== b.hash) return { output: 'dist\\app.asar changed since the last build: build again.', exitCode: -1 };
   const tg = testsGate(b);
   if (!tg.allow) return { output: `Not applied: ${tg.why}.`, exitCode: -1 };
   try { if ((await gitAsync(['rev-parse', '--short', 'HEAD'])) !== b.commit || (await gitAsync(['status', '--porcelain']))) return { output: 'The source has changed since the last build: build again so what you apply is what you changed.', exitCode: -1 }; } catch { /* git missing: the hash check is enough */ }
+  // What changed since the installed version decides how it installs: the window alone applies live.
+  const lu = require('./liveupdate');
+  const base = installedCommit();
+  let cls = { kind: 'restart', live: [], engine: [], ignored: [] };
+  if (base) { try { cls = lu.classify((await gitAsync(['diff', '--name-only', base, b.commit])).split('\n')); } catch { /* base not in this history: full install */ } }
+  if (cls.kind === 'none') return { output: `Nothing Duet runs has changed since the installed ${base} (only ${cls.ignored.length ? cls.ignored.slice(0, 6).join(', ') : 'history'}), so there is nothing to install.` };
+  // Checks before installing. The build already compiled every file and ran the tests. The fixed scan (deleting user
+  // data, a secret in the code) holds the update; the CPU helper also reads the change and its points come along as
+  // notes for the main model (a 4B model guesses too often to block on its own).
+  const s = getSettings();
+  let diff = '';
+  try { diff = await gitAsync(['diff', base || `${b.commit}~1`, b.commit, '--', 'src', 'package.json'], 60000); } catch { /* nothing to read */ }
+  const stamp = () => new Date().toISOString().slice(0, 19);
+  const danger = lu.scanDiff(diff);
+  try { fs.appendFileSync(logFile(), `${stamp()}  check ${b.commit}: ${danger.length ? `${danger.length} problem(s)` : 'clean'}\n`); } catch { /* log only */ }
+  if (danger.length && !(reviewed && heldCommit === b.commit)) {
+    heldCommit = b.commit;
+    return { output: `Held: the check before installing ${b.commit} found:\n${danger.join('\n')}\n\nFix these (edit, build, apply). Only if the user asked for exactly this, apply again with reviewed=true.`, exitCode: 1 };
+  }
+  heldCommit = null;
+  let notes = '';
+  if (s.updateHelperReview !== false && reviewer) {
+    const rv = await lu.reviewChange({ diff, files: [...cls.live, ...cls.engine], ask: reviewer });
+    try { fs.appendFileSync(logFile(), `${stamp()}  helper review ${b.commit}: ${rv.ok ? (rv.skipped || 'OK') : `${rv.points.length} note(s): ${rv.points.join(' | ').slice(0, 400)}`}\n`); } catch { /* log only */ }
+    notes = rv.ok ? (rv.skipped ? `\nHelper review: skipped (${rv.skipped}).` : '\nHelper review: OK.') : `\nThe CPU helper's notes (check them; fix real ones with another build):\n${rv.points.join('\n')}`;
+  }
+  if (cls.kind === 'live' && s.updateLive !== false && onLive) {
+    let dir;
+    try { ({ dir } = lu.stageOverlay({ dataDir: userData, stageDir: path.join(root(), 'stage'), appPath: require('electron').app.getAppPath(), commit: b.commit, base })); } catch (e) { return { output: `The live update could not be prepared: ${e.message}. Nothing changed.`, exitCode: 1 }; }
+    try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  live ${b.commit} on ${base}: ${cls.live.join(', ')}\n`); } catch { /* log only */ }
+    onLive({ commit: b.commit, dir });
+    return { output: `Applying ${b.commit} live: only the window changed (${cls.live.join(', ')}). The window reloads from it as soon as no answer is running (after this reply); Duet does not restart and the models stay on. If the new window doesn't load, the previous one comes back by itself.${notes}` };
+  }
+  if (!packaged) return { output: 'This change needs a restart, and this Duet runs from source.', exitCode: -1 };
   // A second apply in the same answer replaces the first (one updater, the newest build).
   if (updaterPid && pidAlive(updaterPid)) { try { process.kill(updaterPid); } catch { /* gone */ } }
   try { beforeApply?.(b); } catch (e) { console.error('before-apply hook failed', e.message); }
   updaterPid = await launchUpdater(distAsar(), b.commit);
   if (!(await updaterAlive(updaterPid))) { updaterPid = 0; return { output: `The updater stopped straight away, so nothing will be installed. Duet keeps running; see ${logFile()} (and .transcript.txt next to it) and tell the user.`, exitCode: 1 }; }
   scheduleQuit();
-  return { output: `Applying ${b.commit}: when you finish this reply Duet closes, the new version is installed and Duet starts again. If it doesn't come up healthy within 150 s the previous version is restored automatically. After the restart, call duet_self_update with action "status" to see the result.` };
+  return { output: `Applying ${b.commit}: when you finish this reply Duet closes, the new version is installed and Duet starts again. If it doesn't come up healthy within 150 s the previous version is restored automatically. After the restart, call duet_self_update with action "status" to see the result.${notes}` };
 }
 
 async function rollback() {
@@ -299,6 +351,12 @@ async function rollback() {
   return { output: 'Rolling back to the previous version: when you finish this reply Duet closes and starts again.' };
 }
 
+/** main reports how a live update went: { ok, commit, reason, rolledBack }. */
+function liveResult({ ok, commit, reason = '', rolledBack = false }) {
+  try { fs.writeFileSync(resultFile(), JSON.stringify({ ok: !!ok, live: true, rolledBack, reason, commit, at: new Date().toISOString().slice(0, 19) })); } catch { /* best effort */ }
+  try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  live ${commit}: ${ok ? 'window reloaded fine' : `failed (${reason})${rolledBack ? ', previous window restored' : ''}`}\n`); } catch { /* log only */ }
+}
+
 /** Duet calls this once its window has loaded: the updater waits for it before calling an update healthy. */
 function markHealthy(version) {
   try { fs.writeFileSync(markerFile(), JSON.stringify({ at: new Date().toISOString(), version })); } catch { /* best-effort */ }
@@ -307,17 +365,18 @@ function markHealthy(version) {
 const TOOL_DEF = {
   name: 'duet_self_update',
   description: 'Change Duet itself (the app you run in). Edit its source under the folder "status" shows (app\\src), then: "build" checks every file, runs the test suites in app\\test (protected: fix the code, never the tests; a failing suite stops the build), commits your change with git and packs a new app.asar; ' +
-    '"apply" installs that build and restarts Duet (it rolls back by itself if the new version does not start); "rollback" restores the previous version; "status" shows changes, commits and the last update result.',
+    '"apply" first checks the change (a line that deletes user data or writes a key into the code holds it) and has the CPU helper model review it (its points come back as notes to check), then installs it: a change to the window only (renderer, phone page) applies live with no restart; anything else restarts Duet (it rolls back by itself if the new version does not start); "rollback" restores the previous version; "status" shows changes, commits and the last update result.',
   parameters: { type: 'object', properties: {
     action: { type: 'string', enum: ['status', 'build', 'apply', 'rollback'] },
     message: { type: 'string', description: 'For build: a one-line description of what you changed (the git commit message)' },
+    reviewed: { type: 'boolean', description: "For apply: the check held this build and the user asked for exactly that change; install anyway" },
   }, required: ['action'] },
 };
 
 async function run(args = {}) {
   try {
     if (args.action === 'build') return await build(args);
-    if (args.action === 'apply') return await apply();
+    if (args.action === 'apply') return await apply({ reviewed: args.reviewed === true || args.reviewed === 'true' });
     if (args.action === 'rollback') return await rollback();
     return await status();
   } catch (e) {
@@ -338,7 +397,7 @@ You can improve the app you run in. Its source is a git repo (duet_self_update "
 2. **Change only what the task needs**, in the existing style, with **edit_file** (exact text replacement; write_file only for new files). Never edit through PowerShell Get-Content/Set-Content or -replace: it breaks UTF-8 and line endings. Don't read whole big files (index.html, main.js, orchestrator.js): find the lines with Select-String -Path <file> -Pattern <text> | Out-String -Width 400, then read_file with offset and limit. New window code goes in its own renderer\\*-ui.js with a <script> tag in index.html.
 3. **Check it before building.** Run the module with node where you can (for example node -e "require('<file>')" for files that don't need Electron), or write a small test script.
 4. **Build:** duet_self_update build with a one-line message. Fix every error it lists and build again.
-5. **Tell the user what will change, then apply:** duet_self_update apply. Duet restarts; your conversation continues afterwards.
+5. **Tell the user what will change, then apply:** duet_self_update apply. It checks the change first (deleting user data or a key in the code holds it) and the CPU helper reviews it: read its notes in the reply and fix real problems with another build. A change to the window only (renderer\\, remote-web\\) applies live: the window reloads and nothing restarts. Anything else restarts Duet; your conversation continues afterwards.
 6. **After the restart:** duet_self_update status shows whether it applied or rolled back. If something is wrong, fix and build again, or use rollback.
 
 Never edit files under C:\\Program Files\\Duet directly; always go through build and apply so every change is in git and can be undone.
@@ -413,4 +472,4 @@ async function autoPush() {
   }
 }
 
-module.exports = { setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };
+module.exports = { installedCommit, liveResult, setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };

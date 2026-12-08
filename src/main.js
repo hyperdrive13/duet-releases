@@ -36,6 +36,11 @@ const { setupQuick } = require('./quick');
 let appQuitting = false; // true once Duet is really quitting (the close button may only hide it to the tray)
 let quick = null;
 let remote = null; // phone remote control (src/remote.js), off until an owner turns it on
+let liveDir; // a live window overlay (src/liveupdate.js): set at start-up, replaced by a live update
+const rendererDir = () => {
+  if (liveDir === undefined) { try { liveDir = require('./liveupdate').activeOverlay({ dataDir: app.getPath('userData'), installed: selfupdate.installedCommit() }); } catch { liveDir = null; } }
+  return liveDir ? path.join(liveDir, 'src', 'renderer') : path.join(__dirname, 'renderer');
+};
 let powerOnLocal = null; // set where the local model's Load is defined; the phone's "Turn on" uses it
 
 // Artifacts are served from their own origin (duet-artifact://<id>/v<N>) into a sandboxed frame;
@@ -322,7 +327,7 @@ function createWindow() {
   win.on('focus', () => win.flashFrame(false));
   // Text size you chose (Ctrl + / Ctrl - / Ctrl 0), kept between sessions.
   win.webContents.on('did-finish-load', () => { const z = Number(store.settings.zoom) || 1; if (z !== 1) win.webContents.setZoomFactor(z); });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(rendererDir(), 'index.html'));
   // Links in answers open in the default browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
@@ -1594,6 +1599,9 @@ app.whenReady().then(async () => {
   handoff.installSkill();
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
   selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, busy: () => running.size > 0, dataDir: app.getPath('userData'), settings: () => store.settings,
+    // The CPU helper reviews every update before it installs; a window-only update reloads the window instead of restarting.
+    review: (messages) => local.askHelper(messages, { maxTokens: 500 }),
+    live: ({ commit, dir }) => { liveWindowUpdate(commit, dir).catch((e) => console.error('live update:', e.message)); },
     // The evaluator's newest run is the baseline the new version is measured against after the restart.
     // Each build is a new version of the "duet" creation; its install result is recorded as a deployment at start-up.
     onBuild: (info) => sharedOf(brain).creations.register({ name: 'duet', kind: 'duet-update', objective: info.message || 'Duet update', source: `app @ ${info.commit}`, status: 'tested', tests: selfupdate.testsGate(info).why, by: 'duet', recovery: 'duet_self_update rollback (restores app.asar.prev)' }),
@@ -1801,7 +1809,7 @@ app.whenReady().then(async () => {
     getWin: () => win, showMain, store, createChat, startTurn, emit,
     releaseModel: async () => { await local.release(); emit({ type: 'local-state' }); },
     localConfigured: () => !!local?.configured(),
-    preload: path.join(__dirname, 'preload.js'), icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+    preload: path.join(__dirname, 'preload.js'), icon: path.join(__dirname, '..', 'build', 'icon.ico'), rendererDir,
   });
   quick.start();
   setupRemote();
@@ -1818,6 +1826,7 @@ function setupRemote() {
   const tail = (t, n) => { t = String(t || ''); return t.length > n ? '…' + t.slice(-n) : t; };
   remote = new Remote({
     dir: path.join(app.getPath('userData'), 'remote'),
+    webDir: () => (liveDir ? path.join(liveDir, 'src', 'remote-web') : null),
     port: Number(store.settings.remotePort) || 8766,
     log: (m) => console.log(m),
     api: {
@@ -1872,6 +1881,54 @@ function setupRemote() {
   });
   ipcMain.handle('remote:pair', () => { if (!remote.server) throw new Error('Turn on remote control first.'); remote.pair(); return info(); });
   ipcMain.handle('remote:revoke', (_e, id) => { remote.revoke(String(id)); return info(); });
+}
+
+/**
+ * A live update: once no answer you are waiting on is running, the window reloads from the new overlay. It must load
+ * and start (Duet's API there, the chat list drawn, no uncaught error); otherwise the window before it comes back.
+ */
+async function liveWindowUpdate(commit, dir) {
+  const userBusy = () => [...running.values()].some((r) => !isBackgroundChat(r.chat));
+  for (let waited = 0; userBusy() && waited < 30 * 60000; waited += 2000) await new Promise((r) => setTimeout(r, 2000));
+  const lu = require('./liveupdate');
+  const before = liveDir;
+  const load = async (base) => {
+    if (!win || win.isDestroyed()) return { ok: false, reason: 'the window is closed' };
+    const errors = [];
+    const onConsole = (e, level, message) => { const lv = e?.level ?? level; const m = String(e?.message ?? message ?? ''); if ((lv === 3 || lv === 'error') && /Uncaught/i.test(m)) errors.push(m.slice(0, 200)); };
+    win.webContents.on('console-message', onConsole);
+    try {
+      const done = new Promise((resolve) => {
+        const t = setTimeout(() => resolve('timeout'), 30000);
+        win.webContents.once('did-finish-load', () => { clearTimeout(t); resolve('loaded'); });
+        win.webContents.once('did-fail-load', (_e, code, desc) => { clearTimeout(t); resolve(`failed: ${desc || code}`); });
+      });
+      win.loadFile(path.join(base ? path.join(base, 'src', 'renderer') : path.join(__dirname, 'renderer'), 'index.html')).catch(() => {});
+      const how = await done;
+      if (how !== 'loaded') return { ok: false, reason: `the window ${how}` };
+      await new Promise((r) => setTimeout(r, 2500));
+      const alive = await win.webContents.executeJavaScript("typeof window.duet === 'object' && !!document.querySelector('#chatList') && typeof selectChat === 'function'", true).catch(() => false);
+      if (!alive) return { ok: false, reason: 'the window loaded but did not start' };
+      if (errors.length) return { ok: false, reason: `errors while starting: ${errors[0]}` };
+      return { ok: true };
+    } finally { win.webContents.removeListener('console-message', onConsole); }
+  };
+  liveDir = dir;
+  const r = await load(dir);
+  if (r.ok) {
+    selfupdate.liveResult({ ok: true, commit });
+    quick?.reset?.();
+  } else {
+    const back = lu.revertOverlay({ dataDir: app.getPath('userData') });
+    liveDir = back && back !== dir ? back : (before && before !== dir ? before : null);
+    await load(liveDir);
+    selfupdate.liveResult({ ok: false, commit, reason: r.reason, rolledBack: true });
+  }
+  try {
+    const f = path.join(app.getPath('userData'), 'self-update.json');
+    const res = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+    emit({ type: 'self-update-result', result: res });
+  } catch { /* shown next start */ }
 }
 
 function showMain() {

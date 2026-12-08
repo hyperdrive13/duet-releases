@@ -73,8 +73,8 @@ function lanAddresses() {
 }
 
 class Remote {
-  constructor({ dir, port = 8766, api, log = () => {}, now = () => Date.now(), discovery = true }) {
-    Object.assign(this, { dir, port: Number(port) || 8766, api, log, now, discovery });
+  constructor({ dir, port = 8766, api, log = () => {}, now = () => Date.now(), discovery = true, webDir = () => null }) {
+    Object.assign(this, { dir, port: Number(port) || 8766, api, log, now, discovery, webDir });
     fs.mkdirSync(dir, { recursive: true });
     this.certFile = path.join(dir, 'remote-cert.json');
     this.devFile = path.join(dir, 'remote-devices.json');
@@ -236,8 +236,9 @@ class Remote {
   }
 
   static(res, p, sec) {
-    const file = path.normalize(path.join(WEB, decodeURIComponent(p)));
-    if (!file.startsWith(WEB + path.sep)) return this.send(res, 404, { error: 'Not found' });
+    const web = this.webDir?.() || WEB; // a live update's phone page, else the installed one
+    const file = path.normalize(path.join(web, decodeURIComponent(p)));
+    if (!file.startsWith(web + path.sep)) return this.send(res, 404, { error: 'Not found' });
     let data;
     try { data = fs.readFileSync(file); } catch { return this.send(res, 404, { error: 'Not found' }); }
     res.writeHead(200, {

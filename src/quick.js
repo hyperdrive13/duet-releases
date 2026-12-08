@@ -9,7 +9,7 @@ const path = require('path');
 const DEFAULT_KEY = 'Control+Alt+D';
 const pretty = (acc) => String(acc || '').replace(/Control/g, 'Ctrl').replace(/\+/g, ' + ');
 
-function setupQuick({ getWin, showMain, store, createChat, startTurn, emit, releaseModel, localConfigured, preload, icon }) {
+function setupQuick({ getWin, showMain, store, createChat, startTurn, emit, releaseModel, localConfigured, preload, icon, rendererDir }) {
   let tray = null, quickWin = null, registered = null, trayHintShown = false;
 
   // ---------- quick-ask window ----------
@@ -21,7 +21,7 @@ function setupQuick({ getWin, showMain, store, createChat, startTurn, emit, rele
       icon, webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
     });
     quickWin.removeMenu();
-    quickWin.loadFile(path.join(__dirname, 'renderer', 'quick.html'));
+    quickWin.loadFile(path.join(rendererDir ? rendererDir() : path.join(__dirname, 'renderer'), 'quick.html'));
     quickWin.on('blur', () => { if (!quickWin.webContents.isDevToolsOpened()) quickWin.hide(); });
     return quickWin;
   }
@@ -119,7 +119,9 @@ function setupQuick({ getWin, showMain, store, createChat, startTurn, emit, rele
     register(store.settings.quickKey || DEFAULT_KEY);
   }
   app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* fine */ } });
-  return { start, openQuick, onWindowClose };
+  // After a live window update the quick box is made again from the new files the next time it opens.
+  function reset() { if (quickWin && !quickWin.isDestroyed()) quickWin.destroy(); quickWin = null; }
+  return { start, openQuick, onWindowClose, reset };
 }
 
 module.exports = { setupQuick, DEFAULT_KEY };

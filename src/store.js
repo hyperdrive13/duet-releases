@@ -160,6 +160,8 @@ class Store {
       helperYieldSec: 120,        // longest a helper request waits for an interactive answer to finish
       duoMode: 'deep',            // duo review: the helper reviews the main model's answer and it revises (off | deep | always)
       duoRounds: 2,               // at most this many review-and-revise rounds
+      updateHelperReview: true,   // the CPU helper reviews every self-update before it installs (its points hold it)
+      updateLive: true,           // a self-update that changes only the window applies live: the window reloads, Duet does not restart
       remoteEnabled: false,       // phone remote control (src/remote.js, Settings → Phone): off until an owner turns it on
       remotePort: 8766,           // its HTTPS port; discovery answers on the next port (UDP)
       backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)

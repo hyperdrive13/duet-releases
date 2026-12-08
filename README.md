@@ -68,7 +68,12 @@ based on Duet v0.2.18.
   - a creator anchor that only you can edit;
   - agents that know about each other.
 - **Self-update.** The local model can edit Duet's own source, build it and install it. Every build passes the full
-  test gate first. A health check runs after each install, and a failed update rolls back automatically.
+  test gate first. Before installing, a fixed check holds any change that deletes your data or writes a key into the
+  code, and the CPU helper model reviews the change (its notes go back to the main model). A health check runs after
+  each install, and a failed update rolls back automatically.
+- **Live updates.** An update that changes only the window (or the phone page) applies while Duet runs: the window
+  reloads, nothing restarts and the models stay on. If the new window doesn't start, the previous one comes back by
+  itself. Changes to the engine still use the quick restart. Both can be switched off under Matrix → Self-update.
 - **Self-evolution** (Evolution panel):
   - The model scores its own answers, writes rules for itself, tunes its settings and queues code changes.
   - Every change is a trial, and it is reverted if the score drops.
@@ -287,8 +292,8 @@ update Duet and run commands for you, and it is also why these protections exist
   - Requests from other web pages are refused (a custom header is required, and CORS preflights and cross-site cookies
     are blocked).
 - **Pair only your own devices, and never expose the port to the internet.** Use a VPN for access away from home.
-- **Self-update** builds only after every test suite passes, health-checks the new version, and rolls back
-  automatically.
+- **Self-update** builds only after every test suite passes, holds changes that delete user data or contain a key,
+  health-checks the new version, and rolls back automatically (a live window update too).
 
 ---
 
