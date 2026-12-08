@@ -13,6 +13,9 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 
+// The engine config may be edited by hand or by a model through PowerShell, which writes a byte-order mark first.
+const readCfg = (f) => JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, ''));
+
 class PolyStrata {
   /** @param {{getSettings: () => object, logDir?: string}} o */
   constructor({ getSettings, logDir }) {
@@ -48,11 +51,11 @@ class PolyStrata {
 
   /** The model's name from the engine config (display_name), for the window. */
   displayName() {
-    try { const j = JSON.parse(fs.readFileSync(this.configFile(), 'utf8')); return String(j.display_name || j.model_name || 'PolyStrata'); } catch { return 'PolyStrata'; }
+    try { const j = readCfg(this.configFile()); return String(j.display_name || j.model_name || 'PolyStrata'); } catch { return 'PolyStrata'; }
   }
   /** Size of the model file the engine runs (the --model argument), in bytes. */
   modelBytes() {
-    try { const j = JSON.parse(fs.readFileSync(this.configFile(), 'utf8')); const i = j.args.indexOf('--model'); return fs.statSync(j.args[i + 1]).size; } catch { return 0; }
+    try { const j = readCfg(this.configFile()); const i = j.args.indexOf('--model'); return fs.statSync(j.args[i + 1]).size; } catch { return 0; }
   }
 
   /** The engine config the run script reads (terminal\strata-*.json named in it). */
@@ -70,7 +73,7 @@ class PolyStrata {
     const f = this.configFile();
     if (!f) return null;
     const s = this.s();
-    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const j = readCfg(f);
     if (!Array.isArray(j.args)) return null;
     const set = (flag, val) => { const i = j.args.indexOf(flag); if (val == null) { if (i >= 0) j.args.splice(i, 2); return; } if (i >= 0) j.args[i + 1] = String(val); else j.args.push(flag, String(val)); };
     const flag = (name, on) => { const i = j.args.indexOf(name); if (on && i < 0) j.args.push(name); if (!on && i >= 0) j.args.splice(i, 1); };
