@@ -41,7 +41,15 @@ function points(text) {
   }
   // The last list in the reply is its conclusion (after "Report:" or a re-check), so a restated list wins.
   const starts = out.map((l, i) => (/^\s*1[.)]/.test(l) ? i : -1)).filter((i) => i >= 0);
-  return (starts.length ? out.slice(starts.at(-1)) : out).slice(0, 5);
+  return (starts.length ? out.slice(starts.at(-1)) : out).filter((l) => !notAProblem(l)).slice(0, 5);
+}
+
+// A small reviewer often lists a check it made and then concludes it was fine, or a wording nitpick it was told to skip.
+function notAProblem(point) {
+  const t = point.replace(/^\s*\d+[.)]\s*/, '');
+  return /(^|[.;:]\s*)(this|it|that|the (result|code|answer|logic)[^.]*) (is|are) (correct|right|fine)[.!]?\s*$/i.test(t) ||
+    /^(no (problems|issues)( found)?|looks (good|correct))\b/i.test(t) ||
+    /\b(slightly|minor (point|issue)|for clarity|nitpick|stylistic|could be clearer|wording)\b/i.test(t);
 }
 
 /** The helper found nothing material to fix. */
@@ -76,7 +84,8 @@ async function exchange({ request, draft, review, revise, rounds = 2, signal, on
     // or one short unnumbered complaint. Long talk without a list found nothing concrete.
     if (!agrees(critique)) {
       const pts = points(critique);
-      critique = pts.length ? pts.join('\n') : critique.length <= 300 ? critique : '';
+      const listed = /^\s*\d+[.)]\s+\S/m.test(critique);   // it made a list, and none of it was a real problem
+      critique = pts.length ? pts.join('\n') : !listed && critique.length <= 300 && !notAProblem(critique) ? critique : '';
     }
     if (!critique || agrees(critique)) { steps.push({ round, critique: 'OK', revised: false }); onStep({ round, phase: 'agreed', steps }); return { text, steps, ended: 'agreed' }; }
     const step = { round, critique, revised: false };

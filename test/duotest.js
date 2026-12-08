@@ -24,8 +24,13 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   const p = duo.points(ramble);
   ok(p.length === 1 && /empty array: sorted/.test(p[0]), 'a review that thinks out loud and then restates its list: only the final list counts');
   ok(duo.points('1. a\n   continued\n2. b').join('|') === '1. a continued|2. b', 'a point that wraps onto the next line stays one point');
+  // Seen live: points that end by saying the answer is right, or that call themselves minor, are not problems.
+  const live = '1. The code lacks a check for empty arrays: mid - 1 is -1.\n2. For length 5, mid is 2, which accesses the third element. This is correct.\n3. It accesses index 1 and index 2. This is correct.\n4. No problems found; the code handles both cases correctly.\n5. The wording is slightly imprecise; it should say "the average".\n6. The result is correct, but state the indices for clarity.';
+  ok(duo.points(live).length === 1 && /empty arrays/.test(duo.points(live)[0]), 'points that confirm the answer, or are minor wording or clarity notes, are dropped');
+  let r = await duo.exchange({ request: 'q', draft: 'a', rounds: 1, review: async () => '1. Index 2 is the middle. This is correct.\n2. Slightly imprecise wording.', revise: async () => { throw new Error('should not revise'); } });
+  ok(r.ended === 'agreed', 'a review whose every point is a confirmation or a nitpick counts as agreement');
   let gotPrompt = '';
-  let r = await duo.exchange({ request: 'q', draft: 'a', rounds: 1, review: async () => 'Let me think. The answer seems right overall, the explanation is clear, '.repeat(8), revise: async (pp) => { gotPrompt = pp; return 'b'; } });
+  r = await duo.exchange({ request: 'q', draft: 'a', rounds: 1, review: async () => 'Let me think. The answer seems right overall, the explanation is clear, '.repeat(8), revise: async (pp) => { gotPrompt = pp; return 'b'; } });
   ok(r.ended === 'agreed' && !gotPrompt, 'long talk with no concrete point does not trigger a revision');
   const earlierSeen = [];
   r = await duo.exchange({ request: 'q', draft: 'a', rounds: 2, review: async (m) => { earlierSeen.push(/earlier review/.test(m[1].content)); return earlierSeen.length === 1 ? '1. x is wrong' : 'OK'; }, revise: async () => 'b' });
