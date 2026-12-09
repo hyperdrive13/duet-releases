@@ -1,0 +1,87 @@
+# Local agent platform: checklist and status
+
+Second owner directive (2026-12-08): turn Duet's local models into a working agent platform. This file is the
+durable checklist; resume from it. Status words as in `LEDGER.md`: **pass** (measured with the real models, evidence
+named), **partial**, **missing**, **blocked** (reason). Unit tests with stub models are labelled *(stub)*.
+
+Rule for this work: extend what exists (toolbox, governance, workers, objectives, galaxy, sandbox, helper, duo),
+do not replace it. Upstream code (Cline, Taste Skill, BugHunter) is installed only after review and owner approval.
+
+## Phase 0: audit (2026-12-08)
+
+Runtime found: PolyStrata 0.1.66 on `http://127.0.0.1:8080/v1` (Qwen3.6-35B-A3B heretic, native MTP, 64K context,
+2 slots, all 10,496 experts in VRAM, 18.7 GiB), CPU helper llama.cpp b12927 on `:8091` (Qwen3.5-4B heretic, 16K, 1 slot).
+Hardware: RTX 3090 24 GB, i9-10900K, 64 GB RAM. Note: 3 memory-type bug checks in 10 days (0x50, 0x1A, 0x50);
+the engine runs a stability-first profile (`../engine-tuning-research.md` in the build root) and heavy load tests wait.
+
+Baseline (2026-12-08, stability profile): generation 151 tok/s, first token 66 ms; 1,423-token prompt 141 tok/s;
+alone 158 tok/s / with one background stream 92 tok/s (`docs/directive/bench.js`, `loadlat.js`).
+Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
+
+| ID | Status | What exists | Gap to close |
+|---|---|---|---|
+| A01 | partial | Chat modes, TurnRunner, local agent loop; 46 suites; inference baseline | Output parity Duet vs engine direct; chat-window regression check |
+| A02 | pass (Gate A) | Native OpenAI tool calls + text fallback parser, schema check, governance guard (`local.js`, `toolbox.js`) | A test driving the real engine through a tool call |
+| A03 | pass (Gate A) | Both runtimes, real GPU model, hidden test 5/5 (below) | Make it a repeatable acceptance run; trim Duet's redundant re-verification |
+| A04 | partial | Helper takes background/quick work, falls back to main on error | Difficulty/uncertainty routing and escalation, routing reasons recorded |
+| A05 | partial | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
+| A06 | partial | create/run/spawn_agent, Workers limits, parent cancel | Step budget default unlimited; narrowing only covers core tools; no nested delegation |
+| A07 | partial | Objectives state machine, restart requeue, replay guard | Record intent before side effects (use `effect()`); milestones required for done; jobs persist |
+| A08 | pass *(unit)* | Emergency stop, turn stop, tool approval, objective pause/cancel | Risk-graded approval; model must not cancel owner objectives |
+| A09 | partial | Memories and skills on disk | Skill review state; restart test |
+| A10 | missing | none | Design/UX role + reviewed Taste skills (Gate C) |
+| A11 | missing | none | Defensive security role + reviewed BugHunter skills (Gate D) |
+| A12 | partial | Protected paths, schema checks, malformed JSON refused, unoffered tools ignored | Workspace path scope; external skill folders auto-listed; skill import unscanned |
+| A13 | partial | Low-integrity sandbox, update test gate, rollback (restart + live window) | Sandbox network/user-file reads; restart rollback unit test |
+| A14 | partial | Galaxy panel sections, Skills tab, e-stop banner | Live agent view, audit list, skill review status, Security Center |
+| A15 | partial | Local mode; governance can deny network | "External off" switch; teachers default to cloud CLIs; test with it off |
+| A16 | pass *(unit + measured)* | Resources.admit, SlotGate, worker queue; loadlat numbers | SlotGate queue bound |
+| A17 | partial | Two equal owners, owner-only hold release, hash-chained audit, PIN | Audit list in UI; dual-owner actions where required |
+| A18 | partial | Forge: sandboxed tools need tests; owner grants full rights; experiments | Route forged tools/skills through experiments + review before promotion |
+
+Also found: autonomy modes (Chat/Assisted/Agent/Autonomous/Development) don't exist as such (pieces: `localTools`
+full/ask/off, evolve, objectivesAuto); no skill manifest registry (SKILL.md with name/description only); after an
+unclean exit the watchdog says it switches the model on, but the engine did not start (seen 2026-12-08 17:01).
+
+## Upstream review (2026-12-08, read only; details with citations in the build root `docs/upstream-cline.md`, `docs/upstream-skills.md`)
+- **Cline**: `@cline/sdk` 0.2.2 (Apache-2.0, Node 22+, 0.x churn) and CLI `cline` 3.0.76 (native Windows binary ~148 MB,
+  `--json` line events, `-c` workspace, `--data-dir`, `--plan`, `--worktree`). Native OpenAI function calling; provider
+  `openai-compatible` with a base URL fits PolyStrata. Risks: `--auto-approve` defaults to true with no command allow
+  list; telemetry on by default (`CLINE_TELEMETRY_DISABLED=1`). Only the 35B model qualifies (64K); not the 4B helper.
+  Plan: CLI subprocess adapter first (process isolation, no Node 22 inside Electron), confined to a Duet-owned
+  workspace and data dir, behind Duet's governance; Duet's own loop stays the default runtime.
+- **Taste Skill** (Leonxlnx/taste-skill, MIT, `952435f`): provenance confirmed. Its Stop hook runs a script every turn
+  and its scripts fetch from the network. Plan: a Duet-written design skill from its references, palettes and type
+  data, no hooks or scripts, MIT notice kept.
+- **Claude-BugHunter** (elementalsouls, MIT code + CC BY 4.0 docs, `5d1c9f3`): no skill reviews your own code; most
+  target external hosts; autopilot scanning; literal prompt-injection strings in `hunt-llm-ai`. Plan: rewrite only
+  triage-validation, evidence-hygiene, the CI-workflow review part of hunt-cicd and the LLM mitigations into defensive
+  skills with attribution; import no commands, MCP servers, scripts or install steps.
+
+## Gate A (2026-12-08, evidence JSON in the build root `docs/gate-a-*.json`; harness `docs/directive/gate-a/gate-a.js`)
+Task: a Node project with a planted bug (parseInt drops decimals, blank lines become NaN). The agent writes report.js,
+runs the given check, sees it fail, fixes parse.js, re-runs; then a hidden test it never saw grades the folder.
+- **Cline 3.0.76** (`gate-a.js cline`), inside Duet's Low-integrity sandbox, provider `openai-compatible` → PolyStrata,
+  telemetry off, state in the run folder: **pass**, 17 s, 10 tool calls: check fails (no report.js), writes report.js,
+  runs it (NaN), fixes parse.js (parseFloat + skip blanks), 4.75, check PASS, hidden 5/5. Earlier runs, kept: one
+  failed on prompt quoting (harness bug); one fixed the bug by reading before running (hidden 4/5, then 5/5 with a
+  clearer spec) — the task now requires running the check before changing parse.js.
+- **Duet's own loop** (`gate-a.js duet`, a real chat in the running Duet, local model, tools on, not sandboxed):
+  **pass**, 166 s, 18 tool calls: check fails ("NaN"), edits parse.js, check PASS, hidden 5/5. Calls 8–17 re-read every
+  file twice (self-check / duo re-verification after the work was done): an efficiency gap to fix.
+- **CPU helper** (`gate-a.js helper`): judges the Cline run's tool timeline as JSON: **pass**, 3 s, outcome and fix match
+  the recorded result. The first try returned nothing in 60 s (thinking on, 200 tokens) and was flagged to escalate;
+  thinking is now off for this call.
+- Cline runs need its `--auto-approve` (default true, no allow list), so it runs only inside the sandbox; the sandbox
+  does not block network or reading unlabelled files (stated limits).
+
+## Plan (in order; each gate before the next)
+1. [x] Upstream review (above)
+2. [x] Gate A with the real GPU model: workspace-scoped agent writes a program, runs it, sees a planted failure,
+       fixes it, an independent test passes; events recorded. Helper completes one bounded task.
+3. [ ] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
+4. [ ] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
+5. [ ] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
+6. [ ] Skill registry (A09/A18): manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
+7. [ ] UI (A14/A17): agent activity, workflow manager, skills manager, Security Center, audit list
+8. [ ] Acceptance run A01–A18 with evidence
