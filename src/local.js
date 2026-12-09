@@ -175,7 +175,9 @@ const TOOL_DEFS = [
     description: 'Change part of an existing text file by replacing an exact piece of text; the rest of the file, its UTF-8 encoding and line endings stay as they are. ' +
       'old_text must match the file exactly and appear only once, unless replace_all is true. ' +
       '(read_file prefixes each line with "N: "; those line numbers are not part of the file text. If you paste them in, edit_file strips them automatically.) ' +
-      'Use this for every change to an existing file instead of rewriting it or editing it through PowerShell.',
+      'Line-range mode: when start_line is given (and end_line too), replace those line numbers (1-based, inclusive) with new_text instead of matching old_text. ' +
+      'If expect is given in line-range mode, the current lines in that range must contain it as a substring or nothing changes and the current lines are returned. ' +
+      'When old_text contains backslashes and fails to match, retry once with each run of doubled backslashes collapsed by half, accepting only a unique match.',
     parameters: {
       type: 'object',
       properties: {
@@ -183,6 +185,9 @@ const TOOL_DEFS = [
         old_text: { type: 'string', description: 'Exact text to replace (include enough surrounding lines to make it unique)' },
         new_text: { type: 'string', description: 'Text to put in its place' },
         replace_all: { type: 'boolean', description: 'Replace every occurrence (default false)' },
+        start_line: { type: 'integer', description: '1-based start line (inclusive) for line-range replace mode' },
+        end_line: { type: 'integer', description: '1-based end line (inclusive) for line-range replace mode' },
+        expect: { type: 'string', description: 'In line-range mode: current lines in [start_line..end_line] must contain this substring, or nothing changes' },
       },
       required: ['path', 'old_text', 'new_text'],
     },
@@ -597,6 +602,30 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       const fix = (s) => (crlf ? String(s ?? '').replace(/\r?\n/g, '\r\n') : String(s ?? '').replace(/\r\n/g, '\n'));
       let oldT = fix(args.old_text);
       let newT = fix(args.new_text);
+      // Line-range mode: replace lines start_line..end_line (1-based, inclusive) with new_text.
+      if (args.start_line != null && args.end_line != null) {
+        const lines = text.split(/\r?\n/);
+        const s = Math.max(1, Math.min(lines.length + 1, Number(args.start_line)));
+        const e = Math.max(0, Math.min(lines.length, Number(args.end_line)));
+        if (s < 1 || e > lines.length || s > e + 1) {
+          return { output: `Line range ${s}-${e} is out of bounds for a ${lines.length}-line file.`, exitCode: 1 };
+        }
+        // If expect is given, the current lines in that range must contain it.
+        if (args.expect != null) {
+          const expectStr = String(args.expect);
+          const rangeLines = lines.slice(s - 1, e);
+          const rangeText = rangeLines.join(crlf ? '\r\n' : '\n');
+          if (!rangeText.includes(expectStr)) {
+            return { output: `expect "${expectStr}" not found in lines ${s}-${e}. Current lines:\n${rangeLines.map((l, i) => `${s + i}: ${l}`).join('\n')}`, exitCode: 1 };
+          }
+        }
+        const before = lines.slice(0, s - 1);
+        const after = lines.slice(e);
+        const newLines = newT.split(/\r?\n/);
+        const out = before.concat(newLines).concat(after).join(crlf ? '\r\n' : '\n');
+        fs.writeFileSync(p, out, 'utf8');
+        return { output: `Replaced lines ${s}-${e} with ${newLines.length} line(s) in ${p}. Around the change:\n${newLines.map((l, i) => `${s + i}: ${l}`).join('\n')}` };
+      }
       // Strip read_file line-number prefixes if every line has one (e.g. "123: ")
       {
         const prefixRe = /^\d+:\s/;
@@ -610,7 +639,15 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
         }
       }
       if (!oldT) return { output: 'old_text is empty: give the exact text to replace. Nothing changed.', exitCode: 1 };
-      const count = text.split(oldT).length - 1;
+      let count = text.split(oldT).length - 1;
+      if (!count) {
+        // Backslash retry: collapse each run of doubled backslashes by half.
+        const oldT2 = oldT.replace(/\\\\+/g, (m) => '\\'.repeat(Math.ceil(m.length / 2)));
+        if (oldT2 !== oldT && text.includes(oldT2)) {
+          oldT = oldT2;
+          count = 1;
+        }
+      }
       if (!count) {
         // Point the model at the closest lines so it can retry without re-reading the whole file.
         const first = (String(args.old_text).split(/\r?\n/).find((x) => x.trim()) || '').trim().slice(0, 40);
