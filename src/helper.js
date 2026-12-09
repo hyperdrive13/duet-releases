@@ -48,8 +48,10 @@ class Helper {
 
   args(modelPath, port) {
     const threads = String(Math.max(1, Number(this.s().helperThreads) || 4));
+    // Reading a prompt is compute-bound and can use more threads than writing (bandwidth-bound) without slowing the main model much.
+    const batch = String(Math.max(Number(threads), Number(this.s().helperThreadsBatch) || 4));
     return ['-m', modelPath, '--host', '127.0.0.1', '--port', String(port), '-ngl', '0', '--device', 'none',
-      '-t', threads, '-tb', threads, '-c', String(this.ctx()), '-np', '1',
+      '-t', threads, '-tb', batch, '-c', String(this.ctx()), '-np', '1',
       '--prio', '-1', '--poll', '0', '--jinja', '--no-webui'];
   }
 

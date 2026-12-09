@@ -110,6 +110,24 @@ function makeTools(d) {
       help: 'Rebuild Duet from its source and restart into it (rolls back if it won\'t start). Actions: status, build --message "…", apply, rollback.',
       run: (a) => d.selfupdate.run({ action: a.action || 'status', message: a.message }),
     },
+    route: {
+      help: 'The local model router (CPU helper or main model, with reasons, escalation and a bounded queue). Actions: status; run --kind classify|summarize|extract|judge|plan|code|debug … --prompt "…" [--max_tokens n] [--risk high].',
+      run: async (a) => {
+        if (!d.router) return { output: 'The router is not loaded.', exitCode: 1 };
+        if ((a.action || 'status') === 'status') {
+          const st = d.router.status();
+          const kinds = Object.entries(st.stats).map(([k, s]) => `${k}: helper ${s.helperOk}/${s.helper}, main ${s.mainOk}/${s.main}`).join('; ') || 'none yet';
+          const last = st.decisions.slice(-10).map((x) => `${new Date(x.at).toISOString().slice(11, 19)} ${x.kind} → ${x.via || '-'}${x.escalated ? ` (escalated: ${x.escalated.reason})` : ''}${x.cancelled ? ' (stopped)' : ''} ${x.ms} ms: ${x.reasons.join('; ')}`);
+          return [`Main model: ${st.running} running, ${st.waiting} waiting (at most ${st.mainLimit} running, ${st.queueLimit} waiting).`, `Outcomes by kind: ${kinds}`, ...last].join('\n');
+        }
+        if (a.action !== 'run') return { output: 'Actions: status, run.', exitCode: 2 };
+        const prompt = String(a.prompt || '').trim();
+        if (!prompt) return { output: 'run needs --prompt.', exitCode: 2 };
+        const r = await d.router.run({ kind: String(a.kind || 'general'), risk: a.risk, maxTokens: num(a.max_tokens, 600), messages: [{ role: 'user', content: prompt }] });
+        const head = `[${r.via || 'none'}${r.escalated ? `, escalated from the helper: ${r.escalated.reason}` : ''}; ${r.route.reasons.join('; ')}; ${r.ms} ms]`;
+        return r.ok ? `${head}\n${r.output}` : { output: `${head}\n${r.error || 'no answer'}`, exitCode: 1 };
+      },
+    },
     evolve: {
       help: 'Self-evolution (rules, settings, code trials). Actions as in the Evolution panel: status, rule --text, setting --key --value, …',
       run: async (a) => { if (!d.evolution) return { output: 'Evolution is not loaded.', exitCode: 1 }; const r = await d.evolution.run(a); if (a.action && a.action !== 'status') d.emit({ type: 'evolve-changed' }); return r; },

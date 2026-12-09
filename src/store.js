@@ -154,6 +154,7 @@ class Store {
       crashRestart: true,         // installed Duet: a watcher starts Duet again after a crash (at most 3 times in 10 minutes)
       helperEnabled: true,        // CPU helper: a small same-family model on the processor takes light background work (src/helper.js)
       helperModel: 'mradermacher/Qwen3.5-4B-heretic-i1-GGUF/Qwen3.5-4B-heretic.i1-Q4_K_M.gguf',
+      helperThreadsBatch: 4,      // threads for reading prompts (at least helperThreads)
       helperThreads: 4,           // more threads did not make it faster and slowed the main model (memory bandwidth)
       helperCtx: 16384,
       helperPort: 8091,

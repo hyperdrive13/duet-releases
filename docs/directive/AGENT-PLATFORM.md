@@ -23,8 +23,8 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | A01 | partial | Chat modes, TurnRunner, local agent loop; 46 suites; inference baseline | Output parity Duet vs engine direct; chat-window regression check |
 | A02 | pass (Gate A) | Native OpenAI tool calls + text fallback parser, schema check, governance guard (`local.js`, `toolbox.js`) | A test driving the real engine through a tool call |
 | A03 | pass (Gate A) | Both runtimes, real GPU model, hidden test 5/5 (below) | Make it a repeatable acceptance run; trim Duet's redundant re-verification |
-| A04 | partial | Helper takes background/quick work, falls back to main on error | Difficulty/uncertainty routing and escalation, routing reasons recorded |
-| A05 | partial | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
+| A04 | pass (Gate B) | Helper takes background/quick work, falls back to main on error | Difficulty/uncertainty routing and escalation, routing reasons recorded |
+| A05 | pass (Gate B) | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
 | A06 | partial | create/run/spawn_agent, Workers limits, parent cancel | Step budget default unlimited; narrowing only covers core tools; no nested delegation |
 | A07 | partial | Objectives state machine, restart requeue, replay guard | Record intent before side effects (use `effect()`); milestones required for done; jobs persist |
 | A08 | pass *(unit)* | Emergency stop, turn stop, tool approval, objective pause/cancel | Risk-graded approval; model must not cancel owner objectives |
@@ -75,11 +75,30 @@ runs the given check, sees it fail, fixes parse.js, re-runs; then a hidden test 
 - Cline runs need its `--auto-approve` (default true, no allow list), so it runs only inside the sandbox; the sandbox
   does not block network or reading unlabelled files (stated limits).
 
+## Gate B (2026-12-08; harness `docs/directive/gate-b/gate-b.js`, evidence `docs/gate-b-*.json` in the build root)
+New `src/router.js` (+ `test/routertest.js`, 20 checks *(stub)*): routes by kind, tools, risk, prompt length, helper
+availability and the helper's measured success per kind, recording reasons; helper answers must pass the task's
+validator, and UNSURE, low confidence, invalid output or an error escalate to the main model with the reason; main-model
+work has a bounded queue (refused at once when full); background tasks ask the resource budget; a signal stops a task
+wherever it is. Wired into Duet (`duetctl route run|status`, stats in the data folder).
+Live run on both engines (one resident copy each): **pass**.
+- Shared task: the helper classified 10 failing-test reports (8/8 correct on the ones with a known answer, ~7 s each);
+  report #9 ("Test failed.") came back at confidence 0.5, escalated, and the main model answered UNSURE; report #10
+  ("exit code 1") the helper labelled env with high confidence — a wrong-confidence miss the validator can't catch.
+  The main model then wrote the fix for the logic bug: passes 4 executed test cases, 0.8 s.
+- Cancellation: a long main-model answer stopped 7 ms after the stop; first token on the next request 233 ms
+  (baseline 295 ms), so the engine was free.
+- Backpressure: 6 main-model tasks at once with 1 running / 2 waiting allowed: 3 completed, 3 refused within 0 ms.
+- Found: the helper's single slot is shared with Duet's own background jobs (first token 104 s while they ran) and
+  it read prompts at ~30 tok/s with 2 threads. Now `helperThreadsBatch` (default 4) sets `-tb` apart from `-t`.
+  Gap: the router doesn't see the helper's queue yet; Duet's background path (`local.chatOnce`) still uses its own
+  helper-or-fallback logic rather than the router.
+
 ## Plan (in order; each gate before the next)
 1. [x] Upstream review (above)
 2. [x] Gate A with the real GPU model: workspace-scoped agent writes a program, runs it, sees a planted failure,
        fixes it, an independent test passes; events recorded. Helper completes one bounded task.
-3. [ ] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
+3. [x] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
 4. [ ] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
 5. [ ] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
 6. [ ] Skill registry (A09/A18): manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)

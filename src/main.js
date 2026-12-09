@@ -1737,10 +1737,17 @@ app.whenReady().then(async () => {
   };
   ipcMain.handle('liveui:set', (_e, { name, on }) => liveUi.set(name, on).then((r) => { if (r?.reloadNeeded) liveUi.reload(); return r; }).catch((e) => ({ ok: false, error: e.message })));
   ipcMain.handle('liveui:list', () => liveUi.list());
+  // The local model router (src/router.js): helper for light work, main model for the rest, with reasons and escalation.
+  const router = new (require('./router').Router)({
+    helper: { usable: () => !!local.helper?.usable?.(), fits: (m, n) => local.helper?.fits?.(m, n) ?? true, ask: (m, o) => local.askHelper(m, o) },
+    main: { ask: async (m, o) => (await local.chatOnce({ messages: m, tools: null, quick: true, pinMain: true, maxTokens: o?.maxTokens, signal: o?.signal })).content },
+    admit: (kind) => resources.admit(kind),
+    mainLimit: 1, queueLimit: 4, statsFile: path.join(app.getPath('userData'), 'router-stats.json'),
+  });
   // duetctl: every model (and you) can drive Duet from a terminal; see ctl.js and ctl-tools.js.
   try {
     ctl = new (require('./ctl').Ctl)({ dataDir: app.getPath('userData'), log: (l) => console.log(l),
-      tools: require('./ctl-tools').makeTools({ liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, providers: require('./providers'), version: () => app.getVersion() }) });
+      tools: require('./ctl-tools').makeTools({ liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, router, providers: require('./providers'), version: () => app.getVersion() }) });
     ctl.install();
     ctl.start().then(() => { brain.ctlAvailable = true; try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ } }).catch((e) => console.error('duetctl server failed', e.message));
   } catch (e) { console.error('duetctl setup failed', e.message); }
