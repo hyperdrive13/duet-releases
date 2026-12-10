@@ -138,7 +138,9 @@ class Objectives {
     const left = o.milestones.filter((x) => !x.done);
     if (ok && left.length && !this.isOwner(by)) throw new Error(`not done yet: ${left.length} milestone(s) open (${left.map((x) => x.text).join('; ').slice(0, 300)}). Checkpoint each one when it is finished, or fail with the reason`);
     o.result = { ok, why: String(why).slice(0, 1000), at: iso() };
+    if (o.state === 'done') return o;
     if (ok) return this.transition(id, 'done', { why });
+    if (o.state === 'failed') return o;
     if (o.retries < o.maxRetries) { o.retries++; return this.transition(id, 'queued', { why: `retry ${o.retries}/${o.maxRetries}: ${why}` }); }
     return this.transition(id, 'failed', { why });
   }
