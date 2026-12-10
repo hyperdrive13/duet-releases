@@ -519,6 +519,45 @@ async function fetchUrl(url, offset = 0) {
 let readGuard = null;
 function setReadGuard(f) { readGuard = typeof f === 'function' ? f : null; }
 
+// PowerShell 5.1 syntax check using the real parser; skips commands > 20 000 chars.
+async function checkPowerShellSyntax(command) {
+  if (command.length > 20000) return { exitCode: 0 };
+  try {
+    const b64 = Buffer.from(command, 'utf8').toString('base64');
+    const script = [
+      '$b64 = "' + b64 + '"',
+      '$cmd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))',
+      '$errs = @()',
+      '$null = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$null, [ref]$errs)',
+      'if ($errs.Count -gt 0) { $errs | ForEach-Object { $_.ToString() } }'
+    ].join('; ');
+    const r = await runPowerShell(script, { timeoutSec: 5 });
+    const output = (r.output || '').trim();
+    if (output) {
+      let hints = '';
+      if (output.includes('??') || /null-coalescing/iu.test(output)) {
+        hints += '\nHint: ?? is PowerShell 7+. Rewrite: $b = if ($null -ne $a) { $a } else { 5 }';
+      }
+      if (output.includes('?.') || /null-conditional/iu.test(output)) {
+        hints += '\nHint: ?. is PowerShell 7+. Rewrite: $x = if ($o) { $o.Count }';
+      }
+      if (output.includes('&&') || /statement-chain/iu.test(output)) {
+        hints += '\nHint: && is PowerShell 7+. Rewrite: A; if ($?) { B }';
+      }
+      if (output.includes('||') || /statement-conditional/iu.test(output)) {
+        hints += '\nHint: || is PowerShell 7+. Rewrite: A; if (-not $?) { B }';
+      }
+      if (/:\s*}/.test(output) && /ternary/iu.test(output)) {
+        hints += '\nHint: ?: ternary is PowerShell 7+. Rewrite with if/else.';
+      }
+      return { exitCode: 1, output };
+    }
+    return { exitCode: 0 };
+  } catch (e) {
+    return { exitCode: 0 };
+  }
+}
+
 async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
   const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
   try {
@@ -528,7 +567,12 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     }
     if (name === 'run_command') {
       const cwd = args.cwd ? abs(args.cwd) : workspace;
-      const r = await runPowerShell(String(args.command || ''), { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
+      const cmd = String(args.command || '');
+      const pre = await checkPowerShellSyntax(cmd);
+      if (pre.exitCode !== 0) {
+        return { exitCode: 1, output: pre.output + '\n[PowerShell 5.1 syntax check failed — command not run]' };
+      }
+      const r = await runPowerShell(cmd, { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
       let output = r.output || '(no output)';
       if (r.exitCode !== 0) {
         // (a) File path errors: suggest similar files in the target directory
@@ -642,7 +686,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       let count = text.split(oldT).length - 1;
       if (!count) {
         // Backslash retry: collapse each run of doubled backslashes by half.
-        const oldT2 = oldT.replace(/\\\\+/g, (m) => '\\'.repeat(Math.ceil(m.length / 2)));
+        const oldT2 = oldT.replace(/\\+/g, (m) => '\\'.repeat(Math.ceil(m.length / 2)));
         if (oldT2 !== oldT && text.includes(oldT2)) {
           oldT = oldT2;
           count = 1;
