@@ -93,8 +93,9 @@ class Evolution {
   }
 
   removeRule(id, why = '') {
-    const r = this.data.rules.find((x) => x.id === id && (x.status === 'trial' || x.status === 'kept'));
+    const r = this.data.rules.find((x) => x.id === id);
     if (!r) throw new Error(`No active rule ${id}.`);
+    if (r.status === 'removed' || r.status === 'reverted') return r;
     r.status = 'removed'; r.endedAt = Date.now(); r.endWhy = why;
     this.log(`rule removed: ${r.text}${why ? ` — ${why}` : ''}`);
     this.save();
@@ -143,6 +144,7 @@ class Evolution {
       this.save();
       return t;
     }
+    if (t && t.status === 'reverted') return t;
     const r = this.data.rules.find((x) => x.id === id);
     if (r && (r.status === 'trial' || r.status === 'kept')) {
       Object.assign(r, { status: 'reverted', endedAt: Date.now(), endWhy: why });
@@ -150,6 +152,7 @@ class Evolution {
       this.save();
       return r;
     }
+    if (r && r.status === 'reverted') return r;
     throw new Error(`Nothing active with id ${id}.`);
   }
 
