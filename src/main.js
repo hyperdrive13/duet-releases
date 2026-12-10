@@ -101,7 +101,7 @@ function runEvolutionCode(force = null) {
   chat.evolution = c.id;
   store.saveChats();
   evolution.codeStarted(c.id, chat.id);
-  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.codePrompt(c), participants: ['local'] });
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.codePrompt(c), participants: ['local'], unattended: !force });
   emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
   return { ...res, chatId: chat.id };
 }
@@ -120,15 +120,17 @@ function runEvolutionReview({ force = false } = {}) {
   chat.evolutionReview = true;
   store.saveChats();
   evolution.reviewStarted(chat.id);
-  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.reviewPrompt(), participants: ['local'] });
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: evolution.reviewPrompt(), participants: ['local'], unattended: !force });
   emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
   return { ...res, chatId: chat.id };
 }
 
 /** Full autonomy: while the model is loaded and you're idle, it builds its queued code changes, then reviews itself. */
 let autonomyBusy = false;
+/** The autonomy mode allows Duet to start work by itself (Autonomous or Development). */
+const backgroundAllowed = () => { try { return require('./modes').allowsBackground(sharedOf(brain).governance.mode()); } catch { return false; } };
 async function autonomyTick() {
-  if (autonomyBusy || !evolution?.autonomous() || running.size || !local?.configured()) return;
+  if (autonomyBusy || !evolution?.autonomous() || running.size || !local?.configured() || !backgroundAllowed()) return;
   autonomyBusy = true;
   try {
     if (!(await local.loaded()).length) return; // only while the model is on; never loads it by itself
@@ -204,7 +206,7 @@ function runObjectiveSession(force = null) {
   chat.objective = o.id;
   store.saveChats();
   try { objs.begin(o.id, { chatId: chat.id }); } catch (e) { emit({ type: 'objectives-changed' }); return force ? { error: e.message } : null; }
-  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: objs.brief(o.id), participants: ['local'] });
+  const res = startTurn({ chatId: chat.id, mode: 'local', rounds: 1, prompt: objs.brief(o.id), participants: ['local'], unattended: !force });
   emit({ type: 'chats-changed', chatId: chat.id, turnId: res.turnId });
   emit({ type: 'objectives-changed' });
   return { ...res, chatId: chat.id };
@@ -213,7 +215,7 @@ let objectiveBusy = false;
 // Curiosity: a scan of Duet's own records (no model); with curiosityAuto 'propose' the best gap becomes one objective a day.
 let curiosityBusy = false;
 async function curiosityTick() {
-  if (curiosityBusy || !brain || running.size) return;
+  if (curiosityBusy || !brain || running.size || !backgroundAllowed()) return;
   curiosityBusy = true;
   try {
     if (!(await admitBackground('curiosity'))) return;
@@ -251,7 +253,7 @@ async function experimentEvalTick() {
   } catch (err) { console.error('experiment evaluation failed', err.message); } finally { expEvalBusy = false; }
 }
 async function objectiveTick() {
-  if (objectiveBusy || store?.settings?.objectivesAuto === false) return;
+  if (objectiveBusy || store?.settings?.objectivesAuto === false || !backgroundAllowed()) return;
   objectiveBusy = true;
   try { if (await idleUp(Number(store.settings.evolveIdleMin) || 10, 'objective')()) runObjectiveSession(); }
   catch (e) { console.error('objective tick failed', e.message); } finally { objectiveBusy = false; }
@@ -734,11 +736,13 @@ function chatFolder(id) { return (store.settings.chatFolders || []).find((f) => 
 function chatProjectDir(chat) { return chat?.projectDir != null ? chat.projectDir : chatFolder(chat?.folderId)?.dir || null; }
 
 /** Starts a message in a chat (from the main window or the quick-ask window). */
-function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null, actor = null }) {
+function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null, actor = null, unattended = false }) {
   {
     const chat = findChat(chatId);
     if (!chat) throw new Error('Chat not found');
     if ([...running.values()].some((r) => r.chat.id === chatId)) throw new Error('This chat is already busy');
+    // Cloud models switched off by an owner: nothing is sent to them, whatever the window asked for.
+    if (!retry && !require('./providers').externalOn() && [mode, ...(participants || [])].some((m) => m && m !== 'local' && require('./providers').byId[m])) throw new Error('Cloud models are switched off by an owner (Galaxy → Governance). Use the local model.');
     // Retrying failed parts of a message: everything comes from the message itself, never from the window.
     if (retry) {
       const turn = chat.turns.find((t) => t.id === retry.turnId);
@@ -787,6 +791,8 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
     });
     // Who is talking (the owner chosen in the window); only a real owner counts. Background turns have none.
     if (!retry) { try { runner.turn.actor = isBackgroundChat(chat) ? null : sharedOf(brain).ownerAuth.actorFor(actor ? String(actor) : null); } catch { runner.turn.actor = null; } }
+    // Started by Duet itself while idle (not by an owner): risky steps are refused and queued, never asked about.
+    runner.turn.unattended = !!unattended;
     running.set(runner.turn.id, runner);
     if (!isBackgroundChat(chat)) lastUserTurnAt = Date.now();
     const bgEnd = isBackgroundChat(chat) ? resources.track(chat.objective ? 'objective' : 'evolution') : null;
@@ -1002,6 +1008,19 @@ function registerRest() {
   });
   // ---- Governance: equal owners, emergency stop, holds, policy, audit ----
   const gov = () => sharedOf(brain).governance;
+  // The mode a Duet without one gets comes from the old tool switch; the project folders are the write scope.
+  try {
+    gov().settings = () => store.settings;
+    require('./providers').setExternalAllowed(() => gov().external());
+    gov().roots = () => [store.workspace, store.settings.projectDir, ...(store.settings.chatFolders || []).map((f) => f.dir)].filter(Boolean);
+  } catch (e) { console.error('governance scope setup failed', e.message); }
+  /** The old tool switch follows the mode, so Assisted asks once (through governance) and Chat declares no tools. */
+  const syncToolSwitch = (mode) => { const v = mode === 'chat' ? 'off' : 'full'; if (store.settings.localTools !== v) store.saveSettings({ localTools: v }); };
+  ipcMain.handle('governance:mode', (_e, by, mode) => { ownerGate(by); gov().setMode(String(by), String(mode)); syncToolSwitch(String(mode)); emit({ type: 'governance-changed' }); emit({ type: 'settings-changed' }); return gov().status(); });
+  ipcMain.handle('governance:external', (_e, by, on) => { ownerGate(by); gov().setExternal(String(by), !!on); emit({ type: 'governance-changed' }); emit({ type: 'settings-changed' }); return gov().status(); });
+  ipcMain.handle('governance:grant', (_e, by, spec) => { ownerGate(by); const g = gov().grant(String(by), spec || {}); emit({ type: 'governance-changed' }); return g; });
+  ipcMain.handle('governance:revoke', (_e, by, id) => { ownerGate(by); gov().revoke(String(by), String(id)); emit({ type: 'governance-changed' }); return gov().status(); });
+  ipcMain.handle('governance:dismiss', (_e, by, id) => { ownerGate(by); gov().dismiss(String(by), String(id)); emit({ type: 'governance-changed' }); return gov().status(); });
   // Owner sign-in: once any owner has a PIN, owner actions need that owner signed in (the emergency stop never does).
   const auth = () => sharedOf(brain).ownerAuth;
   const ownerOk = (by) => {

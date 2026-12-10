@@ -10,6 +10,12 @@
  *                                                       held it releases it (the other owner's release is recorded as agreement)
  *   gov.verify()                                        → { ok, entries, brokenAt? }   the audit chain is intact
  *   gov.attach(toolbox)                                 sets box.guard
+ *   gov.mode() / setMode(by, mode)                      the autonomy mode (src/modes.js); owners only
+ *   gov.grant(by, spec) / revoke(by, id)                durable scoped permissions for risky actions
+ *   gov.pending() / dismiss(by, id)                     risky steps refused in the background, waiting for an owner
+ *
+ * A call the mode says to ask about comes back as { allow: false, ask: { reason, risks }, answer(ok) }: the Toolbox
+ * asks an owner in the chat (and records the answer through answer()); with nobody to ask it is refused.
  *
  * Owners are equal: there is no primary creator. Model actions are attributed to the agent that made them.
  * Protected paths (governance, audit log, credentials, backups, the evaluator) cannot be written by any model tool,
@@ -84,8 +90,11 @@ class Governance {
     this.headFile = path.join(dir, 'audit-head.json');
     this.state = {
       owners: [{ id: 'creator-a', name: 'Creator A', role: 'owner' }, { id: 'creator-b', name: 'Creator B', role: 'owner' }],
-      stopped: null, holds: {}, policy: {},
+      stopped: null, holds: {}, policy: {}, mode: null, grants: [], pending: [],
     };
+    // Set by Duet: its settings (for the mode a Duet without one gets) and the project folders (the workspace scope).
+    this.settings = () => ({});
+    this.roots = () => [];
     try { Object.assign(this.state, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { this.saveState(); }
     this.protectedPaths = [dir, ...protectedPaths].map((p) => path.resolve(p).toLowerCase());
     this.head = this.readHead();
@@ -133,8 +142,58 @@ class Governance {
     return false;
   }
 
+  // ---- cloud models: an owner can switch every external model off (A15); a model cannot switch them back on ----
+  external() { return this.state.external !== false; }
+  setExternal(by, on) {
+    if (!this.isOwner(by)) throw new Error('only an owner can switch cloud models');
+    this.state.external = !!on; this.saveState(); this.audit({ actor: by, action: 'external', detail: on ? 'cloud models allowed' : 'cloud models off' });
+    return this.state.external;
+  }
+
+  // ---- autonomy mode, grants, pending requests (owners only; kept here, where no model tool can write) ----
+  mode() { return this.state.mode || require('./modes').modeFromSettings(this.settings() || {}); }
+  setMode(by, mode) {
+    if (!this.isOwner(by)) throw new Error('only an owner can change the mode');
+    if (!require('./modes').MODES.includes(mode)) throw new Error(`mode must be one of ${require('./modes').MODES.join(', ')}`);
+    const was = this.mode(); this.state.mode = mode; this.saveState(); this.audit({ actor: by, action: 'mode', detail: `${was} → ${mode}` });
+    return mode;
+  }
+  grants() { return (this.state.grants || []).map((g) => ({ ...g })); }
+  grant(by, { cats = [], tool = null, match = null, dir = null, until = null, note = '' } = {}) {
+    if (!this.isOwner(by)) throw new Error('only an owner can grant');
+    cats = [].concat(cats || []).filter((c) => require('./modes').CATS.includes(c));
+    if (!cats.length && !tool) throw new Error('a grant names the risk categories or the tool it covers');
+    if (match) new RegExp(match); // must be a valid pattern
+    const g = { id: `grant-${Date.now().toString(36)}`, cats, tool: tool || null, match: match || null, dir: dir || null, until: until || null, note: String(note).slice(0, 200), by, at: new Date(this.now()).toISOString() };
+    (this.state.grants ||= []).push(g); this.saveState(); this.audit({ actor: by, action: 'grant', detail: JSON.stringify({ cats, tool, match, dir, until }).slice(0, 400) });
+    return g;
+  }
+  revoke(by, id) {
+    if (!this.isOwner(by)) throw new Error('only an owner can revoke');
+    const n = (this.state.grants || []).length; this.state.grants = (this.state.grants || []).filter((g) => g.id !== id);
+    this.saveState(); this.audit({ actor: by, action: 'revoke', detail: id });
+    return this.state.grants.length < n;
+  }
+  pending() { return (this.state.pending || []).map((p) => ({ ...p })); }
+  dismiss(by, id) {
+    if (!this.isOwner(by)) throw new Error('only an owner can do that');
+    this.state.pending = (this.state.pending || []).filter((p) => p.id !== id); this.saveState();
+    this.audit({ actor: by, action: 'pending-dismissed', detail: id });
+  }
+  addPending({ tool, args, reason, risks, actor }) {
+    const list = (this.state.pending ||= []);
+    const brief = digest(args).brief;
+    const same = list.find((p) => p.tool === tool && p.brief === brief);
+    if (same) { same.count = (same.count || 1) + 1; same.last = new Date(this.now()).toISOString(); }
+    else list.push({ id: `req-${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`, tool, brief, reason: String(reason).slice(0, 300), cats: (risks || []).map((r) => r.cat), actor, at: new Date(this.now()).toISOString(), count: 1 });
+    if (list.length > 50) list.splice(0, list.length - 50);
+    this.saveState();
+  }
+  /** The project folders a call may write in without asking: the call's workspace and Duet's project folders. */
+  scopeRoots(workspace) { let r = []; try { r = this.roots() || []; } catch { /* none */ } return [...new Set([workspace, ...r].filter(Boolean).map(String))]; }
+
   /** The decision for one call. Owners' own UI actions don't come through here; model tool calls do. */
-  check({ tool, args = {}, scope = 'head', actor = 'model', provider = null, workspace = null }) {
+  check({ tool, args = {}, scope = 'head', actor = 'model', provider = null, workspace = null, background = false }) {
     const kind = this.kindOf(tool, provider, args);
     let allow = true, reason = '';
     if (this.state.stopped) { allow = false; reason = `emergency stop by ${this.ownerName(this.state.stopped.by)}${this.state.stopped.reason ? `: ${this.state.stopped.reason}` : ''}`; }
@@ -143,8 +202,17 @@ class Governance {
     else if ((tool === 'run_command' || tool === 'job') && actor === 'model' && discardsWork(args.command)) { allow = false; reason = 'it would throw away uncommitted work (git stash, reset --hard, checkout --, restore, clean -f). Commit the changes you want to keep instead (git add, git commit); nobody\'s work in progress is discarded'; }
     else if (this.state.holds[kind]?.length) { const h = this.state.holds[kind][0]; allow = false; reason = `${kind} actions are on hold by ${this.ownerName(h.by)}${h.reason ? `: ${h.reason}` : ''}`; }
     else if (this.state.policy[kind] === 'deny') { allow = false; reason = `${kind} actions are switched off by the owners`; }
-    this.audit({ actor, action: 'tool', tool, kind, scope, decision: allow ? 'allow' : 'deny', reason: reason || undefined, args: digest(args) });
-    return { allow, reason, kind };
+    let ask = null, mode = null;
+    if (allow) {
+      mode = this.mode();
+      const d = require('./modes').decide({ mode, tool, kind, args, workspace, roots: this.scopeRoots(workspace), grants: this.state.grants || [], background });
+      if (d.verdict === 'deny') { allow = false; reason = d.reason; if (d.pending) this.addPending({ tool, args, reason: d.reason, risks: d.risks, actor }); }
+      else if (d.verdict === 'ask') { allow = false; ask = { reason: d.reason, risks: d.risks, mode }; reason = `it needs an owner's approval: ${d.reason}`; }
+      else if (d.reason) reason = d.reason;
+    }
+    const entry = this.audit({ actor, action: 'tool', tool, kind, scope, mode: mode || undefined, decision: ask ? 'ask' : allow ? 'allow' : 'deny', reason: reason || undefined, args: digest(args) });
+    if (!ask) return { allow, reason, kind };
+    return { allow: false, ask, reason, kind, answer: (ok, by = 'owner') => { this.audit({ actor: by, action: 'approval', tool, kind, decision: ok ? 'approved' : 'declined', detail: `for entry ${entry.seq}` }); } };
   }
 
   ownerName(id) { return this.state.owners.find((o) => o.id === id)?.name || id; }
@@ -229,13 +297,13 @@ class Governance {
   attach(box) {
     // Governance must be the first guard (attach it before anything else that guards), so nothing bypasses it.
     // Fail closed: if the check itself crashes, the call is refused.
-    const fn = (name, args, ctx) => { try { return this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace }); } catch (e) { return { allow: false, reason: `governance check failed (${e.message}), so the call was not run` }; } };
+    const fn = (name, args, ctx) => { try { return this.check({ tool: name, args, scope: ctx.scope, actor: ctx.agentName || 'model', provider: ctx.provider, workspace: ctx.workspace, background: !!ctx.background }); } catch (e) { return { allow: false, reason: `governance check failed (${e.message}), so the call was not run` }; } };
     const prev = box.guard;
     box.guard = prev ? (n, a, c) => { const g = fn(n, a, c); return g && !g.allow ? g : prev(n, a, c); } : fn;
     return box;
   }
 
-  status() { return { owners: this.owners(), stopped: this.state.stopped, holds: this.state.holds, policy: this.state.policy, kinds: KINDS, audit: { entries: this.head.seq } }; }
+  status() { return { owners: this.owners(), stopped: this.state.stopped, holds: this.state.holds, policy: this.state.policy, kinds: KINDS, mode: this.mode(), modeSet: !!this.state.mode, external: this.external(), grants: this.grants(), pending: this.pending(), audit: { entries: this.head.seq } }; }
 }
 
 /** The kind of action a call is (what holds and policy act on). */

@@ -22,11 +22,18 @@ const IDS = PROVIDERS.map((p) => p.id);
 const byId = Object.fromEntries(PROVIDERS.map((p) => [p.id, p]));
 const DEFAULT_ENABLED = ['claude', 'gemini', 'local'];
 
-/** The models switched on, in display order (at least one). */
+// Whether cloud models may be used at all (an owner's switch in Governance; Duet sets this at start).
+let externalAllowed = () => true;
+function setExternalAllowed(fn) { externalAllowed = typeof fn === 'function' ? fn : () => true; }
+const isExternal = (id) => id !== 'local';
+function externalOn() { try { return externalAllowed() !== false; } catch { return false; } }
+
+/** The models switched on, in display order (at least one). With cloud models off by an owner, only the local model. */
 function enabledModels(settings = {}) {
   const list = Array.isArray(settings.enabledModels) ? settings.enabledModels.filter((m) => byId[m]) : DEFAULT_ENABLED;
-  const out = IDS.filter((m) => list.includes(m));
-  return out.length ? out : DEFAULT_ENABLED.slice();
+  let out = IDS.filter((m) => list.includes(m));
+  if (!externalOn()) out = out.filter((m) => !isExternal(m));
+  return out.length ? out : (externalOn() ? DEFAULT_ENABLED.slice() : ['local']);
 }
 
 /** How a model connects right now: 'cli', 'api' or 'local'. */
@@ -54,4 +61,4 @@ function publicList() {
   return PROVIDERS.map(({ id, name, maker, via, app, setup, api }) => ({ id, name, maker, via, app, setup, keysUrl: api?.keysUrl || null, keyPrefix: api?.keyPrefix || null }));
 }
 
-module.exports = { PROVIDERS, IDS, byId, DEFAULT_ENABLED, enabledModels, viaOf, modelSetting, publicList, apiBase };
+module.exports = { PROVIDERS, IDS, byId, DEFAULT_ENABLED, enabledModels, setExternalAllowed, externalOn, isExternal, viaOf, modelSetting, publicList, apiBase };

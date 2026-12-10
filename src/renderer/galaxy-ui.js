@@ -370,6 +370,24 @@
       }
       if (a === 'estop') { const why = prompt('Emergency stop: every tool call is refused, running answers and jobs stop. Reason (optional):', ''); if (why === null) return; await api.governance.stop(actor(), why); await load(); return; }
       if (a === 'resume') { await api.governance.resume(actor()); await load(); return; }
+      if (a === 'external') { await api.governance.external(actor(), !gov.external); await load(); return; }
+      if (a === 'revoke') { await api.governance.revoke(actor(), b.dataset.id); await load(); return; }
+      if (a === 'dismiss') { await api.governance.dismiss(actor(), b.dataset.id); await load(); return; }
+      if (a === 'grant') {
+        const p = b.dataset.id ? gov.pending.find((x) => x.id === b.dataset.id) : null;
+        const cats = prompt('Risk categories this grant covers (comma-separated): privileged, destructive, external, credential, permission, install, outside', p ? p.cats.join(', ') : 'privileged');
+        if (cats === null) return;
+        const match = prompt('Only commands or paths matching this pattern (a regular expression; empty = any). Example: ^(adb|fastboot)\\b', '');
+        if (match === null) return;
+        const dir = prompt('Only inside this folder (empty = anywhere):', '');
+        if (dir === null) return;
+        const days = prompt('For how many days (empty = until revoked):', '30');
+        if (days === null) return;
+        const until = Number(days) > 0 ? new Date(Date.now() + Number(days) * 864e5).toISOString() : null;
+        await api.governance.grant(actor(), { cats: cats.split(/[\s,]+/).filter(Boolean), match: match || null, dir: dir || null, until });
+        if (p) await api.governance.dismiss(actor(), p.id);
+        await load(); return;
+      }
       if (a === 'hold') { await api.governance.hold(actor(), b.dataset.kind, ''); await load(); return; }
       if (a === 'release') { const done = await api.governance.release(actor(), b.dataset.kind); if (!done && typeof toast === 'function') toast('Your agreement is recorded; the owner who placed the hold lifts it.'); await load(); return; }
       if (a === 'memrelease') {
@@ -436,12 +454,25 @@
     } catch (err) { if (typeof toast === 'function') toast(String(err.message || err)); else alert(err.message || err); }
   });
 
-  side.addEventListener('change', (e) => {
+  side.addEventListener('change', async (e) => {
+    if (e.target.id === 'gxMode') {
+      try { await api.governance.mode(actor(), e.target.value); await load(); }
+      catch (err) { if (typeof toast === 'function') toast(String(err.message || err)); else alert(err.message || err); await load(); }
+      return;
+    }
     if (e.target.id !== 'gxActor') return;
     if (au?.required && e.target.value !== au.signedIn) { pinMode = { kind: 'unlock', owner: e.target.value }; renderSide(); setTimeout(() => side.querySelector('#gxPin')?.focus(), 0); return; }
     localStorage.setItem('duetActor', e.target.value); renderSide();
   });
 
+  const MODES = [['chat', 'Chat'], ['assisted', 'Assisted'], ['agent', 'Agent'], ['autonomous', 'Autonomous'], ['development', 'Development']];
+  const MODE_HELP = {
+    chat: 'Conversation only: no tools except reading memory.',
+    assisted: 'Reads freely; every change, command or network call asks first.',
+    agent: 'Works inside the project folders; risky or outside actions ask; Duet starts no work by itself.',
+    autonomous: 'As Agent, and objectives and self-evolution continue while you are away; risky steps then wait for an owner.',
+    development: 'As Autonomous, plus changing Duet itself and writing outside the project folders.',
+  };
   const KIND_LABEL = { exec: 'Commands', write: 'File writes', network: 'Network', self: 'Self-update', forge: 'Forging', agents: 'Agents' };
   const ownerName = (id) => gov?.owners.find((o) => o.id === id)?.name || id;
   function objectivesHtml() {
@@ -573,6 +604,12 @@
       ${authHtml(me)}
       ${st ? `<p class="gx-stopped">Stopped by ${escH(ownerName(st.by))}${st.reason ? `: ${escH(st.reason)}` : ''}</p><div class="gx-actions"><button type="button" data-gx="resume">Resume</button></div>`
         : '<div class="gx-actions"><button type="button" class="danger gx-estop" data-gx="estop" title="Refuse every tool call, stop running answers and jobs">Emergency stop</button></div>'}
+      <p class="ho-muted">Autonomy mode: <select id="gxMode">${MODES.map(([k, label]) => `<option value="${k}" ${gov.mode === k ? 'selected' : ''}>${label}</option>`).join('')}</select>${gov.modeSet ? '' : ' <i>(from the old tool switch until an owner picks one)</i>'}</p>
+      <p class="ho-muted">${escH(MODE_HELP[gov.mode] || '')} Risky actions (flashing, admin changes, recursive deletes, pushing or sending, credentials, permissions, system installs) always need an owner: a yes in the chat, or a grant.</p>
+      <p class="ho-muted">Cloud models (Claude, Gemini, ChatGPT, Grok): <b>${gov.external ? 'allowed' : 'off'}</b> <button type="button" class="ghost-link" data-gx="external">${gov.external ? 'Switch off' : 'Allow'}</button>${gov.external ? '' : ' · everything runs on the local models; nothing is sent to a cloud model.'}</p>
+      <p class="ho-muted">Grants: ${(gov.grants || []).length ? '' : 'none. '}<button type="button" class="ghost-link" data-gx="grant">Add a grant</button></p>
+      ${(gov.grants || []).length ? `<ul class="gx-list">${gov.grants.map((g) => `<li>${escH(g.cats.join(', ') || g.tool)}${g.match ? ` matching <code>${escH(g.match)}</code>` : ''}${g.dir ? ` in <code>${escH(g.dir)}</code>` : ''}${g.until ? ` until ${escH(g.until.slice(0, 10))}` : ''} · by ${escH(ownerName(g.by))} <button type="button" class="ghost-link" data-gx="revoke" data-id="${escH(g.id)}">revoke</button></li>`).join('')}</ul>` : ''}
+      ${(gov.pending || []).length ? `<p class="ho-muted">Waiting for an owner (refused while nobody was here):</p><ul class="gx-list">${gov.pending.map((p) => `<li><code>${escH(p.tool)}</code> ${escH(p.brief)} · ${escH(p.reason)}${p.count > 1 ? ` (×${p.count})` : ''} <button type="button" class="ghost-link" data-gx="grant" data-id="${escH(p.id)}">grant like this</button> <button type="button" class="ghost-link" data-gx="dismiss" data-id="${escH(p.id)}">dismiss</button></li>`).join('')}</ul>` : ''}
       <p class="ho-muted">Hold a kind of action:</p><div class="gx-holds">${holds}</div>
       <p class="ho-muted">Audit log: ${gov.audit.entries} entries, hash-chained. <button type="button" class="ghost-link" data-gx="verify">Verify</button> ${check}</p>
       <p class="ho-muted">Forged tools: ${gov.sandbox ? 'sandboxed (Low integrity, no admin, Duet private data unreadable)' : 'sandbox not available on this system'}.</p>`;

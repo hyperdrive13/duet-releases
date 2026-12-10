@@ -71,7 +71,7 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   const parent = ['read_file', 'list_dir', 'search_memory'];
   const fake = {
     brain, useBrain: false, settings: { subAgentSteps: 0 }, turn: { id: 't' }, chat: { id: 'c' }, abort: new AbortController(),
-    activity: () => ({ end() {} }), emit() {}, recordUsage() {},
+    activity: () => ({ end() {} }), emit() {}, recordUsage() {}, askCtx: () => ({}),
     toolbox: () => ({ for: (scope, ctx) => { if (scope === 'agent') seen = { ...ctx }; return { defs: [], names: () => parent }; } }),
     localRunOptions: () => ({}),
     local: { runAgent: async (opts) => { seen.maxSteps = opts.maxSteps; return { text: 'done', usage: { input: 1, output: 1 }, modelName: 'stub' }; } },

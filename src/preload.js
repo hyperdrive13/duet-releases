@@ -95,6 +95,11 @@ contextBridge.exposeInMainWorld('duet', {
     renameOwner: (by, id, name) => ipcRenderer.invoke('governance:renameOwner', by, id, name),
     verify: () => ipcRenderer.invoke('governance:verify'),
     recent: (n) => ipcRenderer.invoke('governance:recent', n),
+    mode: (by, mode) => ipcRenderer.invoke('governance:mode', by, mode),
+    external: (by, on) => ipcRenderer.invoke('governance:external', by, on),
+    grant: (by, spec) => ipcRenderer.invoke('governance:grant', by, spec),
+    revoke: (by, id) => ipcRenderer.invoke('governance:revoke', by, id),
+    dismiss: (by, id) => ipcRenderer.invoke('governance:dismiss', by, id),
   },
   evolve: {
     status: () => ipcRenderer.invoke('evolve:status'),

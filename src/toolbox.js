@@ -79,7 +79,14 @@ class Toolbox {
         if (this.guard) {
           const g = this.guard(name, args || {}, { ...ctx, ...call, scope, provider: p.id });
           if (g?.replay) return { ...g.replay, replayed: true };
-          if (g && !g.allow) return { output: `Blocked: ${g.reason}.`, exitCode: -1, blocked: true };
+          if (g?.ask) {
+            // The mode says an owner decides: ask in the chat, or refuse when nobody is there to ask.
+            const approve = call.approve || ctx.approve;
+            let yes = false;
+            if (approve) { try { yes = !!(await approve({ id: call.id || `${Date.now().toString(36)}`, name, args: { ...args, why: g.ask.reason } })); } catch { yes = false; } }
+            try { g.answer?.(yes, ctx.actor || 'owner'); } catch { /* audit only */ }
+            if (!yes) return { output: approve ? `Not run: an owner declined it (${g.ask.reason}).` : `Blocked: ${g.reason}. Nobody was asked (no one to approve here).`, exitCode: -1, blocked: true, declined: !!approve };
+          } else if (g && !g.allow) return { output: `Blocked: ${g.reason}.`, exitCode: -1, blocked: true };
         }
         const t0 = Date.now();
         let r;

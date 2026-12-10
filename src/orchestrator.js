@@ -812,8 +812,18 @@ class TurnRunner {
         this.send('tool', { entryId: entry.id, tool: tt });
       },
       approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal) : null,
-      toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName, actor: agentName ? null : this.turn?.actor || null }),
+      toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName, actor: agentName ? null : this.turn?.actor || null, ...this.askCtx(entry) }),
     };
+  }
+
+  /**
+   * How governance reaches an owner for this turn: the chat's approval prompt, or nobody when Duet started the turn
+   * by itself (then a risky step is refused and queued for an owner instead of waiting on a prompt no one sees).
+   */
+  askCtx(entry) {
+    const background = !!this.turn?.unattended;
+    const approve = !background && this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry?.id, ...call }, this.abort.signal) : null;
+    return { background, approve };
   }
 
   /** Runs the agent tools the local model calls. */
@@ -876,7 +886,7 @@ class TurnRunner {
 
       const prompt = (strand ? strand.registryTable(label) : '') + task;
       const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), ...(lease ? { signal: lease.signal } : {}), system, prompt, maxSteps: steps,
-        toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: tools, alsoAllow: WORKER_EXTRAS }) });
+        toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: tools, alsoAllow: WORKER_EXTRAS, ...this.askCtx(entry) }) });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }

@@ -27,14 +27,14 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | A05 | pass (Gate B) | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
 | A06 | pass (workflows) | create/run/spawn_agent, Workers limits, parent cancel, 25-step default, narrowing across all providers | Nested delegation stays off (workers have no agent tools) |
 | A07 | pass (workflows) | Objectives state machine, restart requeue, intent-before-effect, uncertain calls, milestones before done, jobs outlive Duet | Live restart of the real Duet not yet exercised (unit + real-process tests only) |
-| A08 | pass *(unit)* | Emergency stop, turn stop, tool approval, objective pause/cancel | Risk-graded approval; model must not cancel owner objectives |
+| A08 | pass *(unit)* | Emergency stop, turn stop, risk-graded approval (ask in chat, refuse unattended), owner-only objective control | Live approval prompt in the installed Duet not yet clicked through |
 | A09 | partial | Memories and skills on disk | Skill review state; restart test |
 | A10 | missing | none | Design/UX role + reviewed Taste skills (Gate C) |
 | A11 | missing | none | Defensive security role + reviewed BugHunter skills (Gate D) |
-| A12 | partial | Protected paths, schema checks, malformed JSON refused, unoffered tools ignored | Workspace path scope; external skill folders auto-listed; skill import unscanned |
+| A12 | pass *(unit)* | Protected paths, schema checks, malformed JSON refused, unoffered tools ignored, project-folder write scope, risk classifier | Shell commands are judged by pattern (best effort); skill import scanning is the skills phase |
 | A13 | partial | Low-integrity sandbox, update test gate, rollback (restart + live window) | Sandbox network/user-file reads; restart rollback unit test |
 | A14 | partial | Galaxy panel sections, Skills tab, e-stop banner | Live agent view, audit list, skill review status, Security Center |
-| A15 | partial | Local mode; governance can deny network | "External off" switch; teachers default to cloud CLIs; test with it off |
+| A15 | pass *(unit)* | Owner-only "cloud models off" switch in Governance: only the local model, retries and teachers included; fails closed | Full local workflow with it off not yet run end to end in the installed Duet |
 | A16 | pass *(unit + measured)* | Resources.admit, SlotGate, worker queue; loadlat numbers | SlotGate queue bound |
 | A17 | partial | Two equal owners, owner-only hold release, hash-chained audit, PIN | Audit list in UI; dual-owner actions where required |
 | A18 | partial | Forge: sandboxed tools need tests; owner grants full rights; experiments | Route forged tools/skills through experiments + review before promotion |
@@ -107,13 +107,32 @@ Live run on both engines (one resident copy each): **pass**.
   output to their log and write their exit code to a file, so a restart neither kills them nor loses the result.
 - Gap: not yet exercised by restarting the installed Duet mid-objective (needs an install).
 
+## Modes, scope and cloud switch (2026-12-10; `src/modes.js`, `test/modestest.js`, 58 checks)
+- Five modes, chosen by an owner in Galaxy → Governance and kept in governance state (no model tool can write it):
+  Chat (no tools but memory), Assisted (reads run, everything else asks), Agent (routine work inside the project
+  folders runs; Duet starts nothing by itself), Autonomous (as Agent, plus objectives/evolution/curiosity in the
+  background), Development (as Autonomous, plus Duet's own code and writes outside the project folders).
+  A Duet that never picked one keeps what its old tool switch did (full → Development, ask → Assisted, off → Chat).
+- Risk categories need an owner in every mode: privileged (flashing, disks, registry, services, elevation),
+  destructive (recursive deletes, force push, history rewrite, dropping data), external (push, publish, email,
+  sending data), credential, permission (ACLs, policy, firewall, accounts), install (system-wide), and writes
+  outside the project folders. In a chat the owner gets the approval prompt with the reason; in a turn Duet started
+  by itself the step is refused and listed as a request ("grant like this" / dismiss). Approvals and refusals are
+  in the audit chain.
+- Durable grants: categories or a tool, optionally a pattern, a folder and an end date (e.g. privileged commands
+  matching ^(adb|fastboot) for 30 days). Owners add and revoke them; a model cannot.
+- Cloud models off (A15): one owner switch; enabledModels then returns only the local model, new and retried
+  cloud turns are refused, teachers stop; if the check fails, cloud stays off.
+- Limits: commands are classified by pattern, so an obfuscated command can slip past (the sandbox and protected
+  paths remain the hard boundaries); not yet exercised in the installed Duet.
+
 ## Plan (in order; each gate before the next)
 1. [x] Upstream review (above)
 2. [x] Gate A with the real GPU model: workspace-scoped agent writes a program, runs it, sees a planted failure,
        fixes it, an independent test passes; events recorded. Helper completes one bounded task.
 3. [x] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
 4. [x] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
-5. [ ] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
+5. [x] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
 6. [ ] Skill registry (A09/A18): manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
 7. [ ] UI (A14/A17): agent activity, workflow manager, skills manager, Security Center, audit list
 8. [ ] Acceptance run A01–A18 with evidence

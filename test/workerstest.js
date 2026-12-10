@@ -86,7 +86,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let mode = 'ok';
     const fake = {
       brain, useBrain: false, settings: { workerMaxPerTurn: 2, workerMinutes: 0.003 }, turn: { id: 'turn-1' }, chat: { id: 'c' }, abort: new AbortController(),
-      activity: () => ({ end() {} }), emit() {}, recordUsage() {}, toolbox: () => ({ for: () => ({ defs: [], names: () => ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] }) }),
+      activity: () => ({ end() {} }), emit() {}, recordUsage() {}, askCtx: () => ({}), toolbox: () => ({ for: () => ({ defs: [], names: () => ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] }) }),
       localRunOptions: () => ({ signal: fake.abort.signal }),
       local: { runAgent: async ({ signal }) => {
         if (mode === 'slow') await new Promise((res, rej) => { const tm = setTimeout(res, 2000); signal.addEventListener('abort', () => { clearTimeout(tm); rej(new Error('aborted')); }); });
