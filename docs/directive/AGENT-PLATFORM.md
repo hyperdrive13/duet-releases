@@ -25,8 +25,8 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | A03 | pass (Gate A) | Both runtimes, real GPU model, hidden test 5/5 (below) | Make it a repeatable acceptance run; trim Duet's redundant re-verification |
 | A04 | pass (Gate B) | Helper takes background/quick work, falls back to main on error | Difficulty/uncertainty routing and escalation, routing reasons recorded |
 | A05 | pass (Gate B) | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
-| A06 | partial | create/run/spawn_agent, Workers limits, parent cancel | Step budget default unlimited; narrowing only covers core tools; no nested delegation |
-| A07 | partial | Objectives state machine, restart requeue, replay guard | Record intent before side effects (use `effect()`); milestones required for done; jobs persist |
+| A06 | pass (workflows) | create/run/spawn_agent, Workers limits, parent cancel, 25-step default, narrowing across all providers | Nested delegation stays off (workers have no agent tools) |
+| A07 | pass (workflows) | Objectives state machine, restart requeue, intent-before-effect, uncertain calls, milestones before done, jobs outlive Duet | Live restart of the real Duet not yet exercised (unit + real-process tests only) |
 | A08 | pass *(unit)* | Emergency stop, turn stop, tool approval, objective pause/cancel | Risk-graded approval; model must not cancel owner objectives |
 | A09 | partial | Memories and skills on disk | Skill review state; restart test |
 | A10 | missing | none | Design/UX role + reviewed Taste skills (Gate C) |
@@ -94,12 +94,25 @@ Live run on both engines (one resident copy each): **pass**.
   Gap: the router doesn't see the helper's queue yet; Duet's background path (`local.chatOnce`) still uses its own
   helper-or-fallback logic rather than the router.
 
+## Workflows (2026-12-10; `test/workflowtest.js`, 22 checks, with real PowerShell/WMI processes for jobs)
+- Intent before effect: a side-effecting tool call inside an objective is written to disk as intent before it runs.
+  After a restart a call left at intent is uncertain: the brief lists it, and the identical call is not repeated
+  blindly the first time (the model is told to check whether it happened); done calls are replayed in later sessions.
+- Done needs every milestone ticked (an owner can still close it); failing is always allowed and retries.
+- An objective an owner created or approved can be paused, resumed or cancelled only by an owner.
+- Sub-agents get only the tools their parent answer has (all providers, not just the built-in tools), plus read-only
+  memory/mailbox tools, and always a step budget (`subAgentSteps`, or 25 when it is 0); a worker whose tools the
+  parent lacks is not started.
+- Background jobs run as their own script started through WMI (parent WmiPrvSE, outside Duet's job object), append
+  output to their log and write their exit code to a file, so a restart neither kills them nor loses the result.
+- Gap: not yet exercised by restarting the installed Duet mid-objective (needs an install).
+
 ## Plan (in order; each gate before the next)
 1. [x] Upstream review (above)
 2. [x] Gate A with the real GPU model: workspace-scoped agent writes a program, runs it, sees a planted failure,
        fixes it, an independent test passes; events recorded. Helper completes one bounded task.
 3. [x] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
-4. [ ] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
+4. [x] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
 5. [ ] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
 6. [ ] Skill registry (A09/A18): manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
 7. [ ] UI (A14/A17): agent activity, workflow manager, skills manager, Security Center, audit list

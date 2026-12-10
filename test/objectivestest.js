@@ -72,6 +72,8 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   gv.resume('creator-a');
 
   // budget and finishing
+  ok(throws(() => o.finish(a.id, { ok: true, why: 'installed' })) && o.get(a.id).state === 'running', 'a model cannot finish an objective while milestones are open');
+  o.checkpoint(a.id, { milestone: 'build' }); o.checkpoint(a.id, { milestone: 'install' });
   o.finish(a.id, { ok: true, why: 'installed' });
   ok(o.get(a.id).state === 'done', 'finish: done');
   ok(o.next().id === dep.id, 'its dependent is now runnable');
@@ -97,6 +99,9 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   o.begin(mine.id, { chatId: 'c5' });
   out = await t.run('objective', { action: 'checkpoint', milestone: 'read docs', note: 'docs read' }, { chatId: 'c5' });
   ok(o.get(mine.id).milestones[0].done && /checkpoint/i.test(out.output), 'checkpoint from inside its session (objective found by chat)');
+  out = await t.run('objective', { action: 'done', note: 'sniffed the bus' }, { chatId: 'c5' });
+  ok(out.exitCode === 1 && /not done yet/.test(out.output) && o.get(mine.id).state === 'running', 'done is refused while a milestone is open');
+  await t.run('objective', { action: 'checkpoint', milestone: 'sniff', note: 'bus sniffed' }, { chatId: 'c5' });
   out = await t.run('objective', { action: 'done', note: 'sniffed the bus' }, { chatId: 'c5' });
   ok(o.get(mine.id).state === 'done', 'done from inside its session');
 

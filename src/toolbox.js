@@ -56,6 +56,8 @@ class Toolbox {
       try { list = p.defs(scope, ctx) || []; } catch (e) { console.error(`tools ${p.id}:`, e.message); }
       for (const d of list) {
         if (!d?.name || owner.has(d.name)) continue;
+        // A worker's own tool list (ctx.allow) narrows every provider; ctx.alsoAllow adds read-only helpers (memory search, mailbox).
+        if (Array.isArray(ctx.allow) && !ctx.allow.includes(d.name) && !(ctx.alsoAllow || []).includes(d.name)) continue;
         owner.set(d.name, p);
         defs.push(d);
       }

@@ -26,7 +26,8 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   const extra = headToolDefsFor(null, null).map((d) => d.name);
   ok(!extra.includes('run_command') && extra.includes('job'), 'headToolDefsFor = toolbox minus core');
   const agentSet = buildToolbox({ brain: null }).for('agent', { allow: ['read_file'] }).names();
-  ok(agentSet.includes('read_file') && !agentSet.includes('run_command') && agentSet.includes('job'), 'allow narrows only built-in tools for sub-agents');
+  ok(agentSet.includes('read_file') && !agentSet.includes('run_command') && !agentSet.includes('job'), 'allow narrows every provider for sub-agents (no job tool unless listed)');
+  ok(buildToolbox({ brain: null }).for('agent', { allow: ['read_file'], alsoAllow: ['job'] }).names().includes('job'), 'alsoAllow adds named extras to a narrowed set');
 
   // Plans
   const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'plans-'));

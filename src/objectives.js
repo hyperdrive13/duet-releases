@@ -47,6 +47,8 @@ class Objectives {
         o.state = 'queued';
         o.checkpoints.push({ at: iso(), note: `interrupted (Duet stopped during session ${o.sessions}); resuming from the last checkpoint` });
       }
+      // A side-effecting call that had started but not finished when Duet stopped may or may not have happened.
+      for (const c of Object.values(o.calls || {})) if (c.state === 'intent') { c.state = 'uncertain'; c.at = iso(); }
     }
     this.save();
   }
@@ -85,10 +87,12 @@ class Objectives {
     return o;
   }
   ownerOnly(by) { if (!this.isOwner(by)) throw new Error('only an owner can do that'); }
-  approve(id, by) { this.ownerOnly(by); return this.transition(id, 'queued', { by, why: 'approved' }); }
-  pause(id, by) { return this.transition(id, 'paused', { by }); }
-  resume(id, by) { return this.transition(id, 'queued', { by }); }
-  cancel(id, by) { return this.transition(id, 'cancelled', { by }); }
+  approve(id, by) { this.ownerOnly(by); this.must(id).approvedBy = by; return this.transition(id, 'queued', { by, why: 'approved' }); }
+  /** An objective an owner created or approved stays theirs: a model can pause, resume or cancel only its own. */
+  mayControl(id, by) { const o = this.must(id); if (!this.isOwner(by) && (this.isOwner(o.by) || o.approvedBy)) throw new Error(`"${o.title}" belongs to an owner; only an owner can pause, resume or cancel it`); }
+  pause(id, by) { this.mayControl(id, by); return this.transition(id, 'paused', { by }); }
+  resume(id, by) { this.mayControl(id, by); return this.transition(id, 'queued', { by }); }
+  cancel(id, by) { this.mayControl(id, by); return this.transition(id, 'cancelled', { by }); }
 
   /** The runnable objective with the highest priority (oldest first on ties). Dependencies that failed block it. */
   next() {
@@ -129,8 +133,10 @@ class Objectives {
     return o;
   }
 
-  finish(id, { ok = true, why = '' } = {}) {
+  finish(id, { ok = true, why = '', by = 'model' } = {}) {
     const o = this.must(id);
+    const left = o.milestones.filter((x) => !x.done);
+    if (ok && left.length && !this.isOwner(by)) throw new Error(`not done yet: ${left.length} milestone(s) open (${left.map((x) => x.text).join('; ').slice(0, 300)}). Checkpoint each one when it is finished, or fail with the reason`);
     o.result = { ok, why: String(why).slice(0, 1000), at: iso() };
     if (ok) return this.transition(id, 'done', { why });
     if (o.retries < o.maxRetries) { o.retries++; return this.transition(id, 'queued', { why: `retry ${o.retries}/${o.maxRetries}: ${why}` }); }
@@ -171,14 +177,22 @@ class Objectives {
     box.addGuard((name, args, ctx) => {
       const o = this.forChat(ctx.chatId);
       if (!o || !SIDE_EFFECT_TOOLS.has(name)) return { allow: true };
-      const c = o.calls[keyOf(name, args)];
-      if (c && c.session < o.sessions && c.ok) return { replay: { output: `(already done in session ${c.session} of this objective, so not run again; recorded result:)\n${c.output}`, exitCode: 0 } };
+      const key = keyOf(name, args);
+      const c = o.calls[key];
+      if (c && c.state !== 'intent' && c.state !== 'uncertain' && c.session < o.sessions && c.ok) return { replay: { output: `(already done in session ${c.session} of this objective, so not run again; recorded result:)\n${c.output}`, exitCode: 0 } };
+      if (c?.state === 'uncertain' && !c.warned) {
+        // Duet stopped while this exact call ran: it may already have happened. Say so once; the next identical call runs.
+        c.warned = true; this.save();
+        return { replay: { output: `(Duet stopped while this exact ${name} call was running in session ${c.session}, so it may already have happened. Check its effect first, e.g. read the file or look for its output; call it again only if it did not happen.)`, exitCode: 1 } };
+      }
+      // Intent before the side effect: a crash from here on leaves a record, not a silent repeat.
+      o.calls[key] = { tool: name, session: o.sessions, state: 'intent', at: iso() }; this.save();
       return { allow: true };
     });
     box.observers.push(({ name, args, ok, output, ctx }) => {
       const o = this.forChat(ctx?.chatId);
       if (!o || !SIDE_EFFECT_TOOLS.has(name)) return;
-      o.calls[keyOf(name, args)] = { tool: name, session: o.sessions, ok, output: String(output || '').slice(0, 2000), at: iso() };
+      o.calls[keyOf(name, args)] = { tool: name, session: o.sessions, state: 'done', ok, output: String(output || '').slice(0, 2000), at: iso() };
       const keys = Object.keys(o.calls);
       if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete o.calls[k];
       this.save();
@@ -198,6 +212,7 @@ class Objectives {
       o.stop && `Stop if: ${o.stop}`,
       o.milestones.length && `Milestones: ${done.length}/${o.milestones.length} done.\n${o.milestones.map((x) => `${x.done ? '[x]' : '[ ]'} ${x.text}${x.done ? ' (done)' : ''}`).join('\n')}`,
       recent && `Progress so far:\n${recent}`,
+      Object.values(o.calls || {}).some((c) => c.state === 'uncertain') && `Uncertain (Duet stopped while these ran; check before redoing): ${Object.values(o.calls).filter((c) => c.state === 'uncertain').map((c) => `${c.tool} (session ${c.session})`).join(', ')}`,
       left.length ? `Work on the next milestone: ${left[0].text}.` : 'Finish and verify the objective.',
       'Report with the objective tool: checkpoint after each real step (milestone when one is finished), done when the success criteria are verified, fail if it cannot be done (say why). Side effects already done in earlier sessions are replayed, not repeated.',
     ].filter(Boolean).join('\n\n');
@@ -227,11 +242,9 @@ class Objectives {
           case 'list': return { output: self.list().map(line).join('\n') || 'No objectives.' };
           case 'status': return { output: self.brief(cur().id) };
           case 'checkpoint': { const o = self.checkpoint(cur().id, { milestone: a.milestone, note: a.note }); return { output: `Checkpoint saved: ${line(o)}` }; }
-          case 'done': { const o = self.finish(cur().id, { ok: true, why: a.note }); return { output: `Objective done: ${line(o)}` }; }
-          case 'fail': { const o = self.finish(cur().id, { ok: false, why: a.note }); return { output: `Recorded: ${line(o)}` }; }
-          case 'pause': return { output: line(self.pause(cur().id, ctx.agentName || 'model')) };
-          case 'resume': return { output: line(self.resume(cur().id, ctx.agentName || 'model')) };
-          case 'cancel': return { output: line(self.cancel(cur().id, ctx.agentName || 'model')) };
+          case 'done': { let o; try { o = self.finish(cur().id, { ok: true, why: a.note, by: ctx.agentName || 'model' }); } catch (e) { return { output: e.message, exitCode: 1 }; } return { output: `Objective done: ${line(o)}` }; }
+          case 'fail': { const o = self.finish(cur().id, { ok: false, why: a.note, by: ctx.agentName || 'model' }); return { output: `Recorded: ${line(o)}` }; }
+          case 'pause': case 'resume': case 'cancel': { try { return { output: line(self[a.action](cur().id, ctx.agentName || 'model')) }; } catch (e) { return { output: e.message, exitCode: 1 }; } }
           default: return { output: `unknown action ${a.action}`, exitCode: -1 };
         }
       },

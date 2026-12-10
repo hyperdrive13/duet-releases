@@ -42,6 +42,10 @@ function identityLine(brain) {
 }
 /** A step limit from settings: blank = the default, 0 = unlimited. */
 const stepsSetting = (v, def) => (v === '' || v == null || Number.isNaN(Number(v)) ? def : Number(v));
+// Sub-agents always have a step budget: subAgentSteps, or this when it is unset or 0 (an unlimited worker could loop forever).
+const SUB_AGENT_STEPS = 25;
+// Read-only tools every worker keeps on top of its own list: shared memory search and its mailbox.
+const WORKER_EXTRAS = ['search_memory', 'search_episodes', 'memory_history', 'send_message', 'read_messages', 'list_registry'];
 const localName = (brain) => brain?.state?.localIdentity?.name || 'Local';
 
 /**
@@ -844,8 +848,14 @@ class TurnRunner {
     const sh = this.brain ? sharedOf(this.brain) : null;
     const workers = sh?.workers;
     workers?.setLimits({ maxConcurrent: Number(this.settings.workerMaxConcurrent) || 2, maxPerTurn: Number(this.settings.workerMaxPerTurn) || 6 });
-    const budget = { steps: stepsSetting(this.settings.subAgentSteps, 0) || null, minutes: Number(this.settings.workerMinutes) || 20 };
-    const lease = workers ? await workers.acquire({ label, role: def.role || def.name, task, turnId: this.turn.id, parent: localName(this.brain), tools: def.name === 'helper' ? null : def.tools, budget, signal: this.abort.signal }) : null;
+    const steps = stepsSetting(this.settings.subAgentSteps, 0) > 0 ? stepsSetting(this.settings.subAgentSteps, 0) : SUB_AGENT_STEPS;
+    const budget = { steps, minutes: Number(this.settings.workerMinutes) || 20 };
+    // A worker gets only tools its parent (this answer) has: what it asked for, narrowed to the parent's set.
+    const parentTools = this.toolbox().for('head', { chatId: this.chat.id, entry }).names();
+    let tools = require('./workers').Workers.narrow(def.tools?.length ? def.tools : null, parentTools);
+    if (tools.includes('write_file') && !tools.includes('edit_file') && parentTools.includes('edit_file')) tools = [...tools, 'edit_file'];
+    if (!tools.length) return { output: `Worker not started: none of the tools it needs (${(def.tools || []).join(', ')}) are available to this answer.`, exitCode: -1 };
+    const lease = workers ? await workers.acquire({ label, role: def.role || def.name, task, turnId: this.turn.id, parent: localName(this.brain), tools, budget, signal: this.abort.signal }) : null;
     if (lease?.refused) return { output: `Worker not started: ${lease.reason}.`, exitCode: -1 };
     const strategy = def.name === 'helper' ? 'spawn_agent' : `run_agent:${def.name}`;
     const t0 = Date.now();
@@ -858,15 +868,15 @@ class TurnRunner {
         strand ? strand.creatorSection() : '',
         def.role ? `Your role: ${def.role}` : '',
         def.instructions || '',
-        `You can use these tools on this PC: ${def.tools.join(', ')}. Commands run with the user's rights. Work on the task you are given, check your results, ` +
+        `You can use these tools on this PC: ${tools.join(', ')}. Commands run with the user's rights. Work on the task you are given, check your results, ` +
         'and finish with a concise report: what you did, what you found, and anything that needs a decision.',
         this.useBrain ? this.brain.buildContext('local').split('## Memories')[1] ? '## What you know about the user' + this.brain.buildContext('local').split('## Memories')[1] : '' : '',
       ].filter(Boolean).join('\n\n');
       // Sub-agents get the strand's memory search and mailbox (not agent creation), and see the registry.
 
       const prompt = (strand ? strand.registryTable(label) : '') + task;
-      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), ...(lease ? { signal: lease.signal } : {}), system, prompt, maxSteps: stepsSetting(this.settings.subAgentSteps, 0),
-        toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: def.tools && def.name !== 'helper' ? (def.tools.includes('write_file') && !def.tools.includes('edit_file') ? [...def.tools, 'edit_file'] : def.tools) : null }) });
+      const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), ...(lease ? { signal: lease.signal } : {}), system, prompt, maxSteps: steps,
+        toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: tools, alsoAllow: WORKER_EXTRAS }) });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
       if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }

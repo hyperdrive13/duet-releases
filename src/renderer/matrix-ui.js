@@ -28,7 +28,7 @@ const MX_ROWS = [
   ['Model & server', 'releaseOnQuit', 'Unload when Duet closes', 'bool', true, NEXT, 'Frees the GPU when Duet closes.'],
   ['Model & server', 'localTools', 'Tool access', 'select', 'full', NEXT, 'full = acts on its own; ask = you approve each command; off = no tools.', sel('full', 'ask', 'off')],
   ['Agent behaviour', 'agentMaxSteps', 'Tool steps per answer', 'int', 0, NEXT, 'Tool calls the head model may make for one answer. 0 = unlimited (it stops by itself after 15 failures in a row).'],
-  ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 0, NEXT, 'Limit for each agent run. 0 = unlimited.'],
+  ['Agent behaviour', 'subAgentSteps', 'Tool steps per sub-agent', 'int', 0, NEXT, 'Limit for each agent run. 0 = the default of 25 (a worker always has a limit).'],
   ['Tool galaxy', 'galaxyMode', 'How tools are reached', 'select', 'galaxy', NEXT, 'galaxy = a small core orbit is declared and every other tool (and every tool the model forges) is reached through the galaxy tool, so the toolset grows without limit. flat = every tool declared on every request.', sel('galaxy', 'flat')],
   ['Tool galaxy', 'galaxyGrow', 'Grow by itself', 'bool', true, NEXT, 'Every few answers, if tools kept failing or the same steps keep repeating, the model forges a new tool in the background. Self-grown tools nobody uses retire after two weeks.'],
   ['Tool galaxy', 'galaxyGrowEvery', 'Growth check every N answers', 'int', 6, NEXT, 'How often it considers growing a new tool.'],
