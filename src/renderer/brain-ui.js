@@ -135,8 +135,8 @@ async function loadBrainTab() {
   document.querySelectorAll('#brainTabs button[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === brainState.tab));
   const pane = isMemTab(brainState.tab) ? 'memories' : brainState.tab;
   brainDlg.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== pane));
-  const [mems, skills, questions, agents] = await Promise.all([api.brain.memories(), api.brain.skills(), api.brain.questions(), api.brain.agents()]);
-  Object.assign(brainState, { memories: mems, skills, questions, agents });
+  const [mems, skills, questions, agents, reg] = await Promise.all([api.brain.memories(), api.brain.skills(), api.brain.questions(), api.brain.agents(), api.governance.skills().catch(() => null)]);
+  Object.assign(brainState, { memories: mems, skills, questions, agents, reg: reg ? Object.fromEntries(reg.entries.map((e) => [e.id, e])) : {} });
   const count = (f) => mems.filter((m) => fromOf(m) === f).length;
   for (const f of FROM_ORDER) {
     const b = $(`#brainTabs button[data-tab="from:${f}"]`);
@@ -414,6 +414,16 @@ function memItem(m, open) {
 $('#skillSearch').oninput = () => renderSkills();
 $('#skillFilter').onchange = () => renderSkills();
 
+/** The local models' review state of a skill (approved, changed, needs review, rejected), as a badge. */
+const REG_LABEL = { approved: 'local: approved', changed: 'local: changed, needs review', unreviewed: 'local: needs review', rejected: 'local: rejected' };
+function regBadge(id) {
+  const e = brainState.reg?.[id];
+  if (!e || e.hostBound) return '';
+  const by = e.review?.by ? ` by ${e.review.by}` : '';
+  return ` <span class="badge reg-${e.state}" title="${esc(`Local models ${e.state === 'approved' ? `may load this skill (approved${by})` : 'do not load this skill until an owner approves it'}${e.findings?.length ? `. Scan: ${e.findings.length} thing(s) to check` : ''}`)}">${REG_LABEL[e.state] || e.state}</span>`;
+}
+const regActor = () => localStorage.getItem('duetActor') || 'creator-a';
+
 function renderSkills() {
   const list = $('#skillList');
   const q = $('#skillSearch').value.trim().toLowerCase();
@@ -432,7 +442,7 @@ function renderSkills() {
     el.className = 'skill-item';
     el.dataset.id = s.id;
     el.innerHTML =
-      `<div class="skill-main"><div class="skill-name">${sourceDot(s.source)}${esc(s.name)}${s.hostBound ? ' <span class="badge">app-specific</span>' : ''}</div>` +
+      `<div class="skill-main"><div class="skill-name">${sourceDot(s.source)}${esc(s.name)}${s.hostBound ? ' <span class="badge">app-specific</span>' : ''}${regBadge(s.id)}</div>` +
       `<div class="skill-desc" title="${esc(s.description)}">${esc(s.description)}</div></div>` +
       `<div class="skill-toggles">${toggle(s, 'claude')}${toggle(s, 'gemini')}</div>`;
     el.querySelectorAll('.toggle:not(.native)').forEach((b) => (b.onclick = async () => {
@@ -655,6 +665,21 @@ async function renderSkillDetail(item, id) {
   d.innerHTML = `<div class="meta">${esc(s.dir)}${s.files.length ? ' · also contains: ' + esc(s.files.join(', ')) : ''}</div><pre></pre>` +
     (s.editable ? '<div class="actions"><button class="small sd-edit">Edit</button><button class="small danger sd-del">Delete</button></div>' : '');
   d.querySelector('pre').textContent = s.body;
+  const reg = brainState.reg?.[id];
+  if (reg && !reg.hostBound) {
+    const m = reg.manifest || {};
+    const box = document.createElement('div');
+    box.className = 'skill-review';
+    const finds = (reg.findings || []).map((f) => `<li><code>${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ${esc(f.why)}</li>`).join('');
+    box.innerHTML = `<div class="meta">Local models: <b>${esc(REG_LABEL[reg.state] || reg.state)}</b>${reg.review?.by ? ` · reviewed by ${esc(reg.review.by)}${reg.review.at ? ` on ${esc(String(reg.review.at).slice(0, 10))}` : ''}` : ''} · version ${esc(m.version || '0')}${m.license ? ` · licence: ${esc(String(m.license).slice(0, 120))}` : ''}${m.source?.url ? ` · source: ${esc(m.source.url)}${m.source.commit ? ` @ ${esc(String(m.source.commit).slice(0, 10))}` : ''}` : ''} · used ${reg.uses || 0} times</div>` +
+      (finds ? `<div class="meta">Scan (check these before approving):</div><ul class="scan-list">${finds}</ul>` : '<div class="meta">Scan: nothing flagged.</div>') +
+      `<div class="actions">${reg.state === 'approved' ? '<button class="small sr-revoke">Withdraw approval</button>' : '<button class="small sr-approve">Approve for local models</button>'}${reg.state !== 'rejected' ? '<button class="small danger sr-reject">Reject</button>' : ''}</div>`;
+    const act = async (fn, msg) => { try { await fn(); await loadBrainTab(); toast(msg); } catch (err) { toast(String(err.message || err)); } };
+    box.querySelector('.sr-approve')?.addEventListener('click', () => act(() => api.governance.approveSkill(regActor(), id, ''), `Approved ${s.name} for the local models`));
+    box.querySelector('.sr-revoke')?.addEventListener('click', () => act(() => api.governance.revokeSkill(regActor(), id), `Approval withdrawn: ${s.name}`));
+    box.querySelector('.sr-reject')?.addEventListener('click', () => { const why = prompt(`Reject ${s.name}? Reason (optional):`, ''); if (why === null) return; act(() => api.governance.rejectSkill(regActor(), id, why), `Rejected ${s.name}`); });
+    d.appendChild(box);
+  }
   d.querySelector('.sd-edit')?.addEventListener('click', () => { showAddSkill(true, s); $('#skillList').parentElement.scrollTop = 0; });
   d.querySelector('.sd-del')?.addEventListener('click', async () => {
     if (!confirm(`Delete skill "${s.name}"? Both models lose it from the next message.`)) return;

@@ -1,0 +1,17 @@
+{
+  "name": "duet-design-taste",
+  "version": "1.0.0",
+  "role": "design",
+  "description": "Design, build and review Duet UI in its own style, with measured accessibility and contrast checks.",
+  "source": { "url": "https://github.com/Leonxlnx/taste-skill", "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0", "adapted": true },
+  "license": "MIT (adapted rules from Taste Skill, Copyright (c) 2026 Leonxlnx); Duet-specific text is Duet's",
+  "activation": {
+    "keywords": ["ui", "screen", "panel", "dialog", "component", "layout", "design", "css", "style", "accessibility", "contrast", "keyboard", "focus", "responsive", "settings form", "dashboard", "visual review"],
+    "kinds": ["design", "code"]
+  },
+  "allowed_tools": ["read_file", "list_dir", "write_file", "edit_file", "run_command", "plan", "skill"],
+  "scope": "Duet's renderer (src/renderer) and sandbox copies; broad redesigns need an owner's approval",
+  "dependencies": [],
+  "entrypoint": "SKILL.md",
+  "compatibility": { "models": ["local", "helper-review-only", "cline"] }
+}

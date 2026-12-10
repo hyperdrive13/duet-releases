@@ -1,0 +1,17 @@
+{
+  "name": "security-review",
+  "version": "1.0.0",
+  "role": "security",
+  "description": "Defensive review of our own code and local fixtures: find, validate safely, fix, regression-test, record redacted evidence.",
+  "source": { "url": "https://github.com/elementalsouls/Claude-BugHunter", "commit": "5d1c9f319cc0a669ebc2066561b1a08aade72cba", "adapted": true },
+  "license": "Workflow and checklists: Duet. references/triage.md, evidence.md, agent-hardening.md, ci-workflows.md: adapted from Claude-BugHunter by Sachin Sharma, CC BY 4.0, modified",
+  "activation": {
+    "keywords": ["security", "vulnerability", "secure", "auth", "authorization", "access control", "injection", "xss", "path traversal", "secrets", "leak", "ipc", "electron", "dependency", "audit", "ci workflow", "hardening", "threat"],
+    "kinds": ["security", "remediate", "debug"]
+  },
+  "allowed_tools": ["read_file", "list_dir", "write_file", "edit_file", "run_command", "plan", "skill"],
+  "scope": "The owners' own repositories and isolated local fixtures only; no external hosts, no scanning, no credential access",
+  "dependencies": [],
+  "entrypoint": "SKILL.md",
+  "compatibility": { "models": ["local", "cline"] }
+}

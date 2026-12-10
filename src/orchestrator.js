@@ -192,8 +192,10 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
       `${elevated ? '' : 'If a step needs Administrator rights and fails with access denied, say so and suggest restarting Duet with the "Duet (Administrator)" shortcut. '}` +
       'Only stop to ask first before an irreversible step the user did not ask for (for example deleting data or wiping a drive as a side effect). ' +
       "Every command you run is shown live in Duet's terminal.";
-  const skills = useBrain && brain ? brain.listSkills().filter((x) => x.source === 'duet' || x.claude === 'native' || x.gemini === 'native') : [];
-  const skillList = skills.filter((x) => !x.hostBound).slice(0, 80).map((x) => `- ${x.name}: ${String(x.description).replace(/\s+/g, ' ').slice(0, 110)} (instructions: ${x.dir}\\SKILL.md)`).join('\n');
+  // Only skills an owner approved (and unchanged since) are offered; the model loads one with the skill tool.
+  let skills = [];
+  try { skills = useBrain && brain ? sharedOf(brain).skills.entries().filter((x) => x.state === 'approved' && !x.hostBound) : []; } catch { skills = []; }
+  const skillList = skills.slice(0, 60).map((x) => `- ${x.manifest.name}: ${String(x.manifest.description).replace(/\s+/g, ' ').slice(0, 110)}`).join('\n');
   return [
     `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
     brain?.strand ? brain.strand.creatorSection() : '',
@@ -212,7 +214,7 @@ You evolve over time: when you notice a problem in how you work, answer or remem
     'Duet has a Code panel (files, editor, git changes, search, local preview). When you mention a file, write its path in inline code, optionally with :line (for example `src\\main.js:42`); the user can click it to open it there. Files you change reload there live.',
     // The memory snapshot: the same from one message to the next, so the model reuses what it already read.
     useBrain && brain ? (brain.localBriefing ? brain.localBriefing({ noRebase: true }).base : brain.buildContext('local')) : require('./artifacts').ARTIFACT_GUIDE,
-    skillList ? `## Skills you can follow\nRead a skill's instructions with read_file when the task matches it.\n${skillList}` : '',
+    skillList ? `## Skills you can follow\nThese skills were reviewed by the owners. When a task matches one, load it first with the skill tool (action load, name) and follow it; skill search finds the right one.\n${skillList}` : '',
     cfg.tools === 'off' ? '' : agentsSection(brain),
   ].filter(Boolean).join('\n\n');
 }
@@ -1481,6 +1483,8 @@ function sharedOf(brain) {
     const evaluator = make('evaluator', () => new (require('./evaluator').Evaluator)({ dir: evalDir, sandbox: process.platform === 'win32' ? sandboxOk : null }));
     shared.set(dir, { health, ownerAuth, jobs: make('jobs', () => new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') })), plans: make('plans', () => new (require('./plan').Plans)({ dir: path.join(dir, 'plans') })),
       sandbox, governance, evaluator,
+      // Reviewed skills: which ones the local models may load (src/skillreg.js); review state lives with governance.
+      skills: make('skills', () => new (require('./skillreg').SkillRegistry)({ file: path.join(data, 'governance', 'skills.json'), list: () => brain?.listSkills?.() || [], isOwner: (id) => governance.isOwner(id) })),
       // The living blueprint of Duet's own source (only where the source folder exists).
       blueprint: make('blueprint', () => new (require('./blueprint').Blueprint)({ root: srcRoot, cacheFile: path.join(data, 'blueprint.json') })),
       objectives: make('objectives', () => new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) })),
@@ -1551,6 +1555,7 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add({ id: 'ui', defs: () => (brain?.liveUi && brain.liveUi.on() ? [require('./live-ui').TOOL_DEF] : []), run: (n, a) => brain.liveUi.run(a, 'local') });
   box.add({ id: 'artifacts', defs: () => (artifacts ? [require('./artifacts').TOOL_DEF] : []), run: (n, a, ctx) => runner.agentTool(n, a, ctx.entry) });
   box.add(jobs.provider());
+  try { box.add(sharedOf(brain).skills.provider()); } catch { /* registry unavailable: no skill tool */ }
   box.add(plans.provider());
   box.add(creations.provider());
   box.add(blueprint.provider());

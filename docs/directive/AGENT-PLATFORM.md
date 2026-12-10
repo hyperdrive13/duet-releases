@@ -28,16 +28,16 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | A06 | pass (workflows) | create/run/spawn_agent, Workers limits, parent cancel, 25-step default, narrowing across all providers | Nested delegation stays off (workers have no agent tools) |
 | A07 | pass (workflows) | Objectives state machine, restart requeue, intent-before-effect, uncertain calls, milestones before done, jobs outlive Duet | Live restart of the real Duet not yet exercised (unit + real-process tests only) |
 | A08 | pass *(unit)* | Emergency stop, turn stop, risk-graded approval (ask in chat, refuse unattended), owner-only objective control | Live approval prompt in the installed Duet not yet clicked through |
-| A09 | partial | Memories and skills on disk | Skill review state; restart test |
-| A10 | missing | none | Design/UX role + reviewed Taste skills (Gate C) |
-| A11 | missing | none | Defensive security role + reviewed BugHunter skills (Gate D) |
+| A09 | pass *(unit)* | Memories on disk; skill reviews, checksums and activations persist (governance folder) | Restart of the installed Duet not yet exercised |
+| A10 | partial | Reviewed design skill `duet-design-taste` (Taste MIT, adapted, Duet tokens measured), selected for UI tasks | Gate C live run (a real component, measured checks, activation recorded) |
+| A11 | partial | Defensive `security-review` skill (own workflow + CC BY 4.0 adapted triage/evidence/CI/agent-hardening), no offensive content | Gate D live run on a flawed fixture, Security Center record |
 | A12 | pass *(unit)* | Protected paths, schema checks, malformed JSON refused, unoffered tools ignored, project-folder write scope, risk classifier | Shell commands are judged by pattern (best effort); skill import scanning is the skills phase |
 | A13 | partial | Low-integrity sandbox, update test gate, rollback (restart + live window) | Sandbox network/user-file reads; restart rollback unit test |
 | A14 | partial | Galaxy panel sections, Skills tab, e-stop banner | Live agent view, audit list, skill review status, Security Center |
 | A15 | pass *(unit)* | Owner-only "cloud models off" switch in Governance: only the local model, retries and teachers included; fails closed | Full local workflow with it off not yet run end to end in the installed Duet |
 | A16 | pass *(unit + measured)* | Resources.admit, SlotGate, worker queue; loadlat numbers | SlotGate queue bound |
 | A17 | partial | Two equal owners, owner-only hold release, hash-chained audit, PIN | Audit list in UI; dual-owner actions where required |
-| A18 | partial | Forge: sandboxed tools need tests; owner grants full rights; experiments | Route forged tools/skills through experiments + review before promotion |
+| A18 | partial | Forge as before; skills: quarantine until owner review, scan, checksum, re-review on any change, baseline, export to Cline | Forged tools/skills through experiments before promotion |
 
 Also found: autonomy modes (Chat/Assisted/Agent/Autonomous/Development) don't exist as such (pieces: `localTools`
 full/ask/off, evolve, objectivesAuto); no skill manifest registry (SKILL.md with name/description only); after an
@@ -126,6 +126,27 @@ Live run on both engines (one resident copy each): **pass**.
 - Limits: commands are classified by pattern, so an obfuscated command can slip past (the sandbox and protected
   paths remain the hard boundaries); not yet exercised in the installed Duet.
 
+## Skill registry (2026-12-10; `src/skillreg.js`, `src/skill-pack.js`, `test/skillregtest.js`, 42 checks)
+- Every skill Duet knows (Duet, Claude, Gemini, Codex folders) gets a manifest (SKILL.md + optional skill.json:
+  version, pinned source, licence, activation keywords/kinds, allowed tools, scope, role, compatibility), a
+  checksum over all its files, and a scan for hooks, injection text, invisible characters, network calls,
+  installers, scripts, credentials and offensive content (shown to the reviewer; never a verdict by itself).
+- Local models load only skills an owner approved, and only while the files match the approved checksum; any
+  edit makes it "changed" until re-reviewed. Reviews live in the governance folder (no model tool can write it).
+  The `skill` tool (list / search / load) records each activation; the system prompt lists approved skills only.
+- First start: skills already in use and clean on the scan are approved once as a baseline (on this PC: all 17
+  Duet skills pass); Duet's own three skills stay trusted while their text matches the release. Claude/Gemini/
+  Codex plugin skills wait for review before the local models see them.
+- `exportTo(dir)` copies approved skills for a Cline run (its skills folder), so both runtimes use the same set.
+- Packaged skills (`app/skills`, installed into the brain, refreshed on update, local edits kept):
+  `duet-design-taste` (Taste Skill MIT @952435f, rewritten for a desktop app; Duet's tokens and measured
+  contrast: `--muted` is 4.33:1 on the background, under 4.5) and `security-review` (Duet's workflow and
+  Electron/Node checklist; triage, evidence hygiene, CI review and agent hardening adapted from Claude-BugHunter
+  @5d1c9f3, CC BY 4.0). Both install as "needs review". Excluded: all hooks, scripts, network fetches,
+  installers, offensive skills, payloads and prompt-injection strings.
+- Brain → Skills shows each skill's review state, scan, version, licence and source, with Approve / Reject /
+  Withdraw (owner-gated, audited).
+
 ## Plan (in order; each gate before the next)
 1. [x] Upstream review (above)
 2. [x] Gate A with the real GPU model: workspace-scoped agent writes a program, runs it, sees a planted failure,
@@ -133,6 +154,6 @@ Live run on both engines (one resident copy each): **pass**.
 3. [x] Routing (A04/A05): difficulty/uncertainty router with recorded reasons, escalation, cancellation
 4. [x] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
 5. [x] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
-6. [ ] Skill registry (A09/A18): manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
+6. [~] Skill registry (A09/A18) [x], Taste and security skills written [x], Gates C and D [ ]: manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
 7. [ ] UI (A14/A17): agent activity, workflow manager, skills manager, Security Center, audit list
 8. [ ] Acceptance run A01–A18 with evidence

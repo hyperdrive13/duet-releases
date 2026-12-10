@@ -1017,6 +1017,12 @@ function registerRest() {
   /** The old tool switch follows the mode, so Assisted asks once (through governance) and Chat declares no tools. */
   const syncToolSwitch = (mode) => { const v = mode === 'chat' ? 'off' : 'full'; if (store.settings.localTools !== v) store.saveSettings({ localTools: v }); };
   ipcMain.handle('governance:mode', (_e, by, mode) => { ownerGate(by); gov().setMode(String(by), String(mode)); syncToolSwitch(String(mode)); emit({ type: 'governance-changed' }); emit({ type: 'settings-changed' }); return gov().status(); });
+  // ---- Skill registry: owners review which skills the local models may load ----
+  const skillReg = () => sharedOf(brain).skills;
+  ipcMain.handle('skills:list', () => ({ entries: skillReg().entries().map((e) => ({ ...e, findings: require('./skillreg').scan(e.dir) })), activations: skillReg().activations(30) }));
+  ipcMain.handle('skills:approve', (_e, by, id, note) => { ownerGate(by); const r = skillReg().approve(String(by), String(id), String(note || '')); gov().audit({ actor: String(by), action: 'skill-approve', detail: `${id} ${r.checksum.slice(0, 16)}` }); return r; });
+  ipcMain.handle('skills:reject', (_e, by, id, why) => { ownerGate(by); const r = skillReg().reject(String(by), String(id), String(why || '')); gov().audit({ actor: String(by), action: 'skill-reject', detail: String(id) }); return r; });
+  ipcMain.handle('skills:revoke', (_e, by, id) => { ownerGate(by); skillReg().revoke(String(by), String(id)); gov().audit({ actor: String(by), action: 'skill-revoke', detail: String(id) }); return true; });
   ipcMain.handle('governance:external', (_e, by, on) => { ownerGate(by); gov().setExternal(String(by), !!on); emit({ type: 'governance-changed' }); emit({ type: 'settings-changed' }); return gov().status(); });
   ipcMain.handle('governance:grant', (_e, by, spec) => { ownerGate(by); const g = gov().grant(String(by), spec || {}); emit({ type: 'governance-changed' }); return g; });
   ipcMain.handle('governance:revoke', (_e, by, id) => { ownerGate(by); gov().revoke(String(by), String(id)); emit({ type: 'governance-changed' }); return gov().status(); });
@@ -1630,6 +1636,20 @@ app.whenReady().then(async () => {
     } });
   selfupdate.installSkill(brain.dir);
   require('./build-skill').installSkill(brain.dir);
+  // The skill registry: Duet's own three skills count as reviewed while their text is what this version ships;
+  // skills in use before the registry existed are approved once as a baseline; the packaged design and security
+  // skills are installed after that, so they wait for an owner's review.
+  try {
+    const reg = sharedOf(brain).skills;
+    for (const n of ['updating-duet', 'building-anything', 'evolving-yourself']) {
+      const e = brain.listSkills().find((s) => s.source === 'duet' && path.basename(s.dir) === n);
+      if (e) reg.trustShipped(e.id, e.dir);
+    }
+    const base = reg.baseline();
+    if (base.length) console.log(`skill registry: baseline approved ${base.length} skills in use`);
+    for (const r of require('./skill-pack').installPacked(brain.dir)) if (r.action !== 'same') console.log(`packaged skill ${r.name}: ${r.action}`);
+    brain.skillCache = null;
+  } catch (e) { console.error('skill registry setup failed', e.message); }
   // Self-evolution: rules, own settings and code changes, each a scored trial (kept only if it helps).
   evolution = new (require('./evolve').Evolution)({ dir: path.join(brain.dir, 'evolution'), getSettings: () => store.settings,
     saveSettings: (p) => { const s = store.saveSettings(p); emit({ type: 'settings-changed' }); return s; }, emit });
