@@ -519,43 +519,27 @@ async function fetchUrl(url, offset = 0) {
 let readGuard = null;
 function setReadGuard(f) { readGuard = typeof f === 'function' ? f : null; }
 
-// PowerShell 5.1 syntax check using the real parser; skips commands > 20 000 chars.
-async function checkPowerShellSyntax(command) {
-  if (command.length > 20000) return { exitCode: 0 };
-  try {
-    const b64 = Buffer.from(command, 'utf8').toString('base64');
-    const script = [
-      '$b64 = "' + b64 + '"',
-      '$cmd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))',
-      '$errs = @()',
-      '$null = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$null, [ref]$errs)',
-      'if ($errs.Count -gt 0) { $errs | ForEach-Object { $_.ToString() } }'
-    ].join('; ');
-    const r = await runPowerShell(script, { timeoutSec: 5 });
-    const output = (r.output || '').trim();
-    if (output) {
-      let hints = '';
-      if (output.includes('??') || /null-coalescing/iu.test(output)) {
-        hints += '\nHint: ?? is PowerShell 7+. Rewrite: $b = if ($null -ne $a) { $a } else { 5 }';
-      }
-      if (output.includes('?.') || /null-conditional/iu.test(output)) {
-        hints += '\nHint: ?. is PowerShell 7+. Rewrite: $x = if ($o) { $o.Count }';
-      }
-      if (output.includes('&&') || /statement-chain/iu.test(output)) {
-        hints += '\nHint: && is PowerShell 7+. Rewrite: A; if ($?) { B }';
-      }
-      if (output.includes('||') || /statement-conditional/iu.test(output)) {
-        hints += '\nHint: || is PowerShell 7+. Rewrite: A; if (-not $?) { B }';
-      }
-      if (/:\s*}/.test(output) && /ternary/iu.test(output)) {
-        hints += '\nHint: ?: ternary is PowerShell 7+. Rewrite with if/else.';
-      }
-      return { exitCode: 1, output };
-    }
-    return { exitCode: 0 };
-  } catch (e) {
-    return { exitCode: 0 };
+/**
+ * Windows PowerShell 5.1 parses a whole -Command before running any of it, so a script using PowerShell 7 syntax
+ * fails with a ParserError and nothing runs (checked: ??, &&, ||, ?: all stop it). After such a failure, these hints
+ * say how to write it for 5.1. One PowerShell 7 form does NOT fail: $o?.Count parses as the variable ${o?} and
+ * silently gives the wrong value (checked: $o = @(1,2); $o?.Count gives 0), so it gets a warning even when the command succeeded.
+ */
+function ps7Hints(command, output = '') {
+  const cmd = String(command || '');
+  const out = String(output || '');
+  const hints = [];
+  const parseError = /ParserError|is not a valid statement separator in this version|Unexpected token '\?/.test(out);
+  if (parseError) {
+    if (/\?\?=?/.test(cmd)) hints.push('?? and ??= are PowerShell 7 only. In 5.1: $b = if ($null -ne $a) { $a } else { 5 }');
+    if (/&&/.test(cmd)) hints.push('&& is PowerShell 7 only. In 5.1: A; if ($?) { B }');
+    if (/\|\|/.test(cmd)) hints.push('|| is PowerShell 7 only. In 5.1: A; if (-not $?) { B }');
+    if (/\s\?\s[^:]+\s:\s/.test(cmd)) hints.push('The ?: ternary is PowerShell 7 only. In 5.1: $x = if ($cond) { 1 } else { 2 }');
   }
+  // ${name?} is a legal 5.1 variable name, so $o?.Count runs and quietly returns nothing.
+  if (/\$[A-Za-z_]\w*\?\.|\$[A-Za-z_]\w*\?\[/.test(cmd)) hints.push('?. and ?[] are PowerShell 7 only: in 5.1 $o?.Count reads an empty variable named "o?", so you get 0 or nothing instead of the real value (no error). In 5.1: if ($null -ne $o) { $o.Count }');
+  if (!hints.length) return '';
+  return (parseError ? '\n[PowerShell 5.1 could not parse the command, so none of it ran.]' : '') + '\n' + hints.map((h) => `Hint: ${h}`).join('\n');
 }
 
 async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
@@ -568,12 +552,8 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     if (name === 'run_command') {
       const cwd = args.cwd ? abs(args.cwd) : workspace;
       const cmd = String(args.command || '');
-      const pre = await checkPowerShellSyntax(cmd);
-      if (pre.exitCode !== 0) {
-        return { exitCode: 1, output: pre.output + '\n[PowerShell 5.1 syntax check failed — command not run]' };
-      }
       const r = await runPowerShell(cmd, { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
-      let output = r.output || '(no output)';
+      let output = (r.output || '(no output)') + ps7Hints(cmd, r.output);
       if (r.exitCode !== 0) {
         // (a) File path errors: suggest similar files in the target directory
         const pathMatch = /Cannot find path '([^']+)'/u.exec(output);
@@ -1575,4 +1555,4 @@ function coreProvider(getProtect = () => null) {
   };
 }
 
-module.exports = { setReadGuard, coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };
+module.exports = { ps7Hints, setReadGuard, coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };
