@@ -1,5 +1,5 @@
 // Test suggestSimilar + run_command enhancements in executeTool
-// Run: node test-executeTool.js
+// Run from the repo root: node test/executetooltest.js (was test-executeTool.js at the root, which the suite missed)
 const path = require('path');
 
 // Clear any cached require
@@ -14,7 +14,7 @@ async function runTests() {
   let failed = 0;
 
   // Dynamically require to get fresh module
-  const mod = require('./src/local.js');
+  const mod = require('../src/local.js');
   const { executeTool, TOOL_DEFS } = mod;
 
   // Test 1: suggestSimilar via read_file with wrong path in existing dir
