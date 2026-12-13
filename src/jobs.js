@@ -79,7 +79,10 @@ class Jobs {
         if (act === 'status') return { output: line(j) };
         if (act === 'output') return { output: `${line(j)}\n--- last ${a.lines || 80} lines ---\n${this.output(a.id, a.lines)}` };
         if (act === 'stop') return { output: line(this.stop(a.id)) };
-        if (act === 'wait') { const k = await this.wait(a.id, a.timeout_sec, ctx.signal); return { output: `${line(k)}\n--- last ${a.lines || 60} lines ---\n${this.output(a.id, a.lines || 60)}`, exitCode: k.running ? undefined : k.exitCode ?? undefined }; }
+        if (act === 'wait') {
+          const k = await this.wait(a.id, a.timeout_sec, ctx.signal);
+          if (!k) return { output: `Job ${a.id} is gone: its record was removed while waiting. Use job list.`, exitCode: -1 };
+          return { output: `${line(k)}\n--- last ${a.lines || 60} lines ---\n${this.output(a.id, a.lines || 60)}`, exitCode: k.running ? undefined : k.exitCode ?? undefined }; }
         return { output: `Unknown action ${act}: use start, list, status, output, wait or stop.`, exitCode: -1 };
       },
     };

@@ -12,7 +12,8 @@ class Store {
     // The CLIs always run in Duet's own workspace (it holds the brain's CLAUDE.md / GEMINI.md and shared skills).
     // An optional project folder is added with --add-dir so both models can read and work on its files.
     this.workspace = path.join(dir, 'workspace');
-    const saved = this.read(this.settingsFile, {});
+    let saved = this.read(this.settingsFile, {});
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {}; // "null" or a list: not settings
     // Installs from before model choice keep Claude, Gemini and Local, and get a one-time note about the new models.
     const existing = fs.existsSync(this.settingsFile);
     if (existing && saved.modelsChosen == null) { saved.modelsChosen = true; saved.announceModels = true; }
@@ -85,7 +86,7 @@ class Store {
       localManualStart: true,     // only you start the local model (Power); background work never does
       localSelfCheck: true,       // the local model questions its own draft before answering
       localReflect: true,         // every few replies it reflects on what it learned about you
-      localReflectEvery: 5,           // prompt batch size: 4x faster reading of long prompts than the default 512
+      localReflectEvery: 5,       // local replies between reflections
       // Capacity hand-off
       failover: true,             // hand a step to the local model when Claude/Gemini hit a limit
       claudeDailyBudget: 0,       // tokens per day excluding cache reads (0 = only on real limit errors)
@@ -119,12 +120,12 @@ class Store {
       llamaRequest: { head: {}, background: {} }, // per-request sampling profiles by role
       controlPresets: {},         // named snapshots of the whole Control panel
       agentMaxSteps: 0,           // tool steps per local answer (0 = unlimited)
-      subAgentSteps: 0,
-  galaxyMode: 'galaxy',        // tools: small declared core orbit + everything else through the galaxy tool
-  galaxyGrow: true,           // forge new tools by itself when tools fail or steps repeat
-  galaxyGrowEvery: 6,
-  galaxyPinMax: 6,
-  galaxyHalfLifeDays: 7,           // tool steps per sub-agent run (0 = unlimited)
+      subAgentSteps: 0,           // tool steps per sub-agent run (0 = unlimited)
+      galaxyMode: 'galaxy',       // tools: small declared core orbit + everything else through the galaxy tool
+      galaxyGrow: true,           // forge new tools by itself when tools fail or steps repeat
+      galaxyGrowEvery: 6,
+      galaxyPinMax: 6,
+      galaxyHalfLifeDays: 7,
       nameMinDays: 7,             // the head model names itself no sooner than this many days in…
       nameMinReplies: 30,         // …and a random reply between this and this + 20 (stock Duet: 6-18 replies)
       selfCheckSteps: 15,         // tool steps the self-check may use
@@ -242,11 +243,16 @@ class Store {
     }
     fs.mkdirSync(this.workspace, { recursive: true });
     this.chats = this.read(this.chatsFile, []);
-    // Turns that were running when the app closed can't be resumed.
-    for (const c of this.chats) for (const t of c.turns) {
-      if (t.status === 'running') {
+    if (!Array.isArray(this.chats)) {
+      // Valid JSON but not a list of chats: keep it for recovery (the next save would replace it) and start empty.
+      try { fs.copyFileSync(this.chatsFile, `${this.chatsFile}.damaged-${Date.now()}`); } catch { /* keep going */ }
+      this.chats = [];
+    }
+    // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
+    for (const c of this.chats) for (const t of (Array.isArray(c?.turns) ? c.turns : [])) {
+      if (t?.status === 'running') {
         t.status = 'stopped';
-        for (const e of t.entries) if (e.status === 'running') e.status = 'stopped';
+        for (const e of (Array.isArray(t.entries) ? t.entries : [])) if (e?.status === 'running') e.status = 'stopped';
       }
     }
     this.timer = null;

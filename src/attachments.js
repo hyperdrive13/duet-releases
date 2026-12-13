@@ -25,13 +25,20 @@ class Attachments {
     const st = fs.statSync(p);
     return { chatId, file, name: file.replace(/^\d+-/, ''), path: p, size: st.size, mime: mimeOf(file), image: isImage(file) };
   }
+  /** A file name not yet used in the chat's folder: <time>-<name>, the time bumped if two saves share a millisecond. */
+  freshFile(chatId, name) {
+    const safe = safeName(name);
+    let t = Date.now();
+    while (fs.existsSync(path.join(this.dir(chatId), `${t}-${safe}`))) t++;
+    return `${t}-${safe}`;
+  }
   /** Saves bytes (a dropped file or a pasted screenshot). */
   saveBytes(chatId, name, bytes) {
     const buf = Buffer.from(bytes);
     if (!buf.length) throw new Error('That file is empty.');
     if (buf.length > MAX_BYTES) throw new Error(`${name} is over 50 MB.`);
     fs.mkdirSync(this.dir(chatId), { recursive: true });
-    const file = `${Date.now()}-${safeName(name)}`;
+    const file = this.freshFile(chatId, name);
     fs.writeFileSync(path.join(this.dir(chatId), file), buf);
     return this.info(chatId, file);
   }
@@ -40,7 +47,7 @@ class Attachments {
     const st = fs.statSync(src);
     if (st.size > MAX_BYTES) throw new Error(`${path.basename(src)} is over 50 MB.`);
     fs.mkdirSync(this.dir(chatId), { recursive: true });
-    const file = `${Date.now()}-${safeName(path.basename(src))}`;
+    const file = this.freshFile(chatId, path.basename(src));
     fs.copyFileSync(src, path.join(this.dir(chatId), file));
     return this.info(chatId, file);
   }
