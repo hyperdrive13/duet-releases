@@ -12,7 +12,8 @@ function llamaKindView(kind) {
   const ll = kind === 'llamacpp';
   $('#ollamaPull').classList.toggle('hidden', kind !== 'ollama');
   $('#llamaPull').classList.toggle('hidden', !ll);
-  $('#localUrlRow').classList.toggle('hidden', ll || kind === 'polystrata');
+  $('#localUrlRow').classList.toggle('hidden', ll || kind === 'polystrata' || kind === 'strata');
+  $('#strataPathRow')?.classList.toggle('hidden', kind !== 'strata');
   $('#llamaConn').classList.toggle('hidden', !ll);
 }
 

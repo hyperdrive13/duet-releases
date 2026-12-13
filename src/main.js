@@ -26,6 +26,7 @@ let helper = null; // the CPU helper model (src/helper.js)
 const importSource = () => process.env.DUET_IMPORT_SOURCE || path.join(app.getPath('appData'), 'Duet');
 let watchdog = null; // crash restart and run state (src/watchdog.js)
 let polystrata = null; // PolyStrata engine (localKind polystrata)
+let strata = null; // Strata engine (localKind strata): Duet starts the chosen Strata preset (src/strata.js)
 // Set once the local model is set up: rebuilds its memory snapshot during a quiet moment (see below).
 let refreshLocalBriefing = () => {};
 const { Artifacts, SCHEME: ARTIFACT_SCHEME, CSP: ARTIFACT_CSP } = require('./artifacts');
@@ -393,7 +394,7 @@ async function quickAsk(parts, ask, maxTokens) {
   require('fs').mkdirSync(dir, { recursive: true });
   const viaLocal = async () => (await local.chatOnce({ messages: [{ role: 'user', content: ask }], tools: null, quick: true, maxTokens })).content;
   // A local model you haven't turned on (manual start) is skipped, not started.
-  const localUp = () => !['llamacpp', 'polystrata'].includes(store.settings.localKind) || !llama?.manual() || (store.settings.localKind === 'polystrata' ? !!llama.armed : llama.running());
+  const localUp = () => !['llamacpp', 'polystrata', 'strata'].includes(store.settings.localKind) || !llama?.manual() || (['polystrata', 'strata'].includes(store.settings.localKind) ? !!llama.armed : llama.running());
   if (parts.length === 1 && parts[0] === 'local') return localUp() ? viaLocal() : '';
   if (parts.includes('claude') && !capacity.check('claude').over) return (await runClaude({ exe: resolveExe('claude', store.settings.claudePath), prompt: ask, model: 'haiku', cwd: dir, timeoutMs: 90000 })).text;
   if (parts.includes('gemini') && !capacity.check('gemini').over) return (await runAgy({ exe: resolveExe('agy', store.settings.agyPath), prompt: ask, model: store.settings.agyModel || undefined, cwd: dir, timeoutMs: 120000 })).text;
@@ -918,7 +919,7 @@ function registerRest() {
     emit({ type: 'local-state' });
     return r;
   });
-  ipcMain.handle('local:start', () => { llama.arm(); return withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : local.cfg().kind === 'polystrata' ? 'Starting PolyStrata (a big model can take a few minutes)' : 'Starting the Ollama server', { model: 'local' }, () => local.ensureServer()); });
+  ipcMain.handle('local:start', () => { llama.arm(); return withActivity(local.cfg().kind === 'llamacpp' ? 'Starting llama.cpp' : local.cfg().kind === 'polystrata' ? 'Starting PolyStrata (a big model can take a few minutes)' : local.cfg().kind === 'strata' ? 'Starting the Strata preset (a big model can take a few minutes)' : 'Starting the local server', { model: 'local' }, () => local.ensureServer()); });
   ipcMain.handle('local:use', (_e, name) => store.saveSettings({ localModel: name }));
   ipcMain.handle('local:remove', async (_e, name) => {
     await local.remove(name);
@@ -1084,7 +1085,7 @@ function registerRest() {
     if (evalRun) throw new Error('an evaluation is already running');
     // Same rule as quick answers: with manual start, the model counts as on only after an owner turned it on.
     const k = store.settings.localKind;
-    const up = !['llamacpp', 'polystrata'].includes(k) || !llama?.manual() || (k === 'polystrata' ? !!llama.armed : llama.running());
+    const up = !['llamacpp', 'polystrata', 'strata'].includes(k) || !llama?.manual() || (k === 'polystrata' || k === 'strata' ? !!llama.armed : llama.running());
     if (!up) throw new Error('Turn the model on first: the evaluator never starts it by itself.');
     const ev = sharedOf(brain).evaluator;
     const ctl = new AbortController();
@@ -1288,7 +1289,7 @@ function registerRest() {
       return { ok, viaText, call: call || null, content: String(r.content || '').slice(0, 800), ms: Date.now() - t0, usage: r.usage };
     } catch (e) { return { ok: false, error: e.message, hint: e.hint, ms: Date.now() - t0 }; }
   });
-  ipcMain.handle('llama:stop', async () => { llama.disarm(); await llama.stop(); try { polystrata?.stop(); } catch { /* not running */ } emit({ type: 'local-changed' }); return true; });
+  ipcMain.handle('llama:stop', async () => { llama.disarm(); await llama.stop(); try { polystrata?.stop(); } catch { /* not running */ } try { if (strata?.preset) await strata.stop(); } catch { /* not running */ } emit({ type: 'local-changed' }); return true; });
   ipcMain.handle('llama:log', () => { try { return require('fs').readFileSync(llama.logFile, 'utf8').split(/\r?\n/).slice(-80).join('\n'); } catch { return ''; } });
   ipcMain.handle('llama:autotune', () => llamaRun('tune', 'Auto-tuning the local model', async (p, signal) => {
     const model = store.settings.localModel;
@@ -1720,7 +1721,8 @@ app.whenReady().then(async () => {
   llama.onOff = () => { try { brain?.strand?.stopEmbed(); } catch { /* not started */ } try { helper?.stop(); } catch { /* not started */ } emit({ type: 'local-state' }); };
   polystrata = new (require('./polystrata').PolyStrata)({ getSettings: () => store.settings, logDir: app.getPath('userData') });
   polystrata.onState = () => emit({ type: 'local-state' });
-  local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama, ps: polystrata });
+  strata = new (require('./strata').Strata)({ getSettings: () => store.settings });
+  local = new LocalModel(() => store.settings, { logDir: app.getPath('userData'), llama, ps: polystrata, strata });
   // The CPU helper follows the main model's power switch: on with it, off with it (Matrix → Resources → helper*).
   helper = new (require('./helper').Helper)({ llama, getSettings: () => store.settings, logFile: require('path').join(app.getPath('userData'), 'llama-helper.log'), busy: () => local.fgInflight || 0 });
   local.helper = helper;

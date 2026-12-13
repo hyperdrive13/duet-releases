@@ -75,6 +75,7 @@ class Store {
       localKind: 'llamacpp',      // 'llamacpp' (Duet runs llama.cpp itself, no Ollama) | 'ollama' | 'openai' (LM Studio, Jan, ...)
       localUrl: '',               // blank = default for the kind
       polystrataDir: '',          // PolyStrata's folder (localKind 'polystrata'): Duet runs its terminal\run-*.bat
+      strataPath: '',             // strata.cmd (localKind 'strata'); blank = %LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd
       polystrataRun: '',          // which run script (blank = the newest run-*.bat)
       polystrataPort: 0,          // 0 = a free port chosen at startup, never 8080, so this Duet runs beside the original
       polystrataStartSec: 900,    // how long a first load may take

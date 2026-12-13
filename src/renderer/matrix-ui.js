@@ -75,6 +75,7 @@ const MX_ROWS = [
   ['Memory', 'memoryHelixCap', 'Episodes kept', 'int', 3000, NEXT, 'The oldest go, with their pairs.'],
   ['Memory', 'memoryHelixConsolidate', 'Consolidate episodes into memories', 'bool', true, NEXT, 'The loop pass writes lasting facts from unpaired episodes as new memories (local model).'],
   ['Local engine', 'polystrataDir', 'PolyStrata folder', 'text', '', RESTART, 'Used when Models → Server type is PolyStrata. Duet runs terminal\\run-*.bat from here when you turn the local model on.'],
+  ['Local engine', 'strataPath', 'Strata program', 'text', '', NEXT, 'Used when Models → Server type is Strata: the strata.cmd Duet runs (blank = %LOCALAPPDATA%\\Strata\\terminal\\current\\bin\\strata.cmd). Model to use = a saved Strata preset.'],
   ['Local engine', 'polystrataRun', 'Run script', 'text', '', RESTART, 'Blank = the newest run-*.bat setup wrote.'],
   ['Local engine', 'polystrataPort', 'Port', 'int', 0, RESTART, '0 = a free port chosen at startup (never 8080, which the original Duet uses).'],
   ['Local engine', 'polystrataStartSec', 'Start timeout (s)', 'int', 900, NEXT, 'A first load of a big MoE reads tens of GB from disk.'],

@@ -102,6 +102,7 @@ function renderModels() {
     $('#localUrl').value = s.localUrl || '';
     $('#localUrl').placeholder = s.localKind === 'openai' ? 'http://127.0.0.1:1234' : 'http://127.0.0.1:11434';
     $('#localModelInput').value = s.localModel || '';
+    if ($('#strataPath') && document.activeElement !== $('#strataPath')) $('#strataPath').value = s.strataPath || '';
   }
 
   // memory (loaded in GPU/RAM?)
@@ -179,6 +180,7 @@ $('#saveConn').onclick = async () => {
   state.settings = await api.setSettings({
     localKind: $('#localKind').value, localUrl: $('#localUrl').value.trim(),
     localModel: $('#localModelInput').value.trim(), releaseOnQuit: $('#releaseOnQuit').checked,
+    ...($('#strataPath') ? { strataPath: $('#strataPath').value.trim() } : {}),
     llamaPath: $('#llamaPath').value.trim(), llamaModelsDir: $('#llamaModelsDir').value.trim(),
     llamaUseOllamaModels: $('#llamaUseOllamaModels').checked, llamaPort: Math.max(0, Math.min(65535, Number($('#llamaPort').value) || 0)),
   });

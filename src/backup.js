@@ -15,7 +15,7 @@ const EXT = '.duetbackup';
 const FILES = ['chats.json', 'settings.json', 'usage.jsonl', 'prompts.json'];
 const DIRS = ['brain', 'artifacts', path.join('workspace', 'attachments')];
 // Settings that belong to this PC, not to the backup. (API keys in keys.json never go in: Windows ties them to this PC.)
-const MACHINE_SETTINGS = ['claudePath', 'agyPath', 'codexPath', 'grokPath', 'projectDir', 'localKind', 'localUrl', 'localModel', 'localGpuLayers', 'localThreads', 'localMlock', 'localBatch', 'localCtx', 'zoom', 'backupDir', 'autoBackup', 'lastAutoBackup', 'hfToken', 'hfTokenSealed'];
+const MACHINE_SETTINGS = ['claudePath', 'agyPath', 'codexPath', 'grokPath', 'projectDir', 'localKind', 'localUrl', 'localModel', 'strataPath', 'localGpuLayers', 'localThreads', 'localMlock', 'localBatch', 'localCtx', 'zoom', 'backupDir', 'autoBackup', 'lastAutoBackup', 'hfToken', 'hfTokenSealed'];
 // Secrets kept in settings.json never go into a backup file (the restore keeps this PC's own values, above).
 const SECRET_SETTINGS = ['hfToken', 'hfTokenSealed'];
 const SECRET_KEY = /(token|secret|password|api_?key)$/i;

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 
-const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '', polystrata: '' };
+const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '', polystrata: '', strata: '' };
 
 class LocalError extends Error {
   constructor(message, { hint, detail } = {}) { super(message); this.hint = hint; this.detail = detail; }
@@ -87,12 +87,12 @@ function isRunnerCrash(e) {
  * data, and Ollama sends nothing while a model writes a tool call (a whole file, say), so long tool calls were
  * cut off with "terminated". Returns a fetch-like { ok, status, text(), json(), body } where body yields chunks.
  */
-function longPost(url, payload, signal) {
+function longPost(url, payload, signal, headers = {}) {
   const u = new URL(url);
   const mod = u.protocol === 'https:' ? require('https') : require('http');
   const data = Buffer.from(JSON.stringify(payload));
   return new Promise((resolve, reject) => {
-    const req = mod.request(u, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length } }, (res) => {
+    const req = mod.request(u, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'content-length': data.length } }, (res) => {
       res.setTimeout(0);
       const text = () => new Promise((ok, bad) => { let s = ''; res.setEncoding('utf8'); res.on('data', (d) => (s += d)); res.on('end', () => ok(s)); res.on('error', bad); });
       resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body: res, text, json: () => text().then(JSON.parse) });
@@ -903,7 +903,28 @@ function parseShow(r, name) {
 // ---------- provider ----------
 class LocalModel {
   /** @param {() => object} getSettings @param {{logDir?: string}} [opts] logDir: where a server Duet starts writes its output */
-  constructor(getSettings, { logDir, llama, ps } = {}) { this.getSettings = getSettings; this.logDir = logDir || null; this.llama = llama || null; this.ps = ps || null; }
+  constructor(getSettings, { logDir, llama, ps, strata } = {}) { this.getSettings = getSettings; this.logDir = logDir || null; this.llama = llama || null; this.ps = ps || null; this.strata = strata || null; }
+
+  /** Strata (Duet starts the chosen preset, src/strata.js): honours the manual-start switch, then waits for the preset to serve. */
+  async strataEnsure(preset) {
+    if (this.llama?.manual?.() && !this.llama.armed) throw new LocalError('The local model is off.', { hint: 'Turn it on with Power (left rail) when you are ready.', detail: 'off' });
+    try { return await this.strata.ensure(preset); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
+  }
+
+  /** Status when Duet starts Strata: installed, which preset serves, and every saved preset (each one is a "model"). */
+  async strataStatus(c) {
+    const S = this.strata;
+    const installed = S.installed();
+    let presets = [], running = [];
+    if (installed) { try { [presets, running] = await Promise.all([S.presets(), S.running()]); } catch { /* Strata gave no answer */ } }
+    const { slug } = require('./strata');
+    const serving = running.find((r) => r.state === 'ready' && r.name === slug(c.model)) || null;
+    return {
+      running: installed, serverUp: !!serving, serving: serving ? c.model : null, kind: c.kind, url: serving?.url || c.url, installed, exe: S.exe(), custom: !!String(this.getSettings().strataPath || '').trim(),
+      models: presets.map((p) => ({ name: p.name, label: p.label, ctx: p.context, vision: !!p.vision })), model: c.model,
+      starting: !!S.starting, elevated: isElevated(),
+    };
+  }
 
   /** PolyStrata (Duet starts it): honours the manual-start switch like llama.cpp, then waits for it to load. */
   async psEnsure() {
@@ -916,13 +937,14 @@ class LocalModel {
     const p = s.localParams || {};
     const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // 'llamacpp': Duet runs llama.cpp itself (no Ollama); 'ollama'; 'openai': any OpenAI-compatible server.
-    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'polystrata' && this.ps ? (this.ps.ready?.() !== false || !s.localModel ? 'polystrata' : 'llamacpp') : 'ollama';
+    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'strata' && this.strata ? 'strata' : s.localKind === 'polystrata' && this.ps ? (this.ps.ready?.() !== false || !s.localModel ? 'polystrata' : 'llamacpp') : 'ollama';
     // (PolyStrata chosen but not set up for a model yet, while a llama.cpp model is chosen: run that one meanwhile.)
     return {
       kind,
-      url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
+      url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : kind === 'strata' ? (this.strata.url || '') : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
       model: kind === 'polystrata' ? 'strata' : s.localModel || '',
-      ctx: Math.max(2048, Number(s.localCtx) || 32768),
+      // Strata: the preset's own context size (Strata sets it at launch), else the setting.
+      ctx: Math.max(2048, (kind === 'strata' && this.strata.contextOf(s.localModel)) || Number(s.localCtx) || 32768),
       // "-1" (until released) has to go to Ollama as a number: as a string it isn't a valid duration.
       keepAlive: s.localKeepAlive === '-1' || s.localKeepAlive === -1 ? -1 : s.localKeepAlive || '30m',
       // How the model is spread over the GPU and system RAM (Ollama options). Defaults were benchmarked on a
@@ -980,6 +1002,7 @@ class LocalModel {
   async status() {
     const c = this.cfg();
     if (c.kind === 'llamacpp') return this.llamaStatus(c);
+    if (c.kind === 'strata') return this.strataStatus(c);
     if (c.kind === 'polystrata') {
       const up = await this.ps.health();
       const name = this.ps.displayName();
@@ -1010,6 +1033,7 @@ class LocalModel {
    */
   async ensureServer() {
     const c = this.cfg();
+    if (c.kind === 'strata') { if (c.model) await this.strataEnsure(c.model); return this.status(); }
     let s = await this.status();
     if (c.kind === 'llamacpp') { if (c.model) await this.llama.ensure(c.model); return this.status(); }
     if (c.kind === 'polystrata') { await this.psEnsure(); return this.status(); }
@@ -1094,6 +1118,7 @@ class LocalModel {
   async loaded() {
     const c = this.cfg();
     if (c.kind === 'llamacpp') return this.llama.loaded();
+    if (c.kind === 'strata') { const r = c.model && await this.strata.find(c.model).catch(() => null); return r?.state === 'ready' ? [{ name: c.model, served: this.strata.servedId, expires: null, ctx: c.ctx }] : []; }
     if (c.kind === 'polystrata') {
       if (!(await this.ps.health())) return [];
       // The engine keeps about 95% of this MoE's experts in VRAM on a 24 GB card and the rest in RAM.
@@ -1120,6 +1145,15 @@ class LocalModel {
       // With the chat's tool list (tools off): the template puts tools first, so without them nothing would match a chat.
       const r = await longPost(`${this.llama.url}/v1/chat/completions`, { messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false },
         ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: toolChoice || 'none' } : {}) });
+      await r.text();
+      return { loaded: true, models: await this.loaded() };
+    }
+    if (c.kind === 'strata') {
+      // Start the preset and read the system prompt once, so its cache holds that prefix for the first message.
+      const url = await this.strataEnsure(c.model);
+      const r = await longPost(`${url}/v1/chat/completions`, { model: this.strata.servedId || c.model, messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }], max_tokens: 1, stream: false, chat_template_kwargs: { enable_thinking: false },
+        ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: toolChoice || 'none' } : {}) }, undefined, this.strata.authHeaders());
+      if (!r.ok) throw new LocalError(`Strata could not load ${c.model} (${r.status}).`, { detail: (await r.text()).slice(0, 1500) });
       await r.text();
       return { loaded: true, models: await this.loaded() };
     }
@@ -1181,6 +1215,8 @@ class LocalModel {
     const c = this.cfg();
     if (c.kind === 'llamacpp') { const names = this.llama.loaded().map((m) => m.name); await this.llama.stop(); return { released: names }; }
     if (c.kind === 'polystrata') { const was = this.ps.ours(); this.ps.stop(); return { released: was ? ['strata'] : [] }; }
+    // Strata: what serves the chosen preset, or a preset Duet started itself.
+    if (c.kind === 'strata') { const names = [...new Set([...(await this.loaded()).map((m) => m.name), ...(this.strata.preset ? [this.strata.preset] : [])])]; if (names.length) await this.strata.stop(); return { released: names }; }
     if (c.kind !== 'ollama') return { released: [] };
     const names = name ? [name] : (await this.loaded()).map((m) => m.name);
     for (const n of names) {
@@ -1258,6 +1294,7 @@ class LocalModel {
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     if (c.kind === 'ollama') await this.ensureServer();
     if (c.kind === 'polystrata') await this.psEnsure();
+    if (c.kind === 'strata') { c.url = await this.strataEnsure(c.model); c.served = this.strata.servedId || c.model; }
     if (c.kind === 'llamacpp') {
       try { await this.llama.ensure(c.model); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
       c.url = this.llama.url;
@@ -1274,7 +1311,7 @@ class LocalModel {
     const think = noThink ? undefined : quick || thinkOff ? false : c.think;
     const body = isOllama
       ? { model: c.model, messages, stream: true, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, ...c.hw, ...c.params, ...(c.stop.length ? { stop: c.stop } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}) }, ...(think !== undefined ? { think } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })) } : {}) }
-      : { model: c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(c.kind === 'helper' ? llamaParams(c, false) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
+      : { model: c.served || c.model, messages, stream: true, stream_options: { include_usage: true }, ...openAiParams(c), ...(c.kind === 'polystrata' && think === false ? { reasoning_effort: 'none' } : {}), ...(c.kind === 'llamacpp' ? llamaParams(c, think) : {}), ...(c.kind === 'helper' ? llamaParams(c, false) : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}), ...(tools ? { tools: tools.map((t) => ({ type: 'function', function: t })), ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}) };
     if (!isOllama) applyRoleProfile(body, llamaRequest ? { ...this.getSettings(), llamaRequest } : this.getSettings(), role || (quick ? 'background' : 'head'), { maxTokens, think });
     // PolyStrata takes thinking as reasoning_effort at the top level (the Matrix profile's value, or none when off).
     if (c.kind === 'polystrata') {
@@ -1284,10 +1321,10 @@ class LocalModel {
     }
     let r;
     try {
-      r = await longPost(url, body, signal);
+      r = await longPost(url, body, signal, c.kind === 'strata' ? this.strata?.authHeaders() : undefined);
     } catch (e) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
-      throw new LocalError(`Can't reach the local model server at ${c.url}.`, { hint: 'Start Ollama (or your local server) and try again.', detail: e.message });
+      throw new LocalError(`Can't reach the local model server at ${c.url}.`, { hint: c.kind === 'strata' ? 'Start the preset again (Models → Local models), or check it in Strata.' : 'Start your local server and try again.', detail: e.message });
     }
     if (!r.ok) {
       const detail = await r.text();
