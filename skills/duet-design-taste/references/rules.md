@@ -10,6 +10,10 @@ Duet's own system. Where a rule gives a number that conflicts with `duet-design-
 4. Never break a number from its unit (`12&nbsp;GB`, `150&nbsp;tok/s`); use tabular figures for columns of numbers
    (`font-variant-numeric: tabular-nums`).
 5. Text never shrinks to fit. Long names wrap, or truncate with an ellipsis plus a `title` with the full text.
+   Truncation inside flex or grid needs `min-width: 0` on the text **and on every flex/grid item above it**, and
+   the component root gets `min-width: 0; max-width: 100%`. Without it a flex/grid item keeps `min-width: auto`,
+   grows to the full unwrapped name (`white-space: nowrap`), and the whole page scrolls sideways while the
+   card itself looks fine (its own scrollWidth equals its clientWidth).
 6. No text baked into images.
 
 ## Layout and spacing
@@ -95,7 +99,10 @@ Duet's own system. Where a rule gives a number that conflicts with `duet-design-
   textarea, [tabindex]:not([tabindex="-1"])')`), confirm the order matches the visual order, every one has an
   accessible name (text, `aria-label` or a `<label>`), and Escape/Enter/Space/arrow keys do what rule 22–24 say.
 - **Focus**: every control has a `:focus-visible` style that changes outline or box-shadow.
-- **Overflow**: at the narrowest supported width, `el.scrollWidth <= el.clientWidth` for the panel.
+- **Overflow**: at the narrowest supported width (360 px), check the **page**, not just the panel:
+  `document.documentElement.scrollWidth <= innerWidth`, and every element's `getBoundingClientRect().right <=
+  innerWidth`. A panel-only `el.scrollWidth <= el.clientWidth` misses a grid/flex item that grew past the
+  viewport (rule 5). Test with the longest real name you have, not a short sample.
 - **Reduced motion**: with the media query forced on, nothing transforms.
 - **Function**: the component's own test (state changes, events, escaping of data) passes.
 - Say plainly which checks could not run and why.

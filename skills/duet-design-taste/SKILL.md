@@ -45,7 +45,9 @@ reviews. Small text or logic fixes don't need the whole loop: apply the relevant
   `prefers-reduced-motion: reduce` (keep colour changes, drop movement). No animation on scroll, no auto-advancing.
 - Copy: sentence case, verb + object on buttons ("Approve skill", not "OK"), labels name what goes in,
   errors name the field and the fix. No "Learn more", no exclamation marks, no filler words.
-- Nothing scrolls sideways; long names wrap or truncate with a `title` showing the full text; numbers stay
+- Nothing scrolls sideways at 360 px (check `document.documentElement.scrollWidth <= innerWidth`, not just the
+  panel); long names wrap or truncate with a `title` showing the full text, and truncation inside flex/grid needs
+  `min-width: 0` on every item above the text; numbers stay
   with their units.
 - Don't animate `width`, `height`, `top`, `left` or margins; don't read layout inside mouse-move handlers.
 
