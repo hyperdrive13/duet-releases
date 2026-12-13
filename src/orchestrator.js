@@ -1495,7 +1495,7 @@ function sharedOf(brain) {
     shared.set(dir, { health, ownerAuth, jobs: make('jobs', () => new (require('./jobs').Jobs)({ dir: path.join(data, 'jobs') })), plans: make('plans', () => new (require('./plan').Plans)({ dir: path.join(dir, 'plans') })),
       sandbox, governance, evaluator,
       // Reviewed skills: which ones the local models may load (src/skillreg.js); review state lives with governance.
-      skills: make('skills', () => new (require('./skillreg').SkillRegistry)({ file: path.join(data, 'governance', 'skills.json'), list: () => brain?.listSkills?.() || [], isOwner: (id) => governance.isOwner(id) })),
+      skills: make('skills', () => new (require('./skillreg').SkillRegistry)({ file: path.join(data, 'governance', 'skills.json'), list: () => brain?.listSkills?.() || [], isOwner: (id) => governance.isOwner(id), experiments: () => shared.get(dir)?.experiments })),
       // The living blueprint of Duet's own source (only where the source folder exists).
       blueprint: make('blueprint', () => new (require('./blueprint').Blueprint)({ root: srcRoot, cacheFile: path.join(data, 'blueprint.json') })),
       objectives: make('objectives', () => new (require('./objectives').Objectives)({ dir: path.join(dir, 'objectives'), isOwner: (id) => governance.isOwner(id) })),
@@ -1517,7 +1517,7 @@ function sharedOf(brain) {
       // Experiments with release stages; promotion gates are enforced by the store, not by whoever asks.
       experiments: make('experiments', () => new (require('./experiments').Experiments)({ dir: path.join(dir, 'experiments'), isOwner: (id) => governance.isOwner(id), sandbox: process.platform === 'win32' ? sandboxOk : null, threshold: (Number((brain?.strand?.s?.() || {}).experimentThreshold) || 97) / 100, remember: (m) => brain?.saveMemory?.({ ...m, scope: ['claude', 'gemini', 'local'] }, { by: 'duet' }) })),
       readProtected: [dir, 'chats.json', 'keys.json', 'settings.json', 'governance', 'evaluator', 'artifacts', 'prompts.json', 'usage.jsonl', 'limits.json', 'handoffs.json', 'chat-memory-queue.json'].map((p) => path.isAbsolute(p) ? p : path.join(data, p)),
-      galaxy: make('galaxy', () => new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandboxOk : null })) });
+      galaxy: make('galaxy', () => new (require('./galaxy').Galaxy)({ dir: path.join(dir, 'galaxy'), getSettings: () => brain?.strand?.s?.() || {}, sandbox: process.platform === 'win32' ? sandboxOk : null, experiments: () => shared.get(dir)?.experiments })) });
     // Forged tools are creations too: forged → built, tests passing → tested, retired → retired.
     const sh = shared.get(dir);
     // Registries answer the world model for their own subjects (creation:<name>, objective:<id>), live.

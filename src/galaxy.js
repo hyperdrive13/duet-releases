@@ -32,7 +32,8 @@ const NAME_RE = /^[a-z][a-z0-9_]{2,40}$/;
 const DAY = 864e5;
 
 class Galaxy {
-  constructor({ dir, getSettings = () => ({}), emit = () => {}, sandbox = null }) {
+  constructor({ dir, getSettings = () => ({}), emit = () => {}, sandbox = null, experiments = null }) {
+    this.experiments = experiments; // store or () => store: full rights need a passed experiment (src/promotion.js)
     Object.assign(this, { dir, getSettings, emit, sandbox });
     this.toolsDir = path.join(dir, 'tools');
     this.file = path.join(dir, 'galaxy.json');
@@ -210,11 +211,21 @@ class Galaxy {
     return contractFor({ def, provider: providerId, forged: this.forged.get(def.name) || null, stats: this.data.stars[def.name] || {}, kind: require('./governance').kindOf(def.name, providerId, {}) });
   }
 
-  /** Owners only (never a model tool): let a tested tool run with full rights, or send it back to the sandbox. */
-  setTrust(name, trust, by) {
+  /**
+   * Owners only (never a model tool): let a tested tool run with full rights, or send it back to the sandbox.
+   * Full rights also need a passed experiment for this exact version (flag tool:<name>@v<version>): the owner's call
+   * is the review, the experiment is the evidence (directive A18). Going back to the sandbox is always allowed.
+   */
+  setTrust(name, trust, by, { experiments } = {}) {
     const t = this.forged.get(name);
     if (!t) throw new Error(`no forged tool ${name}`);
     if (!['host', 'sandbox'].includes(trust)) throw new Error('trust is host or sandbox');
+    if (trust === 'host') {
+      const P = require('./promotion');
+      const g = P.experimentPassed(P.resolve(experiments || this.experiments), P.toolFlag(t));
+      if (!g.ok) throw new Error(`not promoted: ${g.why}`);
+      t.experiment = g.id;
+    }
     t.trust = trust;
     fs.writeFileSync(path.join(this.toolsDir, name, 'tool.json'), JSON.stringify(t, null, 1));
     this.event(trust === 'host' ? 'promoted to full rights' : 'sent back to the sandbox', name, { by });

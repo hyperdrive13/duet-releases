@@ -134,8 +134,9 @@ const STOP = new Set('a an and are as at be by can do for from has have how i in
 const tokens = (s) => String(s || '').toLowerCase().split(/[^a-z0-9+#.]+/).filter((w) => w.length > 2 && !STOP.has(w));
 
 class SkillRegistry {
-  constructor({ file, list, isOwner = () => false, now = () => Date.now() }) {
+  constructor({ file, list, isOwner = () => false, now = () => Date.now(), experiments = null }) {
     this.file = file; this.list = list; this.isOwner = isOwner; this.now = now;
+    this.experiments = experiments; // store or () => store: experimental skills need a passed experiment (src/promotion.js)
     this.data = { reviews: {}, activations: [], counts: {} };
     try { Object.assign(this.data, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* new */ }
     this.sumCache = new Map(); // dir → { key, sum } (by newest mtime, so unchanged skills are not re-hashed)
@@ -176,7 +177,15 @@ class SkillRegistry {
     if (!this.isOwner(by)) throw new Error('only an owner can approve a skill');
     const e = this.get(id);
     if (!e) throw new Error(`no skill ${id}`);
-    this.data.reviews[id] = { state: 'approved', checksum: e.checksum, version: e.manifest.version, by, at: this.iso(), note: String(note).slice(0, 300), findings: scan(e.dir).map((f) => `${f.rule}:${f.file}`).slice(0, 40) };
+    // A model-written (experimental) skill also needs a passed experiment for these exact files (directive A18).
+    let experiment;
+    const P = require('./promotion');
+    if (P.isExperimentalSkill(e.dir)) {
+      const g = P.experimentPassed(P.resolve(this.experiments), P.skillFlag(id, e.checksum));
+      if (!g.ok) throw new Error(`not approved: ${g.why}`);
+      experiment = g.id;
+    }
+    this.data.reviews[id] = { state: 'approved', experiment, checksum: e.checksum, version: e.manifest.version, by, at: this.iso(), note: String(note).slice(0, 300), findings: scan(e.dir).map((f) => `${f.rule}:${f.file}`).slice(0, 40) };
     this.save();
     return this.get(id);
   }

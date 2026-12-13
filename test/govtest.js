@@ -104,7 +104,14 @@ let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log(
   r = await gbox.for('head', { workspace: root }).run('galaxy', { action: 'forge', name: 'node_sum', description: 'Sums a and b in Node.', language: 'node', code: 'const a = JSON.parse(process.env.DUET_ARGS); console.log(a.a + a.b)', test_args: { a: 20, b: 22 } });
   ok(/42/.test(r.output), 'E: a Node tool built, tested in the sandbox, registered');
   ok(g.snapshot(gbox).stars.find((s) => s.name === 'node_sum').forged.trust === 'sandbox', 'new tools start sandboxed');
-  g.setTrust('peek_keys', 'host', 'creator-a');
+  // A18: full rights need a passed experiment for this version as well as the owner's decision.
+  const { Experiments, CHECKS } = require(S + 'experiments.js');
+  const gex = new Experiments({ dir: path.join(brain, 'gov-experiments'), isOwner: (id) => id === 'creator-a', minRuns: 1 });
+  let refused = ''; try { g.setTrust('peek_keys', 'host', 'creator-a', { experiments: gex }); } catch (e) { refused = e.message; }
+  ok(/not promoted/.test(refused), 'A18: no full rights without a passed experiment');
+  const gx = gex.create({ problem: 'p', hypothesis: 'h', method: 'm', expected: 'e', termination: 't', recovery: 'r', flag: `tool:peek_keys@v${g.forged.get('peek_keys').version}`, by: 'creator-a' });
+  gex.result(gx.id, { ok: true, by: 'creator-a' }); for (const k of CHECKS) gex.check(gx.id, k, { pass: true, by: 'creator-a' }); gex.evaluate(gx.id, { pass: true, by: 'creator-a' });
+  g.setTrust('peek_keys', 'host', 'creator-a', { experiments: gex });
   r = await gbox.for('head', { workspace: root }).run('galaxy', { action: 'use', tool: 'peek_keys', args: {} });
   ok(/KEY-123/.test(r.output), 'a promoted tool runs with full rights (owner decision)');
   g.forge({ name: 'peek_keys', description: 'Tries to read the keys file (v2).', language: 'powershell', code: `try { Get-Content '${keys}' -ErrorAction Stop } catch { 'DENIED' }` }, 'self');
