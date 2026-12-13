@@ -79,7 +79,7 @@ class Watchdog {
     const job = path.join(this.dir, `duet-watchdog-${this.pid}.json`);
     fs.writeFileSync(script, SCRIPT, 'utf8');
     fs.writeFileSync(job, JSON.stringify({ procId: this.pid, name: this.name, exe: this.exe, args: this.args, clean: this.clean, history: path.join(this.dir, 'watchdog-restarts.txt'), log: this.log }, null, 1), 'utf8');
-    return this.launch(`powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" -Job "${job}"`);
+    return this.launch(`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" -Job "${job}"`);
   }
 }
 
@@ -88,7 +88,7 @@ async function launchOutside(cmd) {
   const { execFile } = require('child_process');
   try {
     const out = (await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}' }; "$($r.ReturnValue) $($r.ProcessId)"`],
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}'; ProcessStartupInformation = (New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }) }; "$($r.ReturnValue) $($r.ProcessId)"`],
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => (err ? reject(err) : resolve(String(so)))))).trim().split(/\s+/);
     if (out[0] === '0' && Number(out[1]) > 0) return Number(out[1]);
   } catch { /* not started */ }
