@@ -8,6 +8,7 @@
 // comes back with the model on (the creator had it on; nothing was switched off on purpose).
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const SCRIPT = String.raw`param([string]$Job)
 $j = Get-Content -LiteralPath $Job -Raw | ConvertFrom-Json
@@ -16,6 +17,12 @@ function Say($t) { Add-Content -LiteralPath $j.log -Value ((Get-Date -Format s) 
 while (Get-Process -Id $j.procId -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 2 }
 Start-Sleep -Seconds 3
 if (Test-Path -LiteralPath $j.clean) { exit 0 }
+# Being installed, updated or uninstalled (the installer leaves this marker next to the exe), or the app is gone:
+# never start it again.
+$appDir = Split-Path -Parent $j.exe
+$stop = if ($appDir) { Join-Path $appDir 'uninstalling' } else { $null }
+function Gone { ($stop -and (Test-Path -LiteralPath $stop)) -or -not (Get-Command -Name $j.exe -ErrorAction SilentlyContinue) }
+if (Gone) { Say "Duet $($j.procId) ended while being installed or removed; not restarting"; exit 0 }
 $running = Get-Process -Name $j.name -ErrorAction SilentlyContinue
 if ($running) { Say "Duet $($j.procId) ended without a clean quit; another Duet is running, nothing to do"; exit 0 }
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -27,12 +34,14 @@ if ($hist.Count -ge 3) { Say "Duet $($j.procId) ended without a clean quit; rest
 $hist += $now
 Set-Content -LiteralPath $j.history -Value $hist
 Say "Duet $($j.procId) ended without a clean quit; starting it again"
+if (Gone) { exit 0 }
 if ($j.args -and $j.args.Count) { Start-Process -FilePath $j.exe -ArgumentList $j.args } else { Start-Process -FilePath $j.exe }
 `;
 
 class Watchdog {
-  constructor({ dir, exe = process.execPath, args = [], pid = process.pid, launch = null, name = 'Duet' }) {
-    this.name = name;
+  constructor({ dir, exe = process.execPath, args = [], pid = process.pid, launch = null, name = null, script = null }) {
+    this.name = name || path.parse(exe).name; // "Duet Matrix": another running copy of this app, never the original Duet
+    this.script = script;
     this.dir = dir;
     this.exe = exe;
     this.args = args;
@@ -75,9 +84,12 @@ class Watchdog {
 
   /** Starts the watcher for this process. Returns its process id (0 if it couldn't start). */
   async watch() {
-    const script = path.join(this.dir, 'duet-watchdog.ps1');
+    // The data folder never holds code: the watcher script ships with the app (resources\duet-watchdog.ps1) and runs
+    // only when its SHA-256 matches the copy built into this app (app.asar, integrity-checked by Electron's fuses).
+    try { fs.rmSync(path.join(this.dir, 'duet-watchdog.ps1'), { force: true }); } catch { /* older Duet left one */ }
+    const script = this.script || shippedScript();
+    if (!scriptOk(script)) { console.error('crash watchdog: ' + script + ' is missing or changed; not starting it'); return 0; }
     const job = path.join(this.dir, `duet-watchdog-${this.pid}.json`);
-    fs.writeFileSync(script, SCRIPT, 'utf8');
     fs.writeFileSync(job, JSON.stringify({ procId: this.pid, name: this.name, exe: this.exe, args: this.args, clean: this.clean, history: path.join(this.dir, 'watchdog-restarts.txt'), log: this.log }, null, 1), 'utf8');
     return this.launch(`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" -Job "${job}"`);
   }
@@ -95,4 +107,14 @@ async function launchOutside(cmd) {
   return 0;
 }
 
-module.exports = { Watchdog, launchOutside, SCRIPT };
+const SCRIPT_SHA256 = crypto.createHash('sha256').update(SCRIPT, 'utf8').digest('hex');
+/** resources\duet-watchdog.ps1 in the installed app; build/extra/duet-watchdog.ps1 when run from source. */
+function shippedScript() {
+  const packed = process.resourcesPath ? path.join(process.resourcesPath, 'duet-watchdog.ps1') : null;
+  return packed && fs.existsSync(packed) ? packed : path.join(__dirname, '..', 'build', 'extra', 'duet-watchdog.ps1');
+}
+function scriptOk(file) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === SCRIPT_SHA256; } catch { return false; }
+}
+
+module.exports = { Watchdog, launchOutside, SCRIPT, SCRIPT_SHA256, shippedScript, scriptOk };

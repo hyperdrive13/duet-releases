@@ -42,7 +42,7 @@ function onTurnDone() {
   clearTimeout(pending); clearInterval(idleCheck); idleCheck = null;
   pending = setTimeout(() => quitNow(), 1500);
 }
-let userData = path.join(os.homedir(), 'AppData', 'Roaming', 'Duet');
+let userData = require('./appid').dataDir();
 let getSettings = () => ({});
 let onBuilt = null;    // (build info) → called after a successful build (the creation registry records it)
 let beforeApply = null; // (build info) → called just before the updater starts (the evaluator notes its baseline)

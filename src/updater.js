@@ -25,6 +25,9 @@ function createUpdater({ emit, getSettings }) {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.allowPrerelease = false;
+  // Its own update channel (matrix.yml on hyperdrive13/duet-releases): never the original Duet's latest.yml.
+  autoUpdater.channel = require('./appid').UPDATE_CHANNEL;
+  autoUpdater.allowDowngrade = false; // setting a channel turns downgrades on; keep them off
   autoUpdater.logger = null;
 
   autoUpdater.on('checking-for-update', () => { state.status = 'checking'; state.error = null; push(); });
