@@ -1,7 +1,7 @@
 {
   "name": "duet-chat",
   "productName": "Duet Matrix",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Duet Matrix: one desktop app for Claude, Gemini, ChatGPT, Grok and your own local models, with full agent tools, memory and self-evolution.",
   "author": "Duet",
   "main": "src/main.js",

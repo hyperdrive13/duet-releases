@@ -726,6 +726,7 @@ function renderEntryHead(turn, entry, el) {
   const label = isDebate || entry.kind === 'final' ? entry.label : '';
   const collapsed = el.classList.contains('collapsed');
   el.className = (isDebate ? `d-entry ${entry.model}` : `msg ${entry.kind} ${entry.model}`) + (collapsed ? ' collapsed' : '');
+  el.dataset.status = entry.status || ''; // hud.css: a reply still being written gets a running edge
   const modelTag = entry.model === 'local' && entry.modelName ? `<span class="model-tag" title="${esc(entry.modelName)}">${esc(typeof shortModel === 'function' ? shortModel(entry.modelName) : entry.modelName)}</span>` : '';
   $('.msg-head', el).innerHTML = `${isDebate ? CHEV : ''}${dotsFor(who)}<span class="who">${esc(NAMES[entry.model])}</span>${modelTag}` +
     `${entry.handoff ? `<span class="label">for ${esc(NAMES[entry.handoff.from])}</span>` : ''}${label ? `<span class="label">${esc(label)}</span>` : ''}<span class="time"></span>`;

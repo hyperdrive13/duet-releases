@@ -1,0 +1,202 @@
+/* Duet Matrix HUD: the futuristic layer over the cyber theme, top to bottom. Loaded after cyber.css, scoped to
+   html.cyber. Motion only where it means something (a model working, a reply streaming, focus), and none at all with
+   reduced motion. Text keeps its contrast: effects sit behind text or on edges. */
+
+/* ---------- the window: a deep-space console ---------- */
+html.cyber body {
+  background:
+    radial-gradient(60% 45% at 85% -5%, rgba(255, 42, 109, 0.12), transparent 70%),
+    radial-gradient(55% 45% at -5% 105%, rgba(0, 240, 255, 0.11), transparent 70%),
+    radial-gradient(40% 30% at 50% 110%, rgba(157, 107, 255, 0.07), transparent 70%),
+    linear-gradient(rgba(0, 240, 255, 0.03) 1px, transparent 1px) 0 0 / 100% 28px,
+    linear-gradient(90deg, rgba(0, 240, 255, 0.03) 1px, transparent 1px) 0 0 / 28px 100%,
+    #05060d;
+}
+/* a slow aurora drifting behind everything (one GPU layer, no repaint of content) */
+html.cyber::before {   /* (body::after is the administrator strip) */
+  content: ""; position: fixed; inset: -20%; z-index: -1; pointer-events: none;
+  background: conic-gradient(from 0deg at 50% 50%, transparent 0 20%, rgba(0, 240, 255, 0.05) 30%, transparent 40% 60%, rgba(255, 42, 109, 0.045) 70%, transparent 80%);
+  filter: blur(60px); animation: hud-aurora 60s linear infinite;
+}
+@keyframes hud-aurora { to { transform: rotate(360deg); } }
+
+/* ---------- left rail: a vertical command spine ---------- */
+html.cyber .rail {
+  background:
+    linear-gradient(180deg, rgba(0, 240, 255, 0.06), transparent 18%, transparent 82%, rgba(255, 42, 109, 0.06)),
+    repeating-linear-gradient(180deg, transparent 0 22px, rgba(0, 240, 255, 0.035) 22px 23px),
+    #04050b;
+  border-right: 1px solid transparent;
+  border-image: linear-gradient(180deg, var(--neon), rgba(0, 240, 255, 0.15) 30%, rgba(255, 42, 109, 0.15) 70%, var(--neon-2)) 1;
+}
+html.cyber .rail-btn { position: relative; transition: color .15s, background .15s; }
+html.cyber .rail-btn::after { content: ""; position: absolute; inset: 3px 6px; pointer-events: none; opacity: 0; transition: opacity .15s;
+  background:
+    linear-gradient(var(--neon), var(--neon)) left top / 6px 1px no-repeat, linear-gradient(var(--neon), var(--neon)) left top / 1px 6px no-repeat,
+    linear-gradient(var(--neon), var(--neon)) right bottom / 6px 1px no-repeat, linear-gradient(var(--neon), var(--neon)) right bottom / 1px 6px no-repeat; }
+html.cyber .rail-btn:hover::after, html.cyber .rail-btn.active::after { opacity: 1; }
+html.cyber .rail-btn.active { background: linear-gradient(90deg, rgba(0, 240, 255, 0.14), transparent); }
+html.cyber .rail-btn.active svg { filter: drop-shadow(0 0 6px rgba(0, 240, 255, 0.9)); color: var(--neon); }
+html.cyber .rail-btn.active .rail-label { color: var(--neon); text-shadow: 0 0 8px rgba(0, 240, 255, 0.6); }
+
+/* ---------- chat list: holo cards ---------- */
+html.cyber .sidebar { background: linear-gradient(180deg, rgba(6, 8, 16, 0.97), rgba(5, 6, 13, 0.97)); }
+html.cyber .brand { font-size: 22px; font-weight: 700; letter-spacing: 0.32em; }
+html.cyber .brand::after { content: "MATRIX"; display: block; margin-top: 2px; font-size: 9px; letter-spacing: 0.6em; -webkit-text-fill-color: var(--neon-2); color: var(--neon-2); filter: drop-shadow(0 0 4px rgba(255, 42, 109, 0.8)); }
+html.cyber .chat-item { position: relative; clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px); transition: background .15s, border-color .15s; }
+html.cyber .chat-item:hover { background: linear-gradient(90deg, rgba(0, 240, 255, 0.09), rgba(0, 240, 255, 0.02) 70%); }
+html.cyber .chat-item.active { background: linear-gradient(90deg, rgba(255, 42, 109, 0.22), rgba(157, 107, 255, 0.08) 60%, transparent); }
+html.cyber .chat-item .busy { animation: hud-blink 1s steps(2, start) infinite; }
+
+/* ---------- top bar: a HUD strip with a calibrated edge ---------- */
+html.cyber .main-top {
+  background: linear-gradient(180deg, rgba(3, 4, 10, 0.92), rgba(3, 4, 10, 0.55));
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, var(--neon) 15%, rgba(0, 240, 255, 0.25) 50%, var(--neon-2) 85%, transparent) 1;
+  box-shadow: 0 6px 24px -12px rgba(0, 240, 255, 0.35);
+}
+html.cyber .main-top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -6px; height: 5px; pointer-events: none;
+  background: repeating-linear-gradient(90deg, rgba(0, 240, 255, 0.35) 0 1px, transparent 1px 24px); opacity: .5; }
+html.cyber .main-top { position: relative; }
+
+/* ---------- the five model channels: each one has its own action while its model works ---------- */
+html.cyber .ch { cursor: pointer; transition: transform .15s, box-shadow .2s; height: 42px; padding-bottom: 4px; }
+html.cyber .ch-trace { height: 20px; }
+html.cyber .ch:hover { transform: translateY(-1px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ch-color) 60%, transparent), 0 4px 16px -6px var(--ch-color); }
+html.cyber .ch:active { transform: translateY(0); }
+html.cyber .ch.on::before { display: none; }                  /* the shared sweep gives way to each model's own action */
+.ch-fx, html.cyber .ch > .ch-fx { position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .3s; }
+html.cyber .ch.on .ch-fx { opacity: 1; }
+/* picked: this model answers your next message (its key under the box is lit) */
+html.cyber .ch.picked { box-shadow: inset 0 -2px 0 var(--ch-color), inset 0 0 0 1px color-mix(in srgb, var(--ch-color) 30%, transparent); }
+html.cyber .ch.picked .ch-name::after { content: " ◆"; font-size: 8px; color: var(--ch-color); text-shadow: 0 0 6px var(--ch-color); }
+
+/* Claude: a solar ring turning behind its name, warm heat shimmer across the trace */
+html.cyber .ch[data-ch="claude"] .ch-fx {
+  background:
+    radial-gradient(circle at 22px 50%, transparent 9px, color-mix(in srgb, var(--claude-hi) 55%, transparent) 10px, transparent 12px),
+    linear-gradient(90deg, transparent, rgba(255, 194, 61, 0.14), transparent) 0 0 / 40% 100% no-repeat;
+}
+html.cyber .ch[data-ch="claude"].on .ch-fx { animation: fx-heat 2.4s ease-in-out infinite; }
+html.cyber .ch[data-ch="claude"].on .ch-fx::before { content: ""; position: absolute; left: 6px; top: 50%; width: 32px; height: 32px; margin-top: -16px; border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 60%, var(--claude-hi) 75%, transparent 80% 100%); -webkit-mask: radial-gradient(circle, transparent 12px, #000 13px, #000 15px, transparent 16px); mask: radial-gradient(circle, transparent 12px, #000 13px, #000 15px, transparent 16px);
+  animation: fx-spin 1.6s linear infinite; filter: drop-shadow(0 0 4px var(--claude-hi)); }
+@keyframes fx-heat { 0% { background-position: 0 0, -40% 0; } 100% { background-position: 0 0, 140% 0; } }
+
+/* Gemini: twin stars orbiting each other */
+html.cyber .ch[data-ch="gemini"].on .ch-fx::before, html.cyber .ch[data-ch="gemini"].on .ch-fx::after {
+  content: ""; position: absolute; top: 50%; left: 58%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 6px 2px var(--gemini-hi), 0 0 14px 4px color-mix(in srgb, var(--gemini-hi) 50%, transparent);
+  animation: fx-orbit 2.2s linear infinite; }
+html.cyber .ch[data-ch="gemini"].on .ch-fx::after { animation-delay: -1.1s; }
+html.cyber .ch[data-ch="gemini"].on .ch-fx { background: radial-gradient(ellipse 45% 70% at 58% 50%, rgba(76, 230, 255, 0.12), transparent 70%); animation: fx-twinkle 1.8s ease-in-out infinite; }
+/* a flat ellipse: x swings 40px, y 9px, the two stars half a turn apart */
+@keyframes fx-orbit { 0% { transform: translate(40px, 0) scale(1); } 25% { transform: translate(0, 9px) scale(1.3); } 50% { transform: translate(-40px, 0) scale(1); } 75% { transform: translate(0, -9px) scale(.7); } 100% { transform: translate(40px, 0) scale(1); } }
+@keyframes fx-twinkle { 50% { filter: brightness(1.5); } }
+
+/* ChatGPT: green code rain falling through the panel */
+html.cyber .ch[data-ch="chatgpt"].on .ch-fx {
+  background:
+    repeating-linear-gradient(180deg, rgba(93, 255, 159, 0.9) 0 3px, rgba(93, 255, 159, 0.25) 3px 6px, transparent 6px 17px) 0 0 / 100% 17px,
+    repeating-linear-gradient(180deg, transparent 0 8px, rgba(93, 255, 159, 0.7) 8px 10px, transparent 10px 23px) 0 0 / 100% 23px;
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 13px, #000 13px 15px, transparent 15px 22px);
+          mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 13px, #000 13px 15px, transparent 15px 22px);
+  opacity: .5; animation: fx-rain .8s linear infinite; }
+html.cyber .ch[data-ch="chatgpt"].on .ch-name { text-shadow: 0 0 8px var(--chatgpt-hi), 0 0 2px #fff; }
+@keyframes fx-rain { to { background-position: 0 17px, 0 23px; } }
+
+/* Grok: glitch bands and a split-colour name */
+html.cyber .ch[data-ch="grok"].on .ch-fx { background: linear-gradient(180deg, transparent 0 30%, rgba(194, 163, 255, 0.28) 30% 36%, transparent 36% 62%, rgba(255, 42, 109, 0.2) 62% 66%, transparent 66%); animation: fx-glitch 1.4s steps(1) infinite; }
+html.cyber .ch[data-ch="grok"].on .ch-name { animation: fx-split 1.4s steps(1) infinite; }
+@keyframes fx-glitch { 0% { transform: translateY(0); } 18% { transform: translateY(-30%) scaleX(1.02); } 36% { transform: translateY(22%); opacity: .4; } 54% { transform: translateY(-8%); opacity: 1; } 72% { transform: translateY(35%) scaleX(.98); } 90% { transform: translateY(0); opacity: .7; } }
+@keyframes fx-split { 0%, 100% { text-shadow: 0 0 8px var(--grok-hi); } 20% { text-shadow: -2px 0 #ff2a6d, 2px 0 #00f0ff; } 40% { text-shadow: 1px 0 #ff2a6d, -1px 0 #00f0ff; } 60% { text-shadow: 0 0 8px var(--grok-hi); } 80% { text-shadow: 2px 0 #00f0ff, -2px 0 #ff2a6d; } }
+
+/* Local: a reactor core breathing out shock rings */
+html.cyber .ch[data-ch="local"].on .ch-fx { background: radial-gradient(circle at 24px 50%, rgba(255, 92, 147, 0.55) 0 3px, rgba(255, 92, 147, 0.12) 6px, transparent 14px); animation: fx-beat 1.1s ease-in-out infinite; }
+html.cyber .ch[data-ch="local"].on .ch-fx::before, html.cyber .ch[data-ch="local"].on .ch-fx::after {
+  content: ""; position: absolute; left: 24px; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; border: 1px solid var(--local-hi);
+  box-shadow: 0 0 6px var(--local-hi); animation: fx-ring 1.6s ease-out infinite; }
+html.cyber .ch[data-ch="local"].on .ch-fx::after { animation-delay: -.8s; }
+@keyframes fx-beat { 0%, 100% { filter: brightness(1); } 15% { filter: brightness(1.8); } 30% { filter: brightness(1.1); } 45% { filter: brightness(1.5); } }
+@keyframes fx-ring { from { transform: scale(.6); opacity: 1; } to { transform: scale(9); opacity: 0; } }
+/* armed: a slow orbit of the core while the model waits, loaded */
+html.cyber .ch[data-ch="local"].ready .ch-fx { opacity: 1; background: radial-gradient(circle at 24px 50%, rgba(255, 92, 147, 0.35) 0 2px, transparent 8px); }
+@keyframes fx-spin { to { transform: rotate(360deg); } }
+
+/* ---------- messages: HUD readouts ---------- */
+html.cyber .msg.answer, html.cyber .msg.final {
+  position: relative; border-left-width: 0; padding-left: 18px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--m-color, var(--neon)) 8%, transparent), transparent 40%);
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+html.cyber .msg.answer::before, html.cyber .msg.final::before { content: ""; position: absolute; left: 0; top: 0; bottom: 12px; width: 2px;
+  background: linear-gradient(180deg, var(--m-color, var(--neon)), transparent); box-shadow: 0 0 10px var(--m-color, var(--neon)); }
+html.cyber .msg.claude { --m-color: var(--claude-hi); } html.cyber .msg.gemini { --m-color: var(--gemini-hi); } html.cyber .msg.chatgpt { --m-color: var(--chatgpt-hi); }
+html.cyber .msg.grok { --m-color: var(--grok-hi); } html.cyber .msg.local { --m-color: var(--local-hi); }
+html.cyber .msg .msg-head .who { color: var(--m-color, var(--neon)); text-shadow: 0 0 8px color-mix(in srgb, var(--m-color, var(--neon)) 60%, transparent); letter-spacing: .14em; }
+html.cyber .msg.final .msg-head .label { color: #02060a; background: var(--m-color, var(--neon)); padding: 1px 7px; font-weight: 700; clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); }
+/* a reply still being written: a scan line runs down its edge */
+html.cyber .msg[data-status="running"]::after { content: ""; position: absolute; left: 0; width: 2px; height: 40px; top: 0;
+  background: linear-gradient(180deg, transparent, #fff, transparent); box-shadow: 0 0 12px var(--m-color, var(--neon)); animation: hud-edge 1.2s linear infinite; }
+@keyframes hud-edge { from { transform: translateY(-40px); } to { transform: translateY(600%); } }
+html.cyber .user-bubble { border-color: rgba(255, 42, 109, 0.55); box-shadow: 0 0 22px -10px rgba(255, 42, 109, 0.7); }
+/* code: a terminal window */
+html.cyber .md pre { position: relative; padding-top: 26px; background: linear-gradient(180deg, rgba(0, 240, 255, 0.07) 0 20px, #02030a 20px); border: 1px solid var(--border-strong);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+html.cyber .md pre::before { content: "● ● ●"; position: absolute; left: 10px; top: 4px; font-size: 8px; letter-spacing: 2px; color: var(--neon-2); text-shadow: 10px 0 0 var(--neon-3), 0 0 6px var(--neon-2); }
+html.cyber .md table { border-collapse: collapse; }
+html.cyber .md th { background: rgba(0, 240, 255, 0.08); color: var(--neon); font-family: var(--ui); letter-spacing: .06em; text-transform: uppercase; font-size: 12px; }
+html.cyber .md th, html.cyber .md td { border-color: var(--border-strong); }
+html.cyber .tools .tool, html.cyber .tool-call { border-radius: 0; border-color: var(--border); background: rgba(3, 4, 10, 0.6); }
+
+/* ---------- empty state: an orbital beacon ---------- */
+html.cyber .empty-rings { filter: drop-shadow(0 0 10px rgba(0, 240, 255, 0.35)); animation: hud-float 6s ease-in-out infinite; }
+html.cyber .empty-rings circle { stroke-dasharray: 260 70; animation: hud-dash 9s linear infinite; }
+html.cyber .empty-rings circle:nth-child(2) { animation-direction: reverse; animation-duration: 11s; }
+html.cyber .empty-rings circle:nth-child(3) { animation-duration: 13s; }
+html.cyber .empty h1 { font-family: var(--ui); text-transform: uppercase; letter-spacing: .14em; font-size: 30px;
+  background: linear-gradient(90deg, var(--neon), #fff 40%, #fff 60%, var(--neon-2)); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 10px rgba(0, 240, 255, 0.35)); }
+@keyframes hud-dash { to { stroke-dashoffset: -330; } }
+@keyframes hud-float { 50% { transform: translateY(-6px); } }
+
+/* ---------- composer: the command console ---------- */
+html.cyber .composer { position: relative; background: linear-gradient(180deg, rgba(10, 13, 26, 0.95), rgba(5, 6, 13, 0.97)); }
+html.cyber .composer::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(var(--neon), var(--neon)) left top / 26px 2px no-repeat, linear-gradient(var(--neon), var(--neon)) left top / 2px 14px no-repeat,
+    linear-gradient(var(--neon-2), var(--neon-2)) right bottom / 26px 2px no-repeat, linear-gradient(var(--neon-2), var(--neon-2)) right bottom / 2px 14px no-repeat; }
+html.cyber .composer:focus-within { border-color: transparent;
+  background:
+    linear-gradient(180deg, rgba(10, 13, 26, 0.97), rgba(5, 6, 13, 0.98)) padding-box,
+    linear-gradient(90deg, var(--neon), var(--grok-hi), var(--neon-2), var(--neon)) border-box;
+  background-size: 100% 100%, 300% 100%; animation: hud-border 6s linear infinite; border: 1px solid transparent; }
+@keyframes hud-border { to { background-position: 0 0, 300% 0; } }
+html.cyber .composer textarea::placeholder { color: var(--muted); letter-spacing: .02em; }
+html.cyber .key { position: relative; transition: box-shadow .2s, color .2s, border-color .2s; clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%); padding-left: 14px; padding-right: 14px; }
+html.cyber .key[data-k="claude"] { --k: var(--claude-hi); } html.cyber .key[data-k="gemini"] { --k: var(--gemini-hi); } html.cyber .key[data-k="chatgpt"] { --k: var(--chatgpt-hi); }
+html.cyber .key[data-k="grok"] { --k: var(--grok-hi); } html.cyber .key[data-k="local"] { --k: var(--local-hi); }
+html.cyber .key:hover:not(:disabled) { border-color: var(--k); color: #fff; }
+html.cyber .key.lit { border-color: var(--k); color: #fff; background: linear-gradient(180deg, color-mix(in srgb, var(--k) 22%, #0b0e1d), #0b0e1d); box-shadow: 0 0 14px -4px var(--k), inset 0 0 10px -4px var(--k); text-shadow: 0 0 6px var(--k); }
+html.cyber .send:not(:disabled):not(.stop) { animation: hud-ready 2.4s ease-in-out infinite; }
+@keyframes hud-ready { 50% { box-shadow: 0 0 22px rgba(0, 240, 255, 0.8); } }
+
+/* ---------- dialogs: header with a scanning edge ---------- */
+html.cyber .brain-head { position: relative; background: linear-gradient(180deg, rgba(0, 240, 255, 0.05), transparent); }
+html.cyber .brain-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--neon), transparent) 0 0 / 30% 100% no-repeat; animation: hud-scan 4s ease-in-out infinite; }
+@keyframes hud-scan { 0% { background-position: -30% 0; } 100% { background-position: 130% 0; } }
+html.cyber dialog[open] { animation: hud-open .22s ease-out; }
+@keyframes hud-open { from { opacity: 0; transform: scale(.985) translateY(6px); filter: brightness(1.6); } }
+
+/* ---------- toasts, tooltips, scrollbars ---------- */
+html.cyber .toast { animation: hud-open .25s ease-out; }
+html.cyber ::-webkit-scrollbar-thumb { background: linear-gradient(180deg, rgba(0, 240, 255, 0.35), rgba(255, 42, 109, 0.3)); background-clip: padding-box; }
+@keyframes hud-blink { to { visibility: hidden; } }
+
+/* ---------- reduced motion: everything holds still ---------- */
+@media (prefers-reduced-motion: reduce) {
+  html.cyber::before, html.cyber .ch-fx, html.cyber .ch-fx::before, html.cyber .ch-fx::after, html.cyber .ch.on .ch-name, html.cyber .msg::after,
+  html.cyber .empty-rings, html.cyber .empty-rings circle, html.cyber .composer:focus-within, html.cyber .send, html.cyber .brain-head::after,
+  html.cyber dialog[open], html.cyber .toast, html.cyber .chat-item .busy { animation: none !important; }
+}
