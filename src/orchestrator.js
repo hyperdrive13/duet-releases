@@ -609,6 +609,17 @@ class TurnRunner {
         try { images.push(require('fs').readFileSync(a.path).toString('base64')); } catch { /* file gone */ }
       }
     }
+    // The reviewed skill for this request: Duet picks it (approved skills only) and puts it in this message, recorded as
+    // an activation. In the message rather than the system prompt, so the prompt cache keeps working.
+    if (this.useBrain && this.brain) {
+      try {
+        const reg = sharedOf(this.brain).skills;
+        const seen = sess.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+        const skip = reg.entries().filter((e) => seen.includes(`## Skill for this task: ${e.manifest.name} (`)).map((e) => e.id);
+        const pre = reg.preload(String(this.prompt || '').slice(0, 4000), { by: 'local', chatId: this.chat?.id || null, role: 'head', skip });
+        if (pre.block) { prompt += `\n\n${pre.block}`; entry.skills = pre.ids; }
+      } catch { /* no registry: the turn goes on without a skill */ }
+    }
     const common = this.localRunOptions(entry);
     // If the model isn't in memory yet, the wait before the first word is mostly loading it.
     const cfg = this.local.cfg();

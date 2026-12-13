@@ -226,6 +226,25 @@ class SkillRegistry {
     }).filter((x) => x.score >= 2).sort((a, b) => b.score - a.score).slice(0, k).map((x) => x.e);
   }
 
+  /**
+   * Duet picks the skill for a turn itself: the best approved match for the request (select), loaded (so the activation
+   * is recorded) and returned as a block for the turn's message. Models seldom load a skill that is only listed (Gate C,
+   * run 1: listed, never loaded). The block goes in the message, not the system prompt, so the prompt cache holds.
+   *   preload(text, { k, by, chatId, role, skip }) → { ids, block }   skip: ids already in the conversation
+   */
+  preload(text, { k = 1, by = 'model', chatId = null, role = null, skip = [] } = {}) {
+    const ids = [];
+    const parts = [];
+    for (const e of this.select(text, k + skip.length).filter((x) => !skip.includes(x.id)).slice(0, k)) {
+      const r = this.load(e.id, { by, chatId, role });
+      if (!r.ok) continue;
+      ids.push(e.id);
+      const files = r.files.map((f) => `- ${path.join(e.dir, ...f.split('/'))}`).join('\n');
+      parts.push(`## Skill for this task: ${e.manifest.name} (v${e.manifest.version})\nAn owner reviewed this skill and Duet picked it for this request. Follow it.${files ? ` Read its reference files with read_file when it tells you to:\n${files}` : ''}\n\n${r.body}`);
+    }
+    return { ids, block: parts.join('\n\n') };
+  }
+
   /** The instructions of a usable skill; refused otherwise. Every load is recorded (who, where, which version). */
   load(id, { by = 'model', chatId = null, role = null } = {}) {
     const all = this.entries();

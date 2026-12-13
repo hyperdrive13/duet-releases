@@ -129,6 +129,19 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   ok(reg2.select('review this IPC handler for path traversal and leaked secrets')[0]?.id === 'duet:security-review', 'and the security skill for a security review');
   ok(reg2.select('fix a typo in the readme').length === 0, 'neither for an unrelated small task');
 
+  // Preload: Duet picks the skill for the turn itself (models don't reliably load a listed skill: Gate C run 1)
+  const before = reg2.activations(100).length;
+  let pre = reg2.preload("Build a skill review card for Duet's Brain panel. It should look like it belongs in Duet.", { by: 'local', chatId: 'c1' });
+  ok(pre.ids[0] === 'duet:duet-design-taste' && /## Skill for this task: duet-design-taste/.test(pre.block) && /Duet's existing design system wins/.test(pre.block), 'preload picks the design skill for a UI request and includes its instructions');
+  ok(/references[\\/]duet-design-system\.md/.test(pre.block) && pre.block.includes(path.join(fresh, 'skills', 'duet-design-taste')), 'with the full paths of its reference files');
+  ok(reg2.activations(100).length === before + 1 && reg2.activations(1)[0].by === 'local' && reg2.activations(1)[0].chatId === 'c1', 'and records the activation (who, which chat)');
+  ok(reg2.preload('fix a typo in the readme').block === '' && reg2.preload('').ids.length === 0, 'nothing for an unrelated request');
+  pre = reg2.preload('Do a security review of this notes server and fix what you find');
+  ok(pre.ids[0] === 'duet:security-review', 'the security skill for a security review');
+  ok(reg2.preload('Build a settings panel', { skip: ['duet:duet-design-taste'] }).block === '', 'a skill already in the conversation is not added again');
+  reg2.revoke('creator-a', 'duet:duet-design-taste');
+  ok(reg2.preload('Build a settings panel component').ids.length === 0, 'a withdrawn skill is never preloaded');
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('ERR', e); process.exit(1); });
