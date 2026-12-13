@@ -12,12 +12,13 @@ function install(file, { maxBytes = 5 * 2 ** 20, target = console } = {}) {
   const write = (level, args) => {
     try {
       const line = `${new Date().toISOString().slice(0, 23)} ${process.pid} ${level} ${util.format(...args).replace(/\r?\n/g, '\n    ')}\n`;
-      if (size + line.length > maxBytes) {
+      const bytes = Buffer.byteLength(line);
+      if (size + bytes > maxBytes) {
         try { fs.renameSync(file, file.replace(/\.log$/, '.1.log')); } catch { /* best effort */ }
         size = 0;
       }
       fs.appendFileSync(file, line);
-      size += Buffer.byteLength(line);
+      size += bytes;
     } catch { /* never let logging break Duet */ }
   };
   for (const level of ['log', 'info', 'warn', 'error']) {
