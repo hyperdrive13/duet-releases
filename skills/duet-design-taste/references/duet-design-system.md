@@ -24,7 +24,7 @@ text uses Segoe UI. Dense, calm, dark. No gradients on controls, no glass, no gl
 | `--text-2` | `#b0b9c3` | secondary text |
 | `--muted` | `#78828d` | hints, timestamps, only at 12px+ and never for anything the user must read: 4.33:1 on `--bg`, 3.90:1 on `--surface`, 3.36:1 on `--surface-2` (all under 4.5:1) |
 | `--ok` | `#6fbf8a` | success |
-| `--danger` | `#e2686b` | errors, destructive buttons |
+| `--danger` | `#e2686b` | errors, destructive buttons. As text: 5.18:1 on `--bg`, 4.66:1 on `--surface`, but **4.01:1 on `--surface-2` and 4.41:1 on `--hover`** (under 4.5): put red text on `--bg`/`--surface`, or use it as a border/icon with `--text` for the words |
 | `--claude` / `--claude-hi` | `#be851c` / `#e5a640` | Claude channel |
 | `--gemini` / `--gemini-hi` | `#2a9fd0` / `#55c3ec` | Gemini channel |
 | `--local` / `--local-hi` | `#d9507f` / `#f07ba3` | local model channel |
