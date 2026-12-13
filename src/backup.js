@@ -15,7 +15,16 @@ const EXT = '.duetbackup';
 const FILES = ['chats.json', 'settings.json', 'usage.jsonl', 'prompts.json'];
 const DIRS = ['brain', 'artifacts', path.join('workspace', 'attachments')];
 // Settings that belong to this PC, not to the backup. (API keys in keys.json never go in: Windows ties them to this PC.)
-const MACHINE_SETTINGS = ['claudePath', 'agyPath', 'codexPath', 'grokPath', 'projectDir', 'localKind', 'localUrl', 'localModel', 'localGpuLayers', 'localThreads', 'localMlock', 'localBatch', 'localCtx', 'zoom', 'backupDir', 'autoBackup', 'lastAutoBackup'];
+const MACHINE_SETTINGS = ['claudePath', 'agyPath', 'codexPath', 'grokPath', 'projectDir', 'localKind', 'localUrl', 'localModel', 'localGpuLayers', 'localThreads', 'localMlock', 'localBatch', 'localCtx', 'zoom', 'backupDir', 'autoBackup', 'lastAutoBackup', 'hfToken'];
+// Secrets kept in settings.json never go into a backup file (the restore keeps this PC's own values, above).
+const SECRET_SETTINGS = ['hfToken'];
+const SECRET_KEY = /(token|secret|password|api_?key)$/i;
+function scrubSettings(buf) {
+  let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return buf; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return buf;
+  for (const k of Object.keys(j)) if (SECRET_SETTINGS.includes(k) || (SECRET_KEY.test(k) && typeof j[k] === 'string')) delete j[k];
+  return Buffer.from(JSON.stringify(j, null, 2));
+}
 
 function stamp(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
@@ -55,7 +64,8 @@ function createBackup(dataDir, outFile, { version, flush } = {}) {
   // Each file is read once: the same bytes are archived and hashed, so the manifest describes exactly what is inside.
   const hashes = {};
   for (const rel of files) {
-    const buf = fs.readFileSync(path.join(dataDir, rel));
+    let buf = fs.readFileSync(path.join(dataDir, rel));
+    if (rel === 'settings.json') buf = scrubSettings(buf);
     const name = rel.split(path.sep).join('/');
     zip.addFile(name, buf);
     hashes[name] = sha256(buf);
