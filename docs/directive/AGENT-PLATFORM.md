@@ -9,8 +9,9 @@ do not replace it. Upstream code (Cline, Taste Skill, BugHunter) is installed on
 
 ## Phase 0: audit (2026-12-08)
 
-Runtime found: PolyStrata 0.1.66 on `http://127.0.0.1:8080/v1` (Qwen3.6-35B-A3B heretic, native MTP, 64K context,
+Runtime found: PolyStrata `strata-poly.exe` (checkout `Documents\Duet-build\polystrata`: git tag `v0.2.20-poly.11` by `git describe --tags`, exe built 2026-12-06 04:24 MST; its `AGENTS.md` reads "Version 0.2.20, engine 0.1.66", so "0.1.66" is the engine version the server reports on `/metrics`, not the release tag) on `http://127.0.0.1:8080/v1` (Qwen3.6-35B-A3B heretic, native MTP, 64K context,
 2 slots, all 10,496 experts in VRAM, 18.7 GiB), CPU helper llama.cpp b12927 on `:8091` (Qwen3.5-4B heretic, 16K, 1 slot).
+The gate and bench evidence files record only the URL, with no version, build or fingerprint field, so tying Gates A/B and the baseline to this build is an inference (it was the only PolyStrata binary found on the PC, built before the runs), not verified evidence.
 Hardware: RTX 3090 24 GB, i9-10900K, 64 GB RAM. Note: 3 memory-type bug checks in 10 days (0x50, 0x1A, 0x50);
 the engine runs a stability-first profile (`../engine-tuning-research.md` in the build root) and heavy load tests wait.
 
@@ -21,8 +22,8 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | ID | Status | What exists | Gap to close |
 |---|---|---|---|
 | A01 | partial | Chat modes, TurnRunner, local agent loop; 46 suites; inference baseline | Output parity Duet vs engine direct; chat-window regression check |
-| A02 | pass (Gate A) | Native OpenAI tool calls + text fallback parser, schema check, governance guard (`local.js`, `toolbox.js`) | A test driving the real engine through a tool call |
-| A03 | pass (Gate A) | Both runtimes, real GPU model, hidden test 5/5 (below) | Make it a repeatable acceptance run; trim Duet's redundant re-verification |
+| A02 | pass (Gate A); build unverified; pending QA live re-run | Native OpenAI tool calls + text fallback parser, schema check, governance guard (`local.js`, `toolbox.js`) | A test driving the real engine through a tool call |
+| A03 | pass (Gate A); build unverified; pending QA live re-run | Both runtimes, real GPU model, hidden test 5/5 (below) | Make it a repeatable acceptance run; trim Duet's redundant re-verification |
 | A04 | pass (Gate B) | Helper takes background/quick work, falls back to main on error | Difficulty/uncertainty routing and escalation, routing reasons recorded |
 | A05 | pass (Gate B) | Duo review (helper critiques, main revises), one resident copy each | A split shared objective; check no second weight load |
 | A06 | pass (workflows) | create/run/spawn_agent, Workers limits, parent cancel, 25-step default, narrowing across all providers | Nested delegation stays off (workers have no agent tools) |
