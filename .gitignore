@@ -4,3 +4,5 @@ android/app/build/
 android/local.properties
 android/*.jks
 android/DuetRemote.apk
+
+node_modules/
