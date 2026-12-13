@@ -120,7 +120,7 @@ const MX_ROWS = [
   ['Resources', 'workerMaxPerTurn', 'Sub-agents per answer', 'int', 6, NEXT, ''],
   ['Resources', 'workerMinutes', 'Time budget per sub-agent (min)', 'int', 20, NEXT, 'Stopped when it runs out; the answer continues with what it has.'],
   ['Evolution', 'evolveEvalN','Evaluator tests per trial', 'int', 30, NEXT, 'Run twice (without and with the change). Fewer than 30 cannot show a difference beyond chance.'],
-  ['Evolution', 'evolveCode', 'Code changes', 'select', 'idle', NEXT, 'idle = run by themselves when Duet is idle; ask = you press Run now.', sel('idle', 'ask', 'off')],
+  ['Evolution', 'evolveCode', 'Code changes', 'select', 'ask', NEXT, 'ask = only when you press Run now (nothing it wrote runs without you); idle = by themselves when Duet is idle.', sel('ask', 'idle', 'off')],
   ['Evolution', 'evolveAutonomous', 'Full autonomy', 'bool', true, NEXT, 'While the model is loaded and you are idle, it reviews and improves itself on its own, web research included.'],
   ['Evolution', 'evolveReviewMin', 'Minutes between self-reviews', 'int', 60, NEXT, ''],
   ['Evolution', 'evolveIdleMin', 'Idle minutes before it works on itself', 'int', 10, NEXT, 'Code changes and self-reviews wait until you have been idle this long.'],

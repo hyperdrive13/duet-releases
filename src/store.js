@@ -3,6 +3,26 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+// The Hugging Face token never sits in settings.json as plain text: on disk it is sealed with Windows DPAPI (Electron
+// safeStorage, this user on this PC only) and opened in memory, so every reader keeps using settings.hfToken.
+// Without safeStorage (tests, plain Node) settings are written as they are.
+const SEALED = ['hfToken'];
+function safe() { try { const s = require('electron').safeStorage; return s && typeof s.isEncryptionAvailable === 'function' && s.isEncryptionAvailable() ? s : null; } catch { return null; } }
+function sealSettings(data, ss = safe(), opened = true) {
+  if (!ss || !data) return data;
+  const out = { ...data };
+  for (const k of SEALED) {
+    if (typeof out[k] === 'string' && out[k]) { out[k + 'Sealed'] = ss.encryptString(out[k]).toString('base64'); out[k] = ''; }
+    else if (opened) delete out[k + 'Sealed']; // cleared by the user (a sealed copy that could not be opened is kept)
+  }
+  return out;
+}
+function openSettings(data, ss = safe()) {
+  if (!ss || !data) return false;
+  for (const k of SEALED) { const v = data[k + 'Sealed']; if (typeof v === 'string' && v && !data[k]) { try { data[k] = ss.decryptString(Buffer.from(v, 'base64')); } catch { return false; } } }
+  return true;
+}
+
 class Store {
   constructor(dir) {
     this.dir = dir;
@@ -14,6 +34,7 @@ class Store {
     this.workspace = path.join(dir, 'workspace');
     let saved = this.read(this.settingsFile, {});
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {}; // "null" or a list: not settings
+    this.sealOpen = openSettings(saved); // the sealed Hugging Face token, opened in memory (plain text from older builds is sealed on the next save)
     // Installs from before model choice keep Claude, Gemini and Local, and get a one-time note about the new models.
     const existing = fs.existsSync(this.settingsFile);
     // New installs: PolyStrata is the default engine when its runtime ships with the app (llama.cpp otherwise, and
@@ -187,7 +208,7 @@ class Store {
       notifyQuietEnd: '07:00',
       notifyMaxPerHour: 3,        // interruptions per hour; more wait for the digest
       notifyDigestMin: 120,       // how often waiting news is summed up in one notification
-      evolveCode: 'idle',         // code changes: 'idle' = run by themselves when Duet is idle | 'ask' = you start them | 'off'
+      evolveCode: 'ask',          // code changes: 'ask' = only when you press Run now (your approval) | 'idle' = by themselves when Duet is idle | 'off'
       evolveAutonomous: true,     // while the model is loaded and you're idle, it reviews and improves itself on its own (web included)
       evolveReviewMin: 60,        // minutes between autonomous self-reviews
       evolveIdleMin: 10,          // minutes without a message from you before it works on itself
@@ -275,6 +296,7 @@ class Store {
 
   write(file, data) {
     if (this.frozen) return; // a backup is being restored: the old data must not be written over it
+    if (file === this.settingsFile) data = sealSettings(data, safe(), this.sealOpen !== false);
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
     // Antivirus or the indexer can hold the file for a moment on Windows: try the swap a few times.
@@ -312,4 +334,4 @@ class Store {
   }
 }
 
-module.exports = { Store };
+module.exports = { Store, sealSettings, openSettings };

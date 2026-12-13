@@ -22,7 +22,9 @@ function launchDetached(cmdLine, fallbackArgs) {
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => {
       const out = String(so || '').trim().split(/\s+/);
       if (!err && out[0] === '0' && Number(out[1]) > 0) return resolve({ pid: Number(out[1]), detached: true });
-      const child = spawn('powershell.exe', fallbackArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+      // Not detached: Windows ignores windowsHide for a detached process and would show a console. (WMI above is the
+      // normal path and outlives Duet; this fallback ends with Duet.)
+      const child = spawn('powershell.exe', fallbackArgs, { stdio: 'ignore', windowsHide: true });
       child.on('error', () => {});
       child.unref();
       resolve({ pid: child.pid || 0, detached: false });
@@ -38,9 +40,11 @@ class Jobs {
   alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
 
   /** The script a job runs: its command, output appended to the log as it comes, the exit code written at the end. */
-  script(id, cwd) {
+  script(id, cwd, sha256 = null) {
     return [
       "$ErrorActionPreference = 'Continue'",
+      // Runs the command only if it is still exactly what Duet wrote (the jobs folder is data, not trusted code).
+      sha256 ? `if ((Get-FileHash -LiteralPath ${psq(this.file(id, 'cmd.ps1'))} -Algorithm SHA256).Hash -ne '${sha256}') { [IO.File]::WriteAllText(${psq(this.file(id, 'log'))}, 'The job command changed after Duet wrote it; not running it.'); [IO.File]::WriteAllText(${psq(this.file(id, 'exit'))}, '1'); exit 1 }` : '',
       '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
       cwd ? `Set-Location -LiteralPath ${psq(cwd)}` : '',
       '$code = 0',
@@ -60,7 +64,8 @@ class Jobs {
     fs.writeFileSync(this.file(id, 'log'), '');
     // A BOM so Windows PowerShell reads the script as UTF-8 (commands may hold non-ASCII paths).
     fs.writeFileSync(this.file(id, 'cmd.ps1'), '\uFEFF' + String(command), 'utf8');
-    fs.writeFileSync(this.file(id, 'ps1'), '\uFEFF' + this.script(id, cwd), 'utf8');
+    const sha = require('crypto').createHash('sha256').update(fs.readFileSync(this.file(id, 'cmd.ps1'))).digest('hex').toUpperCase();
+    fs.writeFileSync(this.file(id, 'ps1'), '\uFEFF' + this.script(id, cwd, sha), 'utf8');
     const ps1 = this.file(id, 'ps1');
     const { pid, detached } = await this.launch(
       `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${ps1}"`,
