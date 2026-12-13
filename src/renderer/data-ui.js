@@ -100,3 +100,77 @@ const _renderTitleForExport = renderTitle;
 renderTitle = function () { _renderTitleForExport(); renderExportBtn(); };
 api.onTurnEvent((ev) => { if (ev.type === 'turn-done' || ev.type === 'turn-start') renderExportBtn(); });
 renderExportBtn();
+
+// ---------- import from the original Duet ----------
+const impEsc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const IMP_WORDS = { imported: 'Imported', partial: 'Imported, but some files were skipped', 'nothing-to-import': 'Nothing to import', 'skipped-existing-data': 'Not imported automatically (this Duet already had data)', failed: 'The import failed' };
+function impCountsLine(c) {
+  if (!c) return '';
+  return [dataPlural(c.files, 'file', 'files'), dataPlural(c.memories || 0, 'memory', 'memories'), dataPlural(c.skills || 0, 'skill', 'skills'), dataPlural(c.artifacts || 0, 'artifact', 'artifacts'), dataPlural(c.attachments || 0, 'attachment', 'attachments')].join(', ');
+}
+function impRender(st) {
+  const m = st.marker;
+  const when = m ? new Date(m.finishedAt || m.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  $('#importSummary').textContent = m ? `${IMP_WORDS[m.status] || m.status} · ${when}` : (st.sourceFound ? 'Not imported yet' : 'The original Duet was not found on this PC');
+  const lines = [];
+  if (m?.counts?.files) lines.push(`Copied ${impCountsLine(m.counts)}${m.merged ? ` and ${dataPlural(m.merged.chatsAdded, 'chat', 'chats')}` : ''}.`);
+  if (m?.note) lines.push(m.note);
+  if (m?.conflicts?.length) lines.push(`${dataPlural(m.conflicts.length, 'file', 'files')} already here with different content were kept as they are.`);
+  if (m?.backup) lines.push(`What was replaced is saved in ${m.backup}.`);
+  if (m?.error) lines.push(`Error: ${m.error}`);
+  if (m?.lastAttempt?.error) lines.push(`The last attempt failed: ${m.lastAttempt.error}`);
+  if (m?.hashes?.digest) lines.push(`Verified with SHA-256 (digest ${m.hashes.digest.slice(0, 12)}…).`);
+  $('#importStatus').textContent = lines.join(' ');
+  const skipped = m?.skipped || [];
+  $('#importSkipped').innerHTML = skipped.length
+    ? `<li><b>${dataPlural(skipped.length, 'file was', 'files were')} skipped and not imported:</b></li>` + skipped.map((s) => `<li><code>${impEsc(s.rel)}</code> ${impEsc(s.reason)}</li>`).join('')
+    : '';
+  $('#importRetry').classList.toggle('hidden', !skipped.length);
+  $('#importRun').disabled = !st.sourceFound;
+  $('#importRun').title = st.sourceFound ? '' : 'The original Duet\'s data folder was not found';
+  impBanner(m);
+}
+// A visible notice (not just a log line) while any file is waiting in the skipped list.
+function impBanner(m) {
+  let el = document.getElementById('importBanner');
+  const skipped = m?.skipped || [];
+  if (!skipped.length || m.noticeSeen) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'importBanner'; el.className = 'import-banner'; el.setAttribute('role', 'alert');
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `<span>Imported from the original Duet, but <b>${dataPlural(skipped.length, 'file was', 'files were')} skipped</b> (${impEsc(skipped.slice(0, 2).map((s) => s.rel).join(', '))}${skipped.length > 2 ? ', …' : ''}).</span><button type="button" data-imp="review">Review</button><button type="button" data-imp="retry">Retry</button><button type="button" data-imp="dismiss" class="ghost-link">Dismiss</button>`;
+  el.onclick = async (e) => {
+    const a = e.target?.dataset?.imp;
+    if (a === 'review') { openSettings(false, 'data'); refreshImportBox(); }
+    if (a === 'retry') impRetry();
+    if (a === 'dismiss') { await api.duetImport.ack(); el.remove(); }
+  };
+}
+async function refreshImportBox() {
+  try { impRender(await api.duetImport.status()); } catch (err) { $('#importSummary').textContent = cleanErr(err); }
+}
+function impAfter(r, busyBtn) {
+  busyBtn.disabled = false;
+  if (r.restarting) { toast('Imported. Restarting Duet to load your data…'); return; }
+  toast(r.ok ? (r.status === 'nothing-to-import' ? (r.note || 'Nothing to import.') : r.changed ? 'Import finished.' : 'Nothing new to import.') : `Import failed: ${r.error}`);
+  refreshImportBox();
+}
+async function impRetry() {
+  const b = $('#importRetry'); b.disabled = true;
+  try { impAfter(await api.duetImport.retrySkipped(), b); } catch (err) { b.disabled = false; alert(cleanErr(err)); }
+}
+$('#importRun').onclick = async (e) => {
+  if (!confirm('Copy your chats, memories and settings from the original Duet into this Duet?\n\nThe original is not changed. What you already have here is kept (chats are merged), and Duet restarts afterwards.')) return;
+  const b = e.currentTarget; b.disabled = true;
+  try { impAfter(await api.duetImport.run(), b); } catch (err) { b.disabled = false; alert(cleanErr(err)); }
+};
+$('#importRetry').onclick = impRetry;
+api.onTurnEvent((ev) => {
+  if (ev.type !== 'import-progress') return;
+  const p = ev.progress || {};
+  $('#importStatus').textContent = p.phase === 'copying' ? `Copying ${p.done} of ${p.total}…` : p.phase === 'committing' ? 'Putting the files in place…' : 'Looking at the original Duet…';
+});
+$('#openSettings').addEventListener('click', refreshImportBox);
+refreshImportBox(); // first start: shows the notice when the first-run import skipped anything

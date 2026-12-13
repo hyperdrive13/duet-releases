@@ -540,3 +540,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .speed-row .sp small { color: var(--muted); font-size: 12px; }
 
 #localModelName { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* import from the original Duet */
+.import-skipped { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); max-height: 160px; overflow: auto; }
+.import-skipped:empty { display: none; }
+.import-skipped code { font-size: 12px; color: var(--text); }
+.import-banner { position: fixed; left: 16px; bottom: 16px; z-index: 60; max-width: 560px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+.import-banner button { border: 1px solid var(--border-strong); background: transparent; color: inherit; border-radius: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.import-banner .ghost-link { border: 0; text-decoration: underline; color: var(--muted); }

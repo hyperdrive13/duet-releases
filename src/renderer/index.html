@@ -434,6 +434,16 @@
         </div>
         <div class="auto-status" id="backupStatus"></div>
       </div>
+      <div class="data-box" id="importBox">
+        <div class="update-line"><b>Import from the original Duet</b><span id="importSummary">…</span></div>
+        <div class="update-actions">
+          <button type="button" id="importRun">Re-import from original Duet</button>
+          <button type="button" id="importRetry" class="hidden">Retry skipped files</button>
+        </div>
+        <div class="auto-status" id="importStatus"></div>
+        <ul id="importSkipped" class="import-skipped"></ul>
+        <small class="muted-note">Copies your chats, memories, artifacts, attachments, workspace and preferences from the original Duet. The original is only read, never changed. Whatever this Duet already has is kept (chats are merged), and anything replaced is saved in the import-backups folder first.</small>
+      </div>
       </section>
       <section class="tab-pane s-pane" data-spane="updates">
         <p class="pane-note">Duet updates itself in the background. Here is what changed in each version.</p>
