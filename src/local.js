@@ -534,6 +534,20 @@ async function fetchUrl(url, offset = 0) {
 // Paths the model may not read at any depth (governance secret paths: the evaluator's held-out tests, private memory).
 // Set by the orchestrator; recursive tools (search_files) skip them inside the folders they walk.
 let readGuard = null;
+/**
+ * A security findings record (SECURITY-FINDINGS*.md) never keeps a secret: after every write its tokens, keys and
+ * known secret values are masked, and Duet stamps it with the last failing-first regression verification
+ * (src/secfindings.js). Returns a note for the tool output ('' for other files).
+ */
+function findingsGuard(p) {
+  try {
+    const sf = require('./secfindings');
+    if (!sf.isFindingsRecord(p)) return '';
+    const r = sf.prepareRecord(p, fs.readFileSync(p, 'utf8'));
+    fs.writeFileSync(p, r.text, 'utf8');
+    return `\n(findings record: ${r.masked} secret value(s) masked; regression verification: ${r.verification ? (r.verification.accepted ? 'accepted' : 'NOT accepted') : 'not run yet'})`;
+  } catch (e) { return `\n(findings record could not be checked: ${e.message})`; }
+}
 function setReadGuard(f) { readGuard = typeof f === 'function' ? f : null; }
 
 /**
@@ -623,10 +637,10 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       const content = String(args.content ?? '');
       if (args.append) {
         fs.appendFileSync(p, content, 'utf8');
-        return { output: `Appended ${Buffer.byteLength(content)} bytes to ${p}` };
+        return { output: `Appended ${Buffer.byteLength(content)} bytes to ${p}${findingsGuard(p)}` };
       }
       fs.writeFileSync(p, content, 'utf8');
-      return { output: `Wrote ${Buffer.byteLength(content)} bytes to ${p}` };
+      return { output: `Wrote ${Buffer.byteLength(content)} bytes to ${p}${findingsGuard(p)}` };
     }
     if (name === 'edit_file') {
       const p = abs(args.path);
@@ -665,7 +679,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
         const newLines = newT.split(/\r?\n/);
         const out = before.concat(newLines).concat(after).join(crlf ? '\r\n' : '\n');
         fs.writeFileSync(p, out, 'utf8');
-        return { output: `Replaced lines ${s}-${e} with ${newLines.length} line(s) in ${p}. Around the change:\n${newLines.map((l, i) => `${s + i}: ${l}`).join('\n')}` };
+        return { output: `Replaced lines ${s}-${e} with ${newLines.length} line(s) in ${p}. Around the change:\n${newLines.map((l, i) => `${s + i}: ${l}`).join('\n')}${findingsGuard(p)}` };
       }
       // Strip read_file line-number prefixes if every line has one (e.g. "123: ")
       {
@@ -709,7 +723,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       const line = out.slice(0, out.indexOf(newT)).split(/\r?\n/).length;
       const from = Math.max(1, line - 2);
       const shown = out.split(/\r?\n/).slice(from - 1, line + newT.split(/\r?\n/).length + 1).map((x, i) => `${from + i}: ${x}`).join('\n');
-      return { output: `Edited ${p} (${args.replace_all ? count : 1} replacement${args.replace_all && count > 1 ? 's' : ''}). Around the change:\n${clipOut(shown, 4000)}` };
+      return { output: `Edited ${p} (${args.replace_all ? count : 1} replacement${args.replace_all && count > 1 ? 's' : ''}). Around the change:\n${clipOut(shown, 4000)}${findingsGuard(p)}` };
     }
     if (name === 'web_search') {
       const results = await webSearch(String(args.query || ''), Math.max(1, Math.min(20, Number(args.max_results) || 8)));

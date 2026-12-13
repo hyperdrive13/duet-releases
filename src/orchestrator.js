@@ -1577,6 +1577,8 @@ function buildToolbox({ brain, artifacts, local = null, runner = null }) {
   box.add(privateMemory.provider());
   box.add(curiosity.provider());
   box.add(experiments.provider());
+  // Security review: snapshot before a fix, failing-first verification of the regression test (src/secfindings.js).
+  box.add(require('./secfindings').provider());
   // What the system tool sees becomes observations in the world model.
   box.add(require('./sysinfo').sysProvider((r) => { try { world.ingestSystem(r); } catch { /* report only */ } }));
   galaxy.attach(box); // forged tools, the galaxy tool, the core-orbit lens and usage gravity
