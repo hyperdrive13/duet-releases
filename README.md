@@ -4,7 +4,7 @@
 problem out together and hand you one answer. Your local model isn't just a chatbot: it is a full agent that can read
 and write files, run commands, build and test programs, search the web, remember what it learns, and improve itself.
 
-[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.2%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.3%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe)
 &nbsp;[All releases](https://github.com/hyperdrive13/duet-releases/releases)
 
 Duet Matrix is a variant of **Duet**, created by [@elevated1204](https://github.com/elevated1204) and
@@ -55,7 +55,7 @@ own data folder and its own ports, so both can be installed at once.
 | **Channels** | Give your crew tasks from **Telegram, Discord or Slack** and get the answer back there. Only the people you allow are answered, the bot tokens stay encrypted on your PC, and no port is opened. |
 | **Schedules** | Tasks the crew runs by itself: every weekday at 09:00, every 2 hours, and so on. The result can be posted to a channel. |
 | **Budgets** | Today's tokens per model against its daily budget, shown in the Station (a bar under each bay). |
-| **Live HUD** | The panels at the top come alive while a model works (scan beam, lock-on brackets, a LIVE tag) and glow "armed" while your local model is loaded and waiting. |
+| **Futuristic HUD** | The whole window is a neon command console. Each model's panel at the top has its own action while it works: Claude a turning solar ring, Gemini twin orbiting stars, ChatGPT green code rain, Grok glitch bands, Local a reactor core. Click a panel to add or remove that model from your next message. Replies stream in as colour-coded readouts, code shows as a terminal. |
 | **Memory** | The Möbius memory core remembers facts, episodes and skills across chats, recalls what matters for each message, and folds duplicates together. |
 | **Self-evolution** | The model scores its own answers, writes rules for itself, tunes its settings and proposes code changes. Every change is a trial and is undone if answers get worse. |
 | **Full control** | The **Matrix** panel shows every setting (172 of them), from sampling per role to server flags, with import and export. |
@@ -73,7 +73,7 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 
 ### Option A: the installer (easiest)
 
-1. Download **[Duet-Matrix-Setup-0.3.2.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe)**
+1. Download **[Duet-Matrix-Setup-0.3.3.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe)**
    (about 121 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
 2. Double-click it. Windows may show **"Windows protected your PC"**, because the installer isn't code-signed yet: click
    **More info → Run anyway**.
@@ -86,8 +86,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 **PowerShell** (downloads, installs silently, then starts it):
 
 ```powershell
-$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe'
-$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe"
+$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe'
+$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe"
 Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
 Start-Process $exe -ArgumentList '/S' -Wait          # /S = silent install
 Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
@@ -96,25 +96,25 @@ Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
 **Command Prompt (cmd)**:
 
 ```bat
-curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe
+curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe
 "%TEMP%\Duet-Matrix-Setup.exe" /S
 ```
 
 **GitHub CLI**:
 
 ```powershell
-gh release download v0.3.2-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
-& "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe" /S
+gh release download v0.3.3-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
+& "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe" /S
 ```
 
 **Check the download** (optional): compare the file's SHA-256 with the one listed in the release notes.
 
 ```powershell
-(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe" -Algorithm SHA256).Hash
+(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe" -Algorithm SHA256).Hash
 ```
 
 **Install into another folder** (silent): add `/D=` as the last argument, for example
-`Duet-Matrix-Setup-0.3.2.exe /S /D=D:\Apps\Duet Matrix`.
+`Duet-Matrix-Setup-0.3.3.exe /S /D=D:\Apps\Duet Matrix`.
 
 ### Option C: build it from source
 
@@ -131,7 +131,7 @@ git clone -b release/duet-matrix-0.3.0 https://github.com/hyperdrive13/duet-rele
 cd duet-matrix
 npm ci --ignore-scripts                 # install dependencies exactly as locked
 node node_modules/electron/install.js   # fetch the Electron runtime (scripts are off by default in .npmrc)
-npm test                                # run all test suites (84 files)
+npm test                                # run all test suites (85 files)
 npm start                               # run Duet Matrix from source
 npm run dist                            # build the installer into dist-release\
 ```
@@ -411,7 +411,7 @@ you, and it is why these protections exist:
 ## Development
 
 ```powershell
-npm test                         # all test suites (84 files)
+npm test                         # all test suites (85 files)
 node scripts/run-tests.js strata # only the suites whose names contain "strata"
 node test\stratatest.js          # one suite directly
 npm start                        # run from source
