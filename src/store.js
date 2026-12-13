@@ -86,7 +86,7 @@ class Store {
       localManualStart: true,     // only you start the local model (Power); background work never does
       localSelfCheck: true,       // the local model questions its own draft before answering
       localReflect: true,         // every few replies it reflects on what it learned about you
-      localReflectEvery: 5,           // prompt batch size: 4x faster reading of long prompts than the default 512
+      localReflectEvery: 5,       // local replies between reflections
       // Capacity hand-off
       failover: true,             // hand a step to the local model when Claude/Gemini hit a limit
       claudeDailyBudget: 0,       // tokens per day excluding cache reads (0 = only on real limit errors)
@@ -120,12 +120,12 @@ class Store {
       llamaRequest: { head: {}, background: {} }, // per-request sampling profiles by role
       controlPresets: {},         // named snapshots of the whole Control panel
       agentMaxSteps: 0,           // tool steps per local answer (0 = unlimited)
-      subAgentSteps: 0,
-  galaxyMode: 'galaxy',        // tools: small declared core orbit + everything else through the galaxy tool
-  galaxyGrow: true,           // forge new tools by itself when tools fail or steps repeat
-  galaxyGrowEvery: 6,
-  galaxyPinMax: 6,
-  galaxyHalfLifeDays: 7,           // tool steps per sub-agent run (0 = unlimited)
+      subAgentSteps: 0,           // tool steps per sub-agent run (0 = unlimited)
+      galaxyMode: 'galaxy',       // tools: small declared core orbit + everything else through the galaxy tool
+      galaxyGrow: true,           // forge new tools by itself when tools fail or steps repeat
+      galaxyGrowEvery: 6,
+      galaxyPinMax: 6,
+      galaxyHalfLifeDays: 7,
       nameMinDays: 7,             // the head model names itself no sooner than this many days in…
       nameMinReplies: 30,         // …and a random reply between this and this + 20 (stock Duet: 6-18 replies)
       selfCheckSteps: 15,         // tool steps the self-check may use
