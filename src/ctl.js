@@ -41,13 +41,13 @@ try {
 [Console]::Out.WriteLine([string]$r.output)
 if ($r.exitCode) { exit [int]$r.exitCode }
 `;
-const CMD = '@powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File "%~dp0duetctl.ps1" %*\r\n';
+const CMD = '@powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -File "%~dp0duetctl.ps1" %*\r\n';
 // Git Bash (Claude Code's shell on Windows) runs extensionless scripts, not .cmd: a small sh shim. Path conversion is
 // off so values like /* css */ reach Duet unchanged.
 const SH = [
   '#!/bin/sh',
   'export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"',
-  'exec powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")")\\duetctl.ps1" "$@"',
+  'exec powershell.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")")\\duetctl.ps1" "$@"',
   '',
 ].join('\n');
 

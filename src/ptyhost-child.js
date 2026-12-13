@@ -4,6 +4,21 @@
 // and its terminals, not Duet. Started by src/ptyhost.js; talks over the Node IPC channel.
 //   in : {op:'spawn', id, file, args, opts} | {op:'write', id, data} | {op:'resize', id, cols, rows} | {op:'kill', id}
 //   out: {ev:'ready'} | {ev:'data', id, data} | {ev:'exit', id, exitCode, signal, error?}
+// node-pty's ConPTY kill forks a helper (conpty_console_list_agent) without windowsHide. When the parent is a
+// console program (node.exe, e.g. Duet run from a terminal or tests) that helper would flash a console window,
+// so every fork from this process is hidden. Duet's own terminals are ConPTY pseudo-consoles and show no window.
+if (process.platform === 'win32') {
+  const cp = require('child_process');
+  if (!cp.fork.duetHidden) {
+    const origFork = cp.fork;
+    const hiddenFork = function fork(mod, args, opts) {
+      if (Array.isArray(args)) return origFork.call(this, mod, args, { ...(opts || {}), windowsHide: true });
+      return origFork.call(this, mod, { ...(args || {}), windowsHide: true });
+    };
+    hiddenFork.duetHidden = true;
+    cp.fork = hiddenFork;
+  }
+}
 let pty;
 try { pty = require(process.env.DUET_PTY_MODULE || 'node-pty'); } catch (e) { pty = null; process.send?.({ ev: 'fatal', error: e.message }); }
 const terms = new Map();

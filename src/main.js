@@ -1615,6 +1615,8 @@ Continue this work from the Next step. Do it yourself with your tools, check the
 app.whenReady().then(async () => {
   // Deny web permissions (camera, microphone, location...) except what Duet's own page needs (src/permissions.js).
   require('./permissions').install(require('electron').session.defaultSession);
+  // Sign-in and install output (Settings → Logins) goes to logins.log in Duet's data folder; never block start-up.
+  try { logins.setLogDir(app.getPath('userData')); } catch (e) { console.error('logins log dir', e.message); }
   if (takeOver) gotLock = await takeOverLock();
   if (!gotLock) return app.quit();
   store = new Store(app.getPath('userData'));

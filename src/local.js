@@ -1034,7 +1034,9 @@ class LocalModel {
   spawnServer(exe, env = process.env) {
     let out = 'ignore';
     try { if (this.logDir) out = fs.openSync(path.join(this.logDir, 'ollama-serve.log'), 'a'); } catch { /* no log */ }
-    const child = spawn(exe, ['serve'], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
+    // Not detached: Windows ignores windowsHide for a detached child, which would give it its own console window.
+    // Without detached the server still keeps running after Duet exits (Windows doesn't end children with their parent).
+    const child = spawn(exe, ['serve'], { stdio: ['ignore', out, out], windowsHide: true, env });
     child.unref();
     if (typeof out === 'number') fs.close(out, () => {});
   }

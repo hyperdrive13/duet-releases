@@ -5,7 +5,7 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { CliError, CAPACITY, cleanEnv, stripAnsi, watchdog, killTree } = require('./cli');
+const { CliError, CAPACITY, cleanEnv, stripAnsi, watchdog, killTree, hiddenLaunch } = require('./cli');
 
 // cmd.exe (for .cmd wrappers) needs arguments with spaces or special characters quoted.
 const isScript = (exe) => /\.(cmd|bat)$/i.test(exe);
@@ -119,7 +119,8 @@ function runCodex({ exe, prompt, sessionId, model, effort, cwd, extraArgs = [], 
     if (sessionId) args.push('resume', sessionId);
     args.push('-');
     let child;
-    try { child = spawn(q(exe), args.map(q), { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, shell: isScript(exe) }); }
+    try { const [file, argv, verbatim] = hiddenLaunch(exe, args, q);
+      child = spawn(file, argv, { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, windowsVerbatimArguments: verbatim }); }
     catch (err) { return reject(new CliError(`Could not start Codex: ${err.message}`)); }
 
     let buf = '', stderr = '', text = '', sid = sessionId || null, usage = null, failure = null, finished = false;
@@ -184,7 +185,8 @@ function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signa
     const env = { ...cleanEnv(), ...(extraEnv || {}) };
     if (model) env.GROK_DEFAULT_MODEL = model;
     let child;
-    try { child = spawn(q(exe), ['--no-auto-update', 'agent', ...(alwaysApprove ? ['--always-approve'] : []), 'stdio'], { cwd, env, windowsHide: true, shell: isScript(exe) }); }
+    try { const [file, argv, verbatim] = hiddenLaunch(exe, ['--no-auto-update', 'agent', ...(alwaysApprove ? ['--always-approve'] : []), 'stdio'], q);
+      child = spawn(file, argv, { cwd, env, windowsHide: true, windowsVerbatimArguments: verbatim }); }
     catch (err) { return reject(new CliError(`Could not start Grok: ${err.message}`)); }
 
     let buf = '', stderr = '', text = '', sid = null, nextId = 1, loading = false, finished = false, usage = null;

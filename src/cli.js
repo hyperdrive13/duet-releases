@@ -67,6 +67,19 @@ class CliError extends Error {
  * Ends a model's process and everything it started. On Windows a .cmd runs inside cmd.exe, and killing cmd.exe
  * alone leaves the real CLI (and any command it was running) working in the background.
  */
+/**
+ * How to start a program without a shell and without a console window. Windows can't start a .cmd/.bat directly
+ * (Node refuses it unless shell is set, and a shell is cmd.exe anyway), so a script runs as
+ * cmd.exe /d /s /c "<script> <args>", with the arguments quoted exactly as the caller quoted them for the shell before.
+ * Returns [file, args, verbatim] for spawn/execFile; verbatim keeps cmd.exe's quoting as written.
+ */
+function hiddenLaunch(exe, args, q = (a) => a) {
+  if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(String(exe))) return [exe, args, false];
+  const comspec = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+  const line = [q(exe), ...args.map(q)].join(' ');
+  return [comspec, ['/d', '/s', '/c', '"' + line + '"'], true];
+}
+
 function killTree(child) {
   if (!child || child.exitCode !== null) return;
   if (process.platform === 'win32' && child.pid) {
@@ -139,7 +152,8 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs
     // A .cmd runs through cmd.exe, which splits on spaces, so paths like a project folder need quotes.
     // Embedded quotes are doubled so an argument cannot close its quotes and add cmd.exe commands.
     const q = (a) => (isScript && /[\s&()^|<>"%!]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a);
-    const child = spawn(q(exe), args.map(q), { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, shell: isScript });
+    const [file, argv, verbatim] = hiddenLaunch(exe, args, q);
+    const child = spawn(file, argv, { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, windowsVerbatimArguments: verbatim });
     let buf = '', stderr = '', streamed = '', lastAssistant = '', result = null, sid = sessionId || null;
     let finished = false;
 
@@ -353,7 +367,8 @@ async function checkClis(settings) {
   const env = cleanEnv();
   // Asynchronous: these used to run one after another with execFileSync and froze Duet for up to ~2 minutes.
   const run = (exe, args) => new Promise((resolve) => {
-    require('child_process').execFile(exe, args, { env, windowsHide: true, encoding: 'utf8', timeout: 20000, shell: /\.(cmd|bat)$/i.test(exe) }, (err, stdout, stderr) => {
+    const [file, argv, verbatim] = hiddenLaunch(exe, args);
+    require('child_process').execFile(file, argv, { env, windowsHide: true, windowsVerbatimArguments: verbatim, encoding: 'utf8', timeout: 20000 }, (err, stdout, stderr) => {
       // Some CLIs (codex login status) answer on stderr even when they succeed.
       if (!err) return resolve(String(stdout).trim() || String(stderr || '').trim());
       resolve(((stdout || '') + (stderr || '')).trim() || null);
@@ -411,4 +426,4 @@ async function checkClis(settings) {
   return out;
 }
 
-module.exports = { claudeLimits, runClaude, runAgy, resolveExe, checkClis, CliError, cleanEnv, stripAnsi, CAPACITY, watchdog, killTree };
+module.exports = { hiddenLaunch, claudeLimits, runClaude, runAgy, resolveExe, checkClis, CliError, cleanEnv, stripAnsi, CAPACITY, watchdog, killTree };
