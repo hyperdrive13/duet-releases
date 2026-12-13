@@ -4,7 +4,7 @@
 problem out together and hand you one answer. Your local model isn't just a chatbot: it is a full agent that can read
 and write files, run commands, build and test programs, search the web, remember what it learns, and improve itself.
 
-[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.0%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.0-matrix/Duet-Matrix-Setup-0.3.0.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.1%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe)
 &nbsp;[All releases](https://github.com/hyperdrive13/duet-releases/releases)
 
 Duet Matrix is a variant of **Duet**, created by [@elevated1204](https://github.com/elevated1204) and
@@ -24,10 +24,12 @@ own data folder and its own ports, so both can be installed at once.
   - [Option A: the installer (easiest)](#option-a-the-installer-easiest)
   - [Option B: from a terminal (PowerShell, cmd or GitHub CLI)](#option-b-from-a-terminal)
   - [Option C: build it from source](#option-c-build-it-from-source)
+  - [Updates](#updates)
   - [Uninstall](#uninstall)
 - [First start](#first-start)
 - [Set up a local model (choose your engine)](#set-up-a-local-model-choose-your-engine)
 - [Your local model as a full agent](#your-local-model-as-a-full-agent)
+- [Station: watch your crew work](#station-watch-your-crew-work)
 - [Tour of the app](#tour-of-the-app)
 - [Use Duet from your phone](#use-duet-from-your-phone)
 - [Everyday use](#everyday-use)
@@ -47,12 +49,15 @@ own data folder and its own ports, so both can be installed at once.
 | **Many models, one window** | Claude, Gemini, ChatGPT and Grok run through their official command-line tools (your own sign-ins), and your local model runs on your PC. Light one key to ask that model, or several to have them debate and write one combined answer. |
 | **Any local engine** | **llama.cpp** (Duet downloads and runs it), **PolyStrata**, **Strata**, or **any OpenAI-compatible server** (LM Studio, Jan, vLLM, KoboldCpp, TabbyAPI and others). Switch any time in Models → Server type. |
 | **A real agent, not a chatbot** | The local model has tools: run commands, read, write and edit files, search files, browse and search the web, plan, spawn sub-agents, run workflows, and forge new tools for itself. It works step by step until the job is done. |
+| **Watch your crew work** | The **Station** is a pixel space station where every model has a bay and every sub-agent a pod. A lit desk is a live run, the gear lights up when an agent really uses the web, files or commands, and a harness log lists every step. Switch gear off to take that capability away from every agent. |
+| **Live HUD** | The panels at the top come alive while a model works (scan beam, lock-on brackets, a LIVE tag) and glow "armed" while your local model is loaded and waiting. |
 | **Memory** | The Möbius memory core remembers facts, episodes and skills across chats, recalls what matters for each message, and folds duplicates together. |
 | **Self-evolution** | The model scores its own answers, writes rules for itself, tunes its settings and proposes code changes. Every change is a trial and is undone if answers get worse. |
 | **Full control** | The **Matrix** panel shows every setting (172 of them), from sampling per role to server flags, with import and export. |
 | **Safety built in** | Governance checks every action, an emergency stop, a hash-chained audit log, owner PINs, and a sandbox for tools the model writes itself. |
 | **Phone remote** | Pair your Android phone (or any phone browser) and chat with Duet from anywhere on your network. |
 | **Self-healing** | A crash watchdog restarts Duet, stalled replies are retried, and updates roll back automatically if the new version doesn't start. |
+| **Updates from this repository** | **Settings → Updates** checks this repository's releases (never the original Duet's), downloads a newer Duet Matrix and installs it when you restart. |
 
 ---
 
@@ -63,8 +68,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 
 ### Option A: the installer (easiest)
 
-1. Download **[Duet-Matrix-Setup-0.3.0.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.0-matrix/Duet-Matrix-Setup-0.3.0.exe)**
-   (about 126 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
+1. Download **[Duet-Matrix-Setup-0.3.1.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe)**
+   (about 121 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
 2. Double-click it. Windows may show **"Windows protected your PC"**, because the installer isn't code-signed yet: click
    **More info → Run anyway**.
 3. Pick where to install (or keep the default) and click **Install**. No administrator rights are needed: it installs
@@ -76,8 +81,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 **PowerShell** (downloads, installs silently, then starts it):
 
 ```powershell
-$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.0-matrix/Duet-Matrix-Setup-0.3.0.exe'
-$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.0.exe"
+$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe'
+$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe"
 Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
 Start-Process $exe -ArgumentList '/S' -Wait          # /S = silent install
 Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
@@ -86,25 +91,25 @@ Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
 **Command Prompt (cmd)**:
 
 ```bat
-curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.0-matrix/Duet-Matrix-Setup-0.3.0.exe
+curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe
 "%TEMP%\Duet-Matrix-Setup.exe" /S
 ```
 
 **GitHub CLI**:
 
 ```powershell
-gh release download v0.3.0-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
-& "$env:TEMP\Duet-Matrix-Setup-0.3.0.exe" /S
+gh release download v0.3.1-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
+& "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe" /S
 ```
 
 **Check the download** (optional): compare the file's SHA-256 with the one listed in the release notes.
 
 ```powershell
-(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.0.exe" -Algorithm SHA256).Hash
+(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe" -Algorithm SHA256).Hash
 ```
 
 **Install into another folder** (silent): add `/D=` as the last argument, for example
-`Duet-Matrix-Setup-0.3.0.exe /S /D=D:\Apps\Duet Matrix`.
+`Duet-Matrix-Setup-0.3.1.exe /S /D=D:\Apps\Duet Matrix`.
 
 ### Option C: build it from source
 
@@ -121,7 +126,7 @@ git clone -b release/duet-matrix-0.3.0 https://github.com/hyperdrive13/duet-rele
 cd duet-matrix
 npm ci --ignore-scripts                 # install dependencies exactly as locked
 node node_modules/electron/install.js   # fetch the Electron runtime (scripts are off by default in .npmrc)
-npm test                                # run all test suites (81 files)
+npm test                                # run all test suites (82 files)
 npm start                               # run Duet Matrix from source
 npm run dist                            # build the installer into dist-release\
 ```
@@ -131,6 +136,13 @@ Running from source uses the same data folder as the installed app. To try it wi
 ```powershell
 $env:DUET_USER_DATA = "$HOME\duet-matrix-test"; npm start
 ```
+
+### Updates
+
+Duet Matrix updates itself from **this repository's Releases** (its own `matrix` channel), never from the original
+Duet. Open **Settings → Updates** and press **Check for updates**: a newer version downloads in the background and
+installs when you restart Duet Matrix. You can also download the newest installer from the
+[Releases page](https://github.com/hyperdrive13/duet-releases/releases) and run it over the old one; your data is kept.
 
 ### Uninstall
 
@@ -205,6 +217,31 @@ With **Tool access = full** (the default), your local model can do the work, not
 There is no limit on steps per answer by default (Matrix → Agent behaviour → *Tool steps per answer*, 0 = unlimited);
 it stops on its own after 15 failures in a row. Prefer to approve each command? Set **Tool access** to `ask`. Want a
 plain chatbot? Set it to `off`.
+
+---
+
+## Station: watch your crew work
+
+<p align="center"><img src="docs/images/matrix-station.png" alt="The Station: each model has a bay and each sub-agent a pod; a harness log, comms and gear controls on the right" width="860" /></p>
+
+Open **Station** in the left rail. *(The picture shows sample events; in the app everything comes from real runs.)*
+
+- **Every bay is a model** (Claude, Gemini, ChatGPT, Grok, Local) and **every pod is a sub-agent** your local model
+  started. **A lit desk is a live run**: the crew member sits down only while that model is really working, and the
+  monitor scrolls in its colour.
+- **Delegation you can see.** When your local lead hands work to sub-agents, a beam runs from the LOCAL bay to each
+  working pod. Pods empty again when their agent finishes.
+- **Gear is real capability.** The roof **dish** beams when an agent uses the web, the **cabinet** blinks for files
+  and the **workbench** sparks for commands, with the tool's name shown in the bay. In **Gear** on the right you can
+  switch each one off: that places a governance hold, so *no* agent may use it until you switch it back on (the
+  gear goes dark with a red light). Switching **Crew pods** off stops new sub-agents.
+- **Comms.** Type a task and press **Send**: it goes to the models whose keys are lit under the message box, exactly
+  as if you typed it in the chat (same chat, tools and approvals).
+- **Harness log.** Every start, tool call, refusal, finish and gear change, with the time. The memory **core** pulses
+  when the model saves something to memory.
+
+The panels at the top of the window follow the same events: while a model works its panel shows a scan beam,
+lock-on brackets and a blinking **LIVE** tag; a loaded local model that is waiting glows **ARMED**.
 
 ---
 
@@ -323,7 +360,7 @@ you, and it is why these protections exist:
 ## Development
 
 ```powershell
-npm test                         # all test suites (81 files)
+npm test                         # all test suites (82 files)
 node scripts/run-tests.js strata # only the suites whose names contain "strata"
 node test\stratatest.js          # one suite directly
 npm start                        # run from source

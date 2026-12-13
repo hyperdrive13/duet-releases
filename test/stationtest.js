@@ -16,6 +16,10 @@ ok(/if \(!dlg\.open\) \{ raf = 0; return; \}/.test(src), 'the animation loop sto
 ok(/escH\(l\.text\)/.test(src) && /escH\(l\.who\)/.test(src), 'log text is escaped');
 ok(/\.st-modal/.test(css) && /image-rendering: pixelated/.test(css) && /var\(--neon\)/.test(css), 'styled in the cyber theme');
 ok(/@media \(prefers-reduced-motion: reduce\)[^}]*\.ch\.on/.test(css), 'the live channel effects respect reduced motion');
+ok(/api\.governance\.hold\(actor\(\), kind/.test(src) && /api\.governance\.release\(actor\(\), kind\)/.test(src), 'gear is real capability: switching it off places a governance hold, on releases it');
+ok(/kind: 'network', gear: 'dish'/.test(src) && /kind: 'write', gear: 'files'/.test(src) && /kind: 'exec', gear: 'bench'/.test(src) && /kind: 'agents', gear: 'pods'/.test(src), 'dish = web, cabinet = file writes, workbench = commands, pods = sub-agents');
+ok(/ev\.type === 'governance-changed'/.test(src), 'holds placed elsewhere (Galaxy) show in the Station');
+ok(/send\.click\(\)/.test(src) && !/api\.(send|startTurn)\(/.test(src), 'comms sends through the normal message box (same chat, keys, tools and approvals)');
 
 // Run the module against a tiny fake window to check the event handling.
 const els = new Map();

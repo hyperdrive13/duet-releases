@@ -82,6 +82,7 @@
     if (ev.type === 'activity') return onActivity(ev.list);
     if (ev.type === 'entry-start' && ev.entry?.id) { entryModel.set(ev.entry.id, ev.entry.model || ev.entry.who || 'local'); if (entryModel.size > 500) entryModel.delete(entryModel.keys().next().value); return; }
     if (ev.type === 'tool') return onTool(ev);
+    if (ev.type === 'governance-changed') { if (dlg?.open) loadGear(); return; }
     if (ev.type === 'memory-activity') { coreAt = Date.now(); if (ev.event?.type && ['crossed', 'kept', 'merged', 'saved'].includes(ev.event.type)) say('CORE', '#00f0ff', `memory ${ev.event.type}`, 'mem'); wake(); }
   };
   api.onTurnEvent(feed);
@@ -102,6 +103,11 @@
         <div class="st-view"><canvas id="stCanvas" width="${W}" height="${H}" aria-label="The station: each model's bay and the sub-agent pods"></canvas>
           <div class="st-hud"><span id="stLive">0 LIVE RUNS</span><span id="stTools">0 TOOL CALLS</span><span id="stClock"></span></div></div>
         <aside class="st-side">
+          <h3>Comms</h3>
+          <form class="st-comms" id="stComms"><input id="stTask" placeholder="Task for the crew…" autocomplete="off" aria-label="Task for the crew" /><button type="submit">Send</button></form>
+          <p class="st-to" id="stTo"></p>
+          <h3>Gear</h3>
+          <div class="st-gear" id="stGear"></div>
           <h3>Harness log</h3>
           <ol class="st-log" id="stLog" aria-live="polite"></ol>
           <p class="st-legend"><i class="st-k st-k-desk"></i>lit desk = live run <i class="st-k st-k-dish"></i>web <i class="st-k st-k-files"></i>files <i class="st-k st-k-bench"></i>commands <i class="st-k st-k-core"></i>memory</p>
@@ -109,6 +115,53 @@
       </div>
     </div>`;
   document.body.appendChild(dlg);
+  // ---------- gear = real capability (governance holds) and comms (a real message) ----------
+  // Each piece of gear stands for one kind of action. Powered: every agent may use it. Switched off: a governance hold,
+  // so every agent is refused that kind of action until an owner switches it back on (Galaxy shows the same holds).
+  const GEAR_KINDS = [
+    { kind: 'network', gear: 'dish', name: 'Signal dish', what: 'web search and pages' },
+    { kind: 'write', gear: 'files', name: 'File cabinet', what: 'writing and editing files' },
+    { kind: 'exec', gear: 'bench', name: 'Workbench', what: 'running commands' },
+    { kind: 'agents', gear: 'pods', name: 'Crew pods', what: 'starting sub-agents' },
+  ];
+  let held = new Set(), govOk = false;
+  const actor = () => localStorage.getItem('duetActor') || 'creator-a';
+  async function loadGear() {
+    try { const gov = await api.governance.status(); held = new Set(Object.keys(gov?.holds || {}).filter((k) => (gov.holds[k] || []).length)); govOk = true; } catch { govOk = false; }
+    renderGear();
+  }
+  function renderGear() {
+    const box = dlg.querySelector('#stGear');
+    if (!govOk) { box.innerHTML = '<p class="st-to">Governance is not available.</p>'; return; }
+    box.innerHTML = GEAR_KINDS.map((k) => `<button type="button" class="st-g ${held.has(k.kind) ? 'off' : 'on'}" data-kind="${k.kind}" aria-pressed="${!held.has(k.kind)}" title="${held.has(k.kind) ? 'Switched off (on hold): no agent may' : 'Powered: every agent may'} use ${escH(k.what)}. Click to ${held.has(k.kind) ? 'power it on' : 'switch it off'}."><i></i>${escH(k.name)}<small>${held.has(k.kind) ? 'OFFLINE' : 'ONLINE'}</small></button>`).join('');
+  }
+  dlg.querySelector('#stGear').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-kind]'); if (!b) return;
+    const kind = b.dataset.kind, k = GEAR_KINDS.find((x) => x.kind === kind);
+    b.disabled = true;
+    try {
+      if (held.has(kind)) { const done = await api.governance.release(actor(), kind); if (!done && typeof toast === 'function') toast('Your agreement is recorded; the owner who placed the hold lifts it.'); }
+      else await api.governance.hold(actor(), kind, `Switched off in the Station (${k.name})`);
+      say('GEAR', '#00f0ff', `${k.name} ${held.has(kind) ? 'power on requested' : 'switched off'}`, 'gear');
+    } catch (err) { say('GEAR', '#ff4d6d', `${k.name}: ${err.message || err}`, 'err'); }
+    await loadGear(); hud();
+  });
+  const NAMES_ = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'Local' };
+  function renderTo() {
+    const parts = (typeof state !== 'undefined' && Array.isArray(state.participants)) ? state.participants.filter((m) => m !== 'local' || state.localReady) : [];
+    dlg.querySelector('#stTo').textContent = parts.length ? `Goes to: ${parts.map((m) => NAMES_[m] || m).join(', ')} (the lit keys under the message box)` : 'Light a model key under the message box first.';
+  }
+  dlg.querySelector('#stComms').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const box = dlg.querySelector('#stTask'), task = box.value.trim(), input = document.getElementById('input'), send = document.getElementById('send');
+    if (!task || !input || !send) return;
+    input.value = task; input.dispatchEvent(new Event('input', { bubbles: true }));
+    send.click();   // the normal send: the same chat, keys, tools and approvals as typing it yourself
+    box.value = '';
+    say('COMMS', '#00f0ff', `task sent: ${task.slice(0, 80)}`, 'comms');
+    hud();
+  });
+
   const cv = dlg.querySelector('#stCanvas'), g = cv.getContext('2d');
   g.imageSmoothingEnabled = false;
   const logEl = dlg.querySelector('#stLog');
@@ -141,7 +194,14 @@
     R(x + 1, yy + 10, 2, 2, '#3a4458'); R(x + 4, yy + 10, 2, 2, '#3a4458');                                // legs
   }
 
+  const GEAR_HOLD = { dish: 'network', files: 'write', bench: 'exec' };
   function drawGear(kind, x, y, color, lit, t) {
+    if (held.has(GEAR_HOLD[kind])) {                       // switched off: dark, with a red lock light
+      if (kind === 'dish') { R(x + 3, y + 4, 1, 4, '#3a4256'); R(x, y + 2, 7, 2, '#2a3040'); R(x + 1, y + 1, 5, 1, '#2a3040'); P(x + 3, y, (t * 2 | 0) % 2 ? '#ff2a6d' : '#5a1020'); }
+      else if (kind === 'files') { R(x, y, 6, 9, '#1c2130'); for (let i = 0; i < 3; i++) R(x + 1, y + 1 + i * 3, 4, 2, '#262c3c'); P(x + 5, y, (t * 2 | 0) % 2 ? '#ff2a6d' : '#5a1020'); }
+      else { R(x, y + 5, 10, 2, '#2e3446'); R(x + 1, y + 7, 1, 3, '#262c3c'); R(x + 8, y + 7, 1, 3, '#262c3c'); R(x + 2, y + 2, 5, 3, '#121620'); P(x + 9, y + 4, (t * 2 | 0) % 2 ? '#ff2a6d' : '#5a1020'); }
+      return;
+    }
     if (kind === 'dish') {
       R(x + 3, y + 4, 1, 4, '#5a6680'); R(x, y + 2, 7, 2, lit ? color : '#7a869e'); R(x + 1, y + 1, 5, 1, lit ? color : '#7a869e'); P(x + 3, y, lit ? '#ffffff' : '#9aa6be');
       if (lit) for (let i = 0; i < 3; i++) { const r = ((t * 14 + i * 4) % 12) | 0; g.globalAlpha = 1 - r / 12; R(x + 3 - r / 2, y - 2 - r / 2, r, 1, color); g.globalAlpha = 1; }
@@ -191,6 +251,21 @@
       text(nm, x + Math.max(1, ((26 - textW(nm)) / 2) | 0), y + 24, live ? '#ffd166' : '#5d6b88');
       for (const k of ['dish', 'files', 'bench']) if (now - (p.gear[k] || 0) < 2500) R(x + 2 + ['dish', 'files', 'bench'].indexOf(k) * 8, y + 18, 6, 2, k === 'dish' ? '#4fd2ff' : k === 'files' ? '#5be39a' : '#ffe28a');
     } else text('POD', x + 7, y + 8, '#2a3550');
+    if (held.has('agents') && !live) { g.globalAlpha = 0.35; R(x, y, 26, 22, '#ff2a6d'); g.globalAlpha = 1; text('LOCK', x + 5, y + 8, '#ff2a6d'); }
+  }
+
+  // Delegation: the local lead dispatches every sub-agent, so a live pod gets a beam from the LOCAL bay.
+  function drawBeams(fromX, fromY, t) {
+    pods.forEach((p, i) => {
+      if (!p?.working) return;
+      const tx = (i < 3 ? 74 + i * 28 : 164 + (i - 3) * 28) + 13, ty = 92;
+      const steps = 40;
+      for (let s = 0; s <= steps; s++) {
+        const k = s / steps, x = fromX + (tx - fromX) * k, y = fromY + (ty - fromY) * k + Math.sin(k * Math.PI) * -4;
+        const on = ((s + Math.floor(t * 24)) % 6) < 2;
+        P(x, y, on ? '#ffd166' : '#5a4a1e');
+      }
+    });
   }
 
   function drawCore(x, y, t) {
@@ -214,6 +289,7 @@
     BAYS.forEach((b, i) => drawBay(b, crew[b.id], bx0 + i * (bw + gap), 16, bw, bh, t, i));
     // pods and core
     for (let i = 0; i < PODS; i++) drawPod(pods[i], i < 3 ? 74 + i * 28 : 164 + (i - 3) * 28, 92, t, i);
+    drawBeams(bx0 + 4 * (bw + gap) + (bw >> 1), 16 + bh + 10, t);   // from under the LOCAL name plate
     drawCore(160, 126, t);
     text('SUB-AGENT PODS', 72, 145, '#3c4a68');
     text('LOWER DECK', 208, 145, '#3c4a68');
@@ -240,7 +316,7 @@
   function frame(now) {
     if (!dlg.open) { raf = 0; return; }
     if (now - last > 1000 / 30) { draw(now); last = now; }
-    if (now % 500 < 40 || logDirty) hud();
+    if (now % 500 < 40 || logDirty) { hud(); renderTo(); }
     raf = requestAnimationFrame(frame);
   }
   function wake() { if (dlg.open && !raf) raf = requestAnimationFrame(frame); }
@@ -254,6 +330,7 @@
     themeColors();
     try { const list = await api.activity?.(); if (Array.isArray(list)) onActivity(list); } catch { /* the live events will fill it */ }
     if (!dlg.open) dlg.showModal();
+    renderTo(); loadGear();
     logDirty = true; hud(); wake();
   }
   dlg.querySelector('#closeStation').addEventListener('click', () => dlg.close());
