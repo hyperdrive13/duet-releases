@@ -1,54 +1,56 @@
 {
-  "appId": "com.hyperdrive13.duet",
-  "productName": "Duet",
-  "electronVersion": "45.4.1",
-  "directories": {
-    "output": "dist-release",
-    "buildResources": "build"
-  },
-  "files": [
-    "src/**/*",
-    "package.json",
-    "node_modules/**/*",
-    "!**/*.map",
-    "!**/test/**",
-    "!**/*.md"
-  ],
-  "asar": true,
-  "asarUnpack": [
-    "node_modules/node-pty/**"
-  ],
-  "npmRebuild": false,
-  "win": {
-    "target": [
-      {
-        "target": "nsis",
-        "arch": [
-          "x64"
-        ]
-      }
-    ],
-    "icon": "build/icon.ico"
-  },
-  "nsis": {
-    "oneClick": false,
-    "perMachine": false,
-    "allowToChangeInstallationDirectory": true,
-    "artifactName": "Duet-Setup-${version}.exe"
-  },
-  "publish": [
-    {
-      "provider": "github",
-      "owner": "hyperdrive13",
-      "repo": "duet-releases",
-      "releaseType": "release"
-    }
-  ],
-  "electronFuses": {
-    "runAsNode": true,
-    "enableNodeOptionsEnvironmentVariable": false,
-    "enableNodeCliInspectArguments": false,
-    "enableEmbeddedAsarIntegrityValidation": true,
-    "onlyLoadAppFromAsar": true
-  }
+    "appId":  "com.hyperdrive13.duet",
+    "productName":  "Duet",
+    "electronVersion":  "45.4.1",
+    "directories":  {
+                        "output":  "dist-release",
+                        "buildResources":  "build"
+                    },
+    "files":  [
+                  "skills/**",
+                  "src/**/*",
+                  "package.json",
+                  "node_modules/**/*",
+                  "!**/*.map",
+                  "!**/test/**",
+                  "!**/*.md"
+              ],
+    "asar":  true,
+    "asarUnpack":  [
+                       "node_modules/node-pty/**"
+                   ],
+    "npmRebuild":  false,
+    "win":  {
+                "target":  [
+                               {
+                                   "target":  "nsis",
+                                   "arch":  [
+                                                "x64"
+                                            ]
+                               }
+                           ],
+                "icon":  "build/icon.ico"
+            },
+    "nsis":  {
+                 "oneClick":  false,
+                 "perMachine":  false,
+                 "allowToChangeInstallationDirectory":  true,
+                 "artifactName":  "Duet-Setup-${version}.exe",
+                 "deleteAppDataOnUninstall":  false
+             },
+    "publish":  [
+                    {
+                        "provider":  "github",
+                        "owner":  "hyperdrive13",
+                        "repo":  "duet-releases",
+                        "releaseType":  "release"
+                    }
+                ],
+    "electronFuses":  {
+                          "runAsNode":  true,
+                          "enableNodeOptionsEnvironmentVariable":  false,
+                          "enableNodeCliInspectArguments":  false,
+                          "enableEmbeddedAsarIntegrityValidation":  true,
+                          "onlyLoadAppFromAsar":  true
+                      }
 }
