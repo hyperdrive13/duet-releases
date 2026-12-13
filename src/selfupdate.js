@@ -265,7 +265,7 @@ const logFile = () => path.join(userData, 'self-update.log');
  * - every spawn/execFile has windowsHide: true, and never detached: true (Node ignores windowsHide with detached);
  * - PowerShell runs with -NoProfile -NonInteractive and no -WindowStyle Hidden (that flag still flashes a window);
  * - WMI Win32_Process.Create gets a Win32_ProcessStartup with ShowWindow = 0 (SW_HIDE), or the console shows;
- * - no scheduled tasks and no cmd /c start: both always open a console.
+ * - no scheduled tasks and no "start" through cmd.exe: both always open a console.
  */
 const updaterCommand = (file, job) => `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}" -Job "${job}"`;
 /** PowerShell that starts commandLine through WMI with its window hidden and prints "<ReturnValue> <ProcessId>". */
