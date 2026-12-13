@@ -14,11 +14,13 @@ const nl = '\r\n';
 
 const psq = (x) => `'${String(x).replace(/'/g, "''")}'`;
 
-/** Starts a command line outside Duet's job object (WMI); falls back to a plain detached process. Resolves to its pid. */
+/** Starts a command line outside Duet's job object (WMI); falls back to a plain detached process. Resolves to its pid.
+ * ShowWindow = 0 (SW_HIDE): WMI gives the new PowerShell a visible console otherwise, and -WindowStyle Hidden only
+ * hides it after it has flashed on screen. */
 function launchDetached(cmdLine, fallbackArgs) {
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psq(cmdLine)}; ProcessStartupInformation = (New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }) }; "$($r.ReturnValue) $($r.ProcessId)"`],
+      `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psq(cmdLine)}; ProcessStartupInformation = $si }; "$($r.ReturnValue) $($r.ProcessId)"`],
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => {
       const out = String(so || '').trim().split(/\s+/);
       if (!err && out[0] === '0' && Number(out[1]) > 0) return resolve({ pid: Number(out[1]), detached: true });
