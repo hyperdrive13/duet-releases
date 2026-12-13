@@ -459,7 +459,8 @@ class LlamaCpp {
     if (n(s.localThreads)) a.push('-t', String(n(s.localThreads)));
     if (n(s.localThreadsBatch)) a.push('-tb', String(n(s.localThreadsBatch)));
     if (['on', 'off', 'auto'].includes(s.localFlashAttn)) a.push('-fa', s.localFlashAttn);
-    if (['q8_0', 'q4_0'].includes(s.localKvType)) a.push('-ctk', s.localKvType, '-ctv', s.localKvType);
+    // f16 is llama-server's own default; the Matrix's other choices are passed on (bf16 was silently dropped before).
+    if (['q8_0', 'q4_0', 'bf16'].includes(s.localKvType)) a.push('-ctk', s.localKvType, '-ctv', s.localKvType);
     if (s.localMlock !== false) a.push(...(f.loadMode ? ['--load-mode', 'mlock'] : f.mlock ? ['--mlock'] : []));
     const p = s.localParams || {};
     if (n(p.main_gpu) != null) a.push('-mg', String(n(p.main_gpu)));
