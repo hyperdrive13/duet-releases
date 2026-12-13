@@ -24,6 +24,22 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
+/**
+ * Network block for sandboxed runs (directive A13), and how strong it honestly is.
+ * A Windows Firewall rule per program needs administrator rights (an elevation prompt), and an AppContainer needs
+ * a rewrite of the runner, so neither is used. Instead every proxy variable points at port 9 on loopback, where
+ * nothing listens: curl, Node fetch/http (with NODE_USE_ENV_PROXY), npm, pip, git over https and most HTTP clients
+ * then fail at once. It does NOT stop a program that opens its own socket or ignores proxy settings (raw TCP, ping,
+ * DNS lookups): it stops accidents and honest tools, not a hostile binary. Loopback (NO_PROXY) still works.
+ */
+const DEAD_PROXY = 'http://127.0.0.1:9';
+const NO_NETWORK_ENV = Object.freeze({
+  HTTP_PROXY: DEAD_PROXY, HTTPS_PROXY: DEAD_PROXY, ALL_PROXY: DEAD_PROXY,
+  // Windows variable names are case-insensitive, so the lower-case spellings are the same variables.
+  NO_PROXY: 'localhost,127.0.0.1,::1',
+  NODE_USE_ENV_PROXY: '1', npm_config_offline: 'true', PIP_NO_INDEX: '1', GIT_TERMINAL_PROMPT: '0',
+});
+
 class Sandbox {
   constructor({ dir, source = path.join(__dirname, 'sandbox-run.cs'), keepRuns = 20 }) {
     Object.assign(this, { dir, source, keepRuns });
@@ -70,8 +86,9 @@ class Sandbox {
   /**
    * Runs command (an array: program then arguments, or a string) inside a fresh Low run folder holding files.
    * env: extra variables for the sandboxed process (only these, on top of the minimal system set).
+   * network: false (the default) points every proxy variable at a closed local port (see NO_NETWORK_ENV).
    */
-  run({ files = {}, command, env = {}, timeoutSec = 600, memoryMiB = 4096, stdin = '', signal, onOutput } = {}) {
+  run({ files = {}, command, env = {}, network = false, timeoutSec = 600, memoryMiB = 4096, stdin = '', signal, onOutput } = {}) {
     let exe;
     try { exe = this.ready(); } catch (e) { return Promise.resolve({ output: `Sandbox unavailable: ${e.message}`, exitCode: -1, sandboxed: false }); }
     const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -82,7 +99,7 @@ class Sandbox {
     for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, path.basename(name)), content);
     const line = Array.isArray(command) ? command.map(quote).join(' ') : String(command);
     const childEnv = { ...process.env };
-    for (const [k, v] of Object.entries(env)) childEnv[`DUET_SANDBOX_${k}`] = String(v);
+    for (const [k, v] of Object.entries(network ? env : { ...env, ...NO_NETWORK_ENV })) childEnv[`DUET_SANDBOX_${k}`] = String(v);
     return new Promise((resolve) => {
       let out = '', done = false;
       const child = spawn(exe, [dir, String(Math.max(0, Math.round(timeoutSec || 0))), String(Math.max(0, Math.round(memoryMiB || 0))), line], { cwd: dir, env: childEnv, windowsHide: true, windowsVerbatimArguments: false });
@@ -108,4 +125,4 @@ class Sandbox {
 
 function quote(a) { const s = String(a); return /[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s; }
 
-module.exports = { Sandbox };
+module.exports = { Sandbox, NO_NETWORK_ENV };
