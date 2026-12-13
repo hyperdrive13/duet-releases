@@ -4,7 +4,7 @@
 problem out together and hand you one answer. Your local model isn't just a chatbot: it is a full agent that can read
 and write files, run commands, build and test programs, search the web, remember what it learns, and improve itself.
 
-[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.3%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.4%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe)
 &nbsp;[All releases](https://github.com/hyperdrive13/duet-releases/releases)
 
 Duet Matrix is a variant of **Duet**, created by [@elevated1204](https://github.com/elevated1204) and
@@ -73,7 +73,7 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 
 ### Option A: the installer (easiest)
 
-1. Download **[Duet-Matrix-Setup-0.3.3.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe)**
+1. Download **[Duet-Matrix-Setup-0.3.4.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe)**
    (about 121 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
 2. Double-click it. Windows may show **"Windows protected your PC"**, because the installer isn't code-signed yet: click
    **More info → Run anyway**.
@@ -86,8 +86,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 **PowerShell** (downloads, installs silently, then starts it):
 
 ```powershell
-$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe'
-$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe"
+$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe'
+$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe"
 Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
 Start-Process $exe -ArgumentList '/S' -Wait          # /S = silent install
 Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
@@ -96,25 +96,25 @@ Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
 **Command Prompt (cmd)**:
 
 ```bat
-curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.3-matrix/Duet-Matrix-Setup-0.3.3.exe
+curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe
 "%TEMP%\Duet-Matrix-Setup.exe" /S
 ```
 
 **GitHub CLI**:
 
 ```powershell
-gh release download v0.3.3-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
-& "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe" /S
+gh release download v0.3.4-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
+& "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe" /S
 ```
 
 **Check the download** (optional): compare the file's SHA-256 with the one listed in the release notes.
 
 ```powershell
-(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.3.exe" -Algorithm SHA256).Hash
+(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe" -Algorithm SHA256).Hash
 ```
 
 **Install into another folder** (silent): add `/D=` as the last argument, for example
-`Duet-Matrix-Setup-0.3.3.exe /S /D=D:\Apps\Duet Matrix`.
+`Duet-Matrix-Setup-0.3.4.exe /S /D=D:\Apps\Duet Matrix`.
 
 ### Option C: build it from source
 
