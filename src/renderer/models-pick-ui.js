@@ -123,9 +123,11 @@ function mpCard(id) {
     if (forget) forget.onclick = async () => { d.keys = await api.models.setKey(id, ''); d.keyInput[id] = ''; mpRender(); };
   } else if (id === 'local') {
     det.innerHTML = state.localReady ? `<div>Using ${esc(state.settings.localModel || 'your local model')}. Change it in Models.</div>`
-      : '<div>Runs privately on this PC. Duet runs it with llama.cpp itself (nothing else to install), or uses Ollama or LM Studio if you have them. <button type="button" class="small-btn mp-local">Set up in Models</button></div>';
+      : '<div>Runs privately on this PC. Duet runs it with llama.cpp itself (nothing else to install), or uses Ollama or LM Studio if you have them. <button type="button" class="small-btn mp-local">Set up in Models</button></div><div class="mp-note mp-hw">Checking what this PC can run…</div>';
     const b = $('.mp-local', det);
     if (b) b.onclick = () => { $('#modelPicker').close(); openModels(); };
+    const hw = $('.mp-hw', det);
+    if (hw) mpHardware().then((t) => { hw.textContent = t; }); // textContent: nothing from the system is parsed as HTML
   } else {
     const r = mpCheck?.[{ claude: 'claude', gemini: 'agy', chatgpt: 'codex', grok: 'grok' }[id]];
     det.innerHTML = `<div>${inlineCode(p.setup)}</div>` +
@@ -226,3 +228,15 @@ api.onTurnEvent((ev) => {
     state.settings = await api.setSettings({ announceModels: false });
   }
 })();
+
+// First run with no local model: say which model and quantisation fit this PC, or that it runs on the processor (hwfit.js).
+// Models are never bundled and nothing downloads without a click. Never throws.
+let mpHw = null;
+function mpHardware() {
+  if (!mpHw) mpHw = (async () => {
+    const fit = window.DuetHwFit;
+    try { const sys = await api.llama.system(); return fit.firstRunText(fit.recommend({ ...sys, threads: navigator.hardwareConcurrency })); }
+    catch { try { return fit.firstRunText(null); } catch { return 'Pick a model in Models → Local models.'; } }
+  })();
+  return mpHw;
+}
