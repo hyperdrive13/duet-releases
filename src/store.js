@@ -231,6 +231,10 @@ class Store {
       memoryHelixCap: 3000,       // episodes kept (oldest dropped with their pairs)
       memoryHelixConsolidate: true, // the loop pass turns unpaired episodes into memories
     };
+    // Settings you set yourself: a per-PC tiered default (src/tiers.js) never replaces one. Kept in settings-user.json;
+    // an install from before it counts every saved value that differs from Duet's stock default as yours.
+    this.userSetFile = path.join(dir, 'settings-user.json');
+    this.userSet = this.loadUserSet(saved);
     this.settings = { ...JSON.parse(JSON.stringify(this.defaults)), ...saved };
     // First run of the modded build: no silent updates (an official update would replace this build), no Ollama.
     if (!this.settings.moddedMigrated) {
@@ -285,6 +289,13 @@ class Store {
 
   saveSettings(patch) {
     const { workdir, ...rest } = patch;
+    // A value you change is yours from now on; a reset (null) hands the key back to the per-PC default.
+    let mine = false;
+    for (const [k, v] of Object.entries(rest)) {
+      if (v === null) mine = this.userSet.delete(k) || mine;
+      else if (!this.userSet.has(k) && JSON.stringify(v) !== JSON.stringify(this.settings[k])) { this.userSet.add(k); mine = true; }
+    }
+    if (mine) this.saveUserSet();
     // null = back to Duet's default (the Matrix's reset), which can depend on this PC (threads, batch, RAM lock).
     for (const [k, v] of Object.entries(rest)) {
       if (v !== null) continue;
@@ -295,6 +306,16 @@ class Store {
     this.write(this.settingsFile, this.settings);
     return this.settings;
   }
+
+  isUserSet(k) { return this.userSet.has(k); }
+  loadUserSet(saved) {
+    const list = this.read(this.userSetFile, null);
+    if (Array.isArray(list)) return new Set(list.filter((k) => typeof k === 'string'));
+    const set = new Set(Object.keys(saved).filter((k) => k in this.defaults && JSON.stringify(saved[k]) !== JSON.stringify(this.defaults[k])));
+    this.userSet = set; this.saveUserSet();
+    return set;
+  }
+  saveUserSet() { try { this.write(this.userSetFile, [...this.userSet].sort()); } catch { /* next save */ } }
 
   /** Debounced save of all chats. */
   saveChats() {

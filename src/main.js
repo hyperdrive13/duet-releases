@@ -1612,6 +1612,14 @@ app.whenReady().then(async () => {
   if (takeOver) gotLock = await takeOverLock();
   if (!gotLock) return app.quit();
   store = new Store(app.getPath('userData'));
+  // Hardware tiers: the last detection (cached) sets this PC's defaults at once, a fresh one follows; a value you set
+  // yourself always wins (src/hardware.js, src/tiers.js). Read-only to the window as hardware:get.
+  try {
+    const hw = require('./hardware'), tiers = require('./tiers');
+    tiers.applyToStore(store, hw.useCacheFile(path.join(app.getPath('userData'), 'hardware.json')));
+    hw.registerIpc(ipcMain);
+    hw.detect({ refresh: true }).then((r) => { tiers.applyToStore(store, r); emit({ type: 'settings-changed' }); });
+  } catch (e) { console.error('hardware detection setup failed', e.message); }
   brain = new Brain(app.getPath('userData'));
   // The memory loop's events go to the window (the live view), and crossing over can be switched off in Settings.
   brain.onActivity = (e) => { emit({ type: 'memory-activity', event: e }); if (['crossed', 'kept', 'merged'].includes(e.type)) { try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ } } };
