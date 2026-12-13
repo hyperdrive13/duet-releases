@@ -4,7 +4,7 @@
 problem out together and hand you one answer. Your local model isn't just a chatbot: it is a full agent that can read
 and write files, run commands, build and test programs, search the web, remember what it learns, and improve itself.
 
-[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.1%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.2%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe)
 &nbsp;[All releases](https://github.com/hyperdrive13/duet-releases/releases)
 
 Duet Matrix is a variant of **Duet**, created by [@elevated1204](https://github.com/elevated1204) and
@@ -30,6 +30,8 @@ own data folder and its own ports, so both can be installed at once.
 - [Set up a local model (choose your engine)](#set-up-a-local-model-choose-your-engine)
 - [Your local model as a full agent](#your-local-model-as-a-full-agent)
 - [Station: watch your crew work](#station-watch-your-crew-work)
+  - [Schedules](#schedules)
+  - [Channels: Telegram, Discord and Slack](#channels-telegram-discord-and-slack)
 - [Tour of the app](#tour-of-the-app)
 - [Use Duet from your phone](#use-duet-from-your-phone)
 - [Everyday use](#everyday-use)
@@ -50,6 +52,9 @@ own data folder and its own ports, so both can be installed at once.
 | **Any local engine** | **llama.cpp** (Duet downloads and runs it), **PolyStrata**, **Strata**, or **any OpenAI-compatible server** (LM Studio, Jan, vLLM, KoboldCpp, TabbyAPI and others). Switch any time in Models → Server type. |
 | **A real agent, not a chatbot** | The local model has tools: run commands, read, write and edit files, search files, browse and search the web, plan, spawn sub-agents, run workflows, and forge new tools for itself. It works step by step until the job is done. |
 | **Watch your crew work** | The **Station** is a pixel space station where every model has a bay and every sub-agent a pod. A lit desk is a live run, the gear lights up when an agent really uses the web, files or commands, and a harness log lists every step. Switch gear off to take that capability away from every agent. |
+| **Channels** | Give your crew tasks from **Telegram, Discord or Slack** and get the answer back there. Only the people you allow are answered, the bot tokens stay encrypted on your PC, and no port is opened. |
+| **Schedules** | Tasks the crew runs by itself: every weekday at 09:00, every 2 hours, and so on. The result can be posted to a channel. |
+| **Budgets** | Today's tokens per model against its daily budget, shown in the Station (a bar under each bay). |
 | **Live HUD** | The panels at the top come alive while a model works (scan beam, lock-on brackets, a LIVE tag) and glow "armed" while your local model is loaded and waiting. |
 | **Memory** | The Möbius memory core remembers facts, episodes and skills across chats, recalls what matters for each message, and folds duplicates together. |
 | **Self-evolution** | The model scores its own answers, writes rules for itself, tunes its settings and proposes code changes. Every change is a trial and is undone if answers get worse. |
@@ -68,7 +73,7 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 
 ### Option A: the installer (easiest)
 
-1. Download **[Duet-Matrix-Setup-0.3.1.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe)**
+1. Download **[Duet-Matrix-Setup-0.3.2.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe)**
    (about 121 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
 2. Double-click it. Windows may show **"Windows protected your PC"**, because the installer isn't code-signed yet: click
    **More info → Run anyway**.
@@ -81,8 +86,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 **PowerShell** (downloads, installs silently, then starts it):
 
 ```powershell
-$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe'
-$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe"
+$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe'
+$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe"
 Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
 Start-Process $exe -ArgumentList '/S' -Wait          # /S = silent install
 Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
@@ -91,25 +96,25 @@ Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
 **Command Prompt (cmd)**:
 
 ```bat
-curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.1-matrix/Duet-Matrix-Setup-0.3.1.exe
+curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.2-matrix/Duet-Matrix-Setup-0.3.2.exe
 "%TEMP%\Duet-Matrix-Setup.exe" /S
 ```
 
 **GitHub CLI**:
 
 ```powershell
-gh release download v0.3.1-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
-& "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe" /S
+gh release download v0.3.2-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
+& "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe" /S
 ```
 
 **Check the download** (optional): compare the file's SHA-256 with the one listed in the release notes.
 
 ```powershell
-(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.1.exe" -Algorithm SHA256).Hash
+(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.2.exe" -Algorithm SHA256).Hash
 ```
 
 **Install into another folder** (silent): add `/D=` as the last argument, for example
-`Duet-Matrix-Setup-0.3.1.exe /S /D=D:\Apps\Duet Matrix`.
+`Duet-Matrix-Setup-0.3.2.exe /S /D=D:\Apps\Duet Matrix`.
 
 ### Option C: build it from source
 
@@ -126,7 +131,7 @@ git clone -b release/duet-matrix-0.3.0 https://github.com/hyperdrive13/duet-rele
 cd duet-matrix
 npm ci --ignore-scripts                 # install dependencies exactly as locked
 node node_modules/electron/install.js   # fetch the Electron runtime (scripts are off by default in .npmrc)
-npm test                                # run all test suites (82 files)
+npm test                                # run all test suites (84 files)
 npm start                               # run Duet Matrix from source
 npm run dist                            # build the installer into dist-release\
 ```
@@ -239,6 +244,52 @@ Open **Station** in the left rail. *(The picture shows sample events; in the app
   as if you typed it in the chat (same chat, tools and approvals).
 - **Harness log.** Every start, tool call, refusal, finish and gear change, with the time. The memory **core** pulses
   when the model saves something to memory.
+
+- **Your model builds its own crew.** When your local model delegates, it recruits reusable specialists
+  (`create_agent`: a tester, a researcher, a builder…) and hands them work (`run_agent`), so the same crew grows
+  with you. Every saved agent keeps its own pod with its own suit colour and a green crew badge; one-off helpers
+  (`spawn_agent`) borrow a free pod in gold. This works the same for anyone using Duet Matrix with a local model loaded.
+
+The side panel has four tabs: **Crew** (comms, gear, budgets and the log), **Roster** (your saved agents: role,
+tools and runs; **Recruit**, **Edit** or **Dismiss** one yourself), **Schedules** and **Channels**. The
+**COMMS** antenna on the lower deck flashes when a channel message comes in or a reply goes out, and the **SCHED**
+clock turns while a scheduled task runs.
+
+### Schedules
+
+**Station → Schedules**: give the task, pick who works on it (any lit models), when (a time on chosen weekdays, or
+every N minutes, at least 5), and optionally a channel to post the result to. Each schedule has **Run now**,
+**Pause**, **Edit** and **Delete**, and shows its next run, last run and last result. Scheduled tasks run
+**unattended**: anything risky is refused and waits for an owner (Galaxy) instead of running, and holds and the
+emergency stop apply. A schedule that uses the local model needs it switched on (Power).
+
+### Channels: Telegram, Discord and Slack
+
+**Station → Channels**. For each one: switch it **On**, paste the bot token (stored encrypted by Windows for your
+account, never in settings or backups), list the user IDs allowed to give tasks, and set the chat or channel ID.
+**Send a test** checks it. Duet asks the platform for new messages every few seconds, so nothing on your PC is
+reachable from the internet. A message from someone not on the list is ignored, and their ID appears in the Station
+log so you can add yourself.
+
+| Platform | Create the bot | Allowed IDs | Chat / channel ID |
+|---|---|---|---|
+| **Telegram** | Message **@BotFather** → `/newbot` → copy the token. | Your numeric user ID (message the bot once: it shows in the Station log). | Your user ID (for a private chat with the bot) or a group's ID. |
+| **Discord** | [Developer Portal](https://discord.com/developers/applications) → New Application → **Bot** → copy the token, switch on **Message Content Intent**, then invite the bot to your server (scopes `bot`; permissions *View Channels, Send Messages, Read Message History*). | User IDs (Discord → Settings → Advanced → Developer Mode, then right-click a user → Copy User ID). | Right-click the channel → Copy Channel ID. |
+| **Slack** | [api.slack.com/apps](https://api.slack.com/apps) → Create App → OAuth scopes `channels:history`, `chat:write` → install → copy the **Bot User OAuth Token** (`xoxb-…`), then `/invite` the bot to the channel. | Member IDs (profile → ⋯ → Copy member ID). | Channel details → bottom: Channel ID. |
+
+In the chat with your bot, send a task in plain words, or a command:
+
+| Command | What it does |
+|---|---|
+| `/status` | What the crew is doing, and whether the local model is on. |
+| `/on` | Switch the local model on. |
+| `/stop` | Stop the task running in this conversation. |
+| `/new` | Start a fresh Duet chat for this conversation. |
+| `/help` | The list of commands. |
+
+Each conversation maps to one Duet chat, so follow-up messages continue the same work. Under **Options** you choose
+which models answer channel tasks (Local by default) and whether Duet's own notifications are also sent to a
+channel. Channel tasks run unattended, like schedules.
 
 The panels at the top of the window follow the same events: while a model works its panel shows a scan beam,
 lock-on brackets and a blinking **LIVE** tag; a loaded local model that is waiting glows **ARMED**.
@@ -360,7 +411,7 @@ you, and it is why these protections exist:
 ## Development
 
 ```powershell
-npm test                         # all test suites (82 files)
+npm test                         # all test suites (84 files)
 node scripts/run-tests.js strata # only the suites whose names contain "strata"
 node test\stratatest.js          # one suite directly
 npm start                        # run from source
