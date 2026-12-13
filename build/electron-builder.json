@@ -1,18 +1,19 @@
 {
-  "appId": "com.hyperdrive13.duet",
-  "productName": "Duet",
+  "appId": "com.hyperdrive13.duetmatrix",
+  "productName": "Duet Matrix",
   "electronVersion": "45.4.1",
   "directories": {
     "output": "dist-release",
     "buildResources": "build"
   },
   "files": [
+    "skills/**",
     "src/**/*",
     "package.json",
     "node_modules/**/*",
     "!**/*.map",
     "!**/test/**",
-    "!**/*.md"
+    "!node_modules/**/*.md"
   ],
   "asar": true,
   "asarUnpack": [
@@ -34,14 +35,19 @@
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "artifactName": "Duet-Setup-${version}.exe"
+    "artifactName": "Duet-Matrix-Setup-${version}.exe",
+    "deleteAppDataOnUninstall": false,
+    "shortcutName": "Duet Matrix",
+    "uninstallDisplayName": "Duet Matrix ${version}",
+    "include": "build/installer.nsh"
   },
   "publish": [
     {
       "provider": "github",
       "owner": "hyperdrive13",
       "repo": "duet-releases",
-      "releaseType": "release"
+      "releaseType": "release",
+      "channel": "matrix"
     }
   ],
   "electronFuses": {
@@ -50,5 +56,11 @@
     "enableNodeCliInspectArguments": false,
     "enableEmbeddedAsarIntegrityValidation": true,
     "onlyLoadAppFromAsar": true
-  }
+  },
+  "extraResources": [
+    {
+      "from": "build/extra/duet-watchdog.ps1",
+      "to": "duet-watchdog.ps1"
+    }
+  ]
 }

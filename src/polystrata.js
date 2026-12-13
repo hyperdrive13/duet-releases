@@ -11,6 +11,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const net = require('net');
 const { spawn, execFileSync } = require('child_process');
 
 // The engine config may be edited by hand or by a model through PowerShell, which writes a byte-order mark first.
@@ -26,9 +27,14 @@ class PolyStrata {
     this.onState = () => {};
   }
   s() { return this.getSettings() || {}; }
-  port() { return Number(this.s().polystrataPort) || 8080; }
+  // Never 8080 (the original Duet's PolyStrata): blank, 0 or 8080 means a free port chosen at startup.
+  port() { if (this._port) return this._port; const n = Number(this.s().polystrataPort); return validPort(n) ? n : AUTO_BASE; }
+  async pickPort() { if (!this._port) { const n = Number(this.s().polystrataPort); this._port = validPort(n) ? n : await freePort(AUTO_BASE); } return this._port; }
   get url() { return `http://127.0.0.1:${this.port()}`; }
-  dir() { return String(this.s().polystrataDir || '').trim(); }
+  // PolyStrata's folder: the one set in Matrix → Local engine, else the copy built into Duet Matrix (resources\polystrata).
+  dir() { return String(this.s().polystrataDir || '').trim() || bundledDir() || ''; }
+  /** Set up for a model (setup wrote its run script): Duet can start it. */
+  ready() { try { return !!this.script(); } catch { return false; } }
 
   /** The run script setup wrote: the one named in settings, else the newest terminal\run-*.bat. */
   script() {
@@ -126,6 +132,7 @@ class PolyStrata {
 
   /** Starts the engine (once) and waits for /health; the first load of a big MoE can take minutes. */
   async ensure() {
+    await this.pickPort();
     if (await this.health()) return this.url;
     if (this.starting) return this.starting;
     this.starting = (async () => {
@@ -139,8 +146,10 @@ class PolyStrata {
       try { this.syncMatrix(); } catch (e) { console.error('PolyStrata config sync failed', e.message); }
       const logFile = this.logDir ? path.join(this.logDir, 'polystrata-server.log') : null;
       const log = logFile ? fs.openSync(logFile, 'a') : 'ignore';
-      const args = ['/d', '/c', script, ...(this.port() !== 8080 ? ['--port', String(this.port())] : [])];
-      this.proc = spawn(process.env.ComSpec || 'cmd.exe', args, { cwd: path.dirname(script), stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
+      // Run the .bat's python line directly: the .bat ignores extra arguments (so --port never applied) and pauses on errors.
+      const direct = parseRunScript(script, this.port());
+      const args = direct ? direct.args : ['/d', '/c', script, '--port', String(this.port())];
+      this.proc = spawn(direct ? direct.exe : (process.env.ComSpec || 'cmd.exe'), args, { cwd: path.dirname(script), stdio: ['ignore', log, log], windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
       if (typeof log === 'number') fs.closeSync(log);
       this.onState();
       const waitS = Math.max(60, Number(this.s().polystrataStartSec) || 900);
@@ -166,4 +175,42 @@ class PolyStrata {
   ours() { return !!(this.proc && this.proc.exitCode == null); }
 }
 
-module.exports = { PolyStrata };
+
+const AUTO_BASE = 18080;
+function validPort(n) { return Number.isInteger(n) && n > 1024 && n < 65536 && n !== 8080; }
+/** First free 127.0.0.1 port from start (skipping 8080); after tries, any port the OS gives. */
+function freePort(start = AUTO_BASE, tries = 200) {
+  return new Promise((resolve) => {
+    const any = () => { const s = net.createServer(); s.unref(); s.on('error', () => resolve(AUTO_BASE)); s.listen(0, '127.0.0.1', () => { const q = s.address().port; s.close(() => resolve(q === 8080 ? AUTO_BASE : q)); }); };
+    const tryAt = (p, left) => {
+      if (left <= 0 || p > 65535) return any();
+      if (p === 8080) return tryAt(p + 1, left - 1);
+      const s = net.createServer(); s.unref();
+      s.once('error', () => tryAt(p + 1, left - 1));
+      s.listen(p, '127.0.0.1', () => s.close(() => resolve(p)));
+    };
+    tryAt(start, tries);
+  });
+}
+/** The python command in PolyStrata's run-*.bat with our port, or null (cmd then runs the .bat). */
+function parseRunScript(script, port) {
+  let text; try { text = fs.readFileSync(script, 'utf8'); } catch { return null; }
+  for (const line of text.split(/\r?\n/)) {
+    if (!/server\.py/i.test(line)) continue;
+    const tok = [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] !== undefined ? m[1] : m[2]));
+    if (!tok.length || !/pythonw?(\.exe)?$/i.test(tok[0])) continue;
+    if (tok.some((t) => /[%!^&|<>]/.test(t))) return null; // cmd syntax we don't expand
+    const args = tok.slice(1);
+    for (let i = args.indexOf('--port'); i >= 0; i = args.indexOf('--port')) args.splice(i, 2);
+    args.push('--port', String(port));
+    return { exe: tok[0], args };
+  }
+  return null;
+}
+
+/** The PolyStrata runtime shipped with the installer (Python, engine and CUDA runtime; never model weights), or null. */
+function bundledDir() {
+  try { const d = process.resourcesPath ? path.join(process.resourcesPath, 'polystrata') : null; return d && fs.existsSync(path.join(d, 'START-HERE.bat')) ? d : null; } catch { return null; }
+}
+
+module.exports = { PolyStrata, parseRunScript, freePort, validPort, AUTO_BASE, bundledDir };

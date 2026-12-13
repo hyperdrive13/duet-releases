@@ -219,7 +219,7 @@ class Evolution {
   nextCode({ idleMs, force = null }) {
     if (force) return this.data.code.find((c) => c.id === force && (c.status === 'queued' || c.status === 'failed')) || null;
     const s = this.s();
-    if (this.mode() !== 'auto' || (s.evolveCode || 'idle') !== 'idle') return null;
+    if (this.mode() !== 'auto' || (s.evolveCode || 'ask') !== 'idle') return null;
     if (idleMs < (Number(s.evolveIdleMin) || 10) * 60e3) return null;
     if (this.codeToday() >= (Number(s.evolveCodePerDay) || 4)) return null;
     return this.data.code.find((c) => c.status === 'queued') || null;
@@ -284,7 +284,7 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
     const recs = this.data.records;
     const live = (a) => a.filter((x) => x.status === 'trial' || x.status === 'kept');
     return {
-      mode: this.mode(), codeMode: s.evolveCode || 'idle', every: Number(s.evolveEvery) || 6, trial: this.trialLength(),
+      mode: this.mode(), codeMode: s.evolveCode || 'ask', every: Number(s.evolveEvery) || 6, trial: this.trialLength(),
       autonomous: this.autonomous(), reviewMin: this.reviewEveryMs() / 60e3, idleMin: Number(s.evolveIdleMin) || 10,
       reviews: this.data.reviews || 0, lastReview: this.data.lastReview || 0, nextReview: this.nextReviewAt(), lastReviewResult: this.data.lastReviewResult || null, reviewChat: this.data.reviewChat || null,
       teachersOn: this.autonomous() && s.evolveTeachers !== false, teachersHours: Math.max(1, Number(s.evolveTeachersHours) || 6),
@@ -323,7 +323,7 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
       if (a === 'remove_rule') { this.removeRule(args.id, args.why); return { output: `Rule ${args.id} removed.` }; }
       if (a === 'tune') { const t = this.tune({ key: args.key, value: args.value, why: args.why }); return { output: `${t.key}: ${t.from ?? 'default'} → ${t.to}, on trial for ${this.trialLength()} answers (reverted automatically if they score worse).` }; }
       if (a === 'revert') { this.revert(args.id, args.why || 'reverted by the model'); return { output: `Reverted ${args.id}.` }; }
-      if (a === 'propose_code') { const c = this.proposeCode({ goal: args.goal, why: args.why }); return { output: `Code change ${c.id} queued. ${this.mode() === 'auto' && (this.s().evolveCode || 'idle') === 'idle' ? 'It runs in a background Self-evolution chat when Duet has been idle for a while.' : 'The user starts it from the Evolution panel.'} To do it right now in this conversation, use duet_self_update instead.` }; }
+      if (a === 'propose_code') { const c = this.proposeCode({ goal: args.goal, why: args.why }); return { output: `Code change ${c.id} queued. ${this.mode() === 'auto' && (this.s().evolveCode || 'ask') === 'idle' ? 'It runs in a background Self-evolution chat when Duet has been idle for a while.' : 'The user starts it from the Evolution panel.'} To do it right now in this conversation, use duet_self_update instead.` }; }
       return { output: `Unknown action ${a}.`, exitCode: 1 };
     } catch (e) { return { output: e.message, exitCode: 1 }; }
   }
@@ -365,7 +365,7 @@ At most 2 add_rules, 2 tune, 1 code.`;
     for (const r of (j.add_rules || []).slice(0, max.rules)) { try { done.rules.push(this.addRule(r, by).text); } catch (e) { done.errors.push(e.message); } }
     for (const r of (j.remove_rules || []).slice(0, max.removes)) { try { this.removeRule(r.id, `${r.why || ''} (${by})`.trim()); done.removed.push(r.id); } catch (e) { done.errors.push(e.message); } }
     for (const t of (j.tune || []).slice(0, max.tunes)) { try { const x = this.tune(t, by); done.tunes.push(`${x.key} → ${x.to}`); } catch (e) { done.errors.push(e.message); } }
-    if (j.code?.goal && (this.s().evolveCode || 'idle') !== 'off') { try { done.code = this.proposeCode(j.code, by).goal; } catch (e) { done.errors.push(e.message); } }
+    if (j.code?.goal && (this.s().evolveCode || 'ask') !== 'off') { try { done.code = this.proposeCode(j.code, by).goal; } catch (e) { done.errors.push(e.message); } }
     if (max.skill && j.skill?.name && j.skill?.body && this.brainDir) {
       try { done.skill = writeSkill(this.brainDir, j.skill, by); } catch (e) { done.errors.push(e.message); }
     }

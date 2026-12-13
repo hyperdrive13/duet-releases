@@ -52,9 +52,10 @@ protocol.registerSchemesAsPrivileged([
   { scheme: ATTACH_SCHEME, privileges: { standard: true, secure: true } },
 ]);
 
-app.setName('Duet');
+// Duet Matrix runs beside the original Duet: its own name, so its own %APPDATA%\Duet Matrix and single-instance lock.
+app.setName(require('./appid').NAME);
 // Taskbar grouping and Windows notifications: the installed app must use the installer's id (build.appId).
-app.setAppUserModelId(app.isPackaged ? 'app.duet.chat' : 'Duet.Chat');
+app.setAppUserModelId(app.isPackaged ? require('./appid').APP_ID : 'DuetMatrix.Dev');
 if (process.env.DUET_USER_DATA) app.setPath('userData', process.env.DUET_USER_DATA);
 // Main-process log (duet-main.log in Duet's folder): what happened before a crash or a stuck turn.
 try { require('fs').mkdirSync(app.getPath('userData'), { recursive: true }); require('./mainlog').install(path.join(app.getPath('userData'), 'duet-main.log')); } catch (e) { console.error('main log', e.message); }

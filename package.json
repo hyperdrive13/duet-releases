@@ -1,7 +1,7 @@
 {
   "name": "duet-chat",
-  "productName": "Duet",
-  "version": "0.2.36",
+  "productName": "Duet Matrix",
+  "version": "0.3.0",
   "description": "Desktop chat that drives your local Claude Code (claude -p) and Antigravity (agy -p) CLIs, alone or in a debate.",
   "author": "Duet",
   "main": "src/main.js",

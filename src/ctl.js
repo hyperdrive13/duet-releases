@@ -13,7 +13,7 @@ const PS1 = String.raw`# duetctl: control Duet from any terminal (Claude, Gemini
 #        duetctl help   lists every tool and its options.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$file = if ($env:DUET_CTL_FILE) { $env:DUET_CTL_FILE } else { Join-Path $env:APPDATA 'Duet\duet-ctl.json' }
+$file = if ($env:DUET_CTL_FILE) { $env:DUET_CTL_FILE } else { Join-Path $env:APPDATA 'Duet Matrix\duet-ctl.json' }
 if (-not (Test-Path $file)) { [Console]::Error.WriteLine('Duet is not running (no control file).'); exit 2 }
 $c = Get-Content $file -Raw | ConvertFrom-Json
 $a = @($args)

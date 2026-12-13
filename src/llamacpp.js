@@ -930,6 +930,8 @@ function logTail(file, n) { try { return fs.readFileSync(file, 'utf8').split(/\r
 function freePort(start) {
   return new Promise((resolve) => {
     const tryPort = (p) => {
+      // Never PolyStrata's 8080 (the original Duet's) or 8190-8195 (other local engines).
+      if (p === 8080 || (p >= 8190 && p <= 8195)) return tryPort(p + 1);
       const srv = net.createServer();
       srv.once('error', () => tryPort(p + 1));
       srv.listen(p, '127.0.0.1', () => srv.close(() => resolve(p)));
