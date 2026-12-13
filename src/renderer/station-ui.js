@@ -112,7 +112,8 @@
       else if (ev.what === 'out') say(who, '#00f0ff', '▸ reply sent', 'chan');
       else if (ev.what === 'ignored') say(who, '#ff9f1c', `ignored a message from ID ${ev.user}${ev.name ? ` (${ev.name})` : ''}: not on the allow-list`, 'err');
       else if (ev.what === 'error') say(who, '#ff4d6d', String(ev.text || 'error'), 'err');
-      wake(); if (dlg?.open && !q('[data-pane=chan]').hidden) loadChannels();
+      // Refresh the forms only when you are not typing in them (an error every few seconds must not wipe a half-typed ID).
+      wake(); if (dlg?.open && !q('[data-pane=chan]').hidden && !q('#stChanList').contains(document.activeElement)) loadChannels();
       return;
     }
     if (ev.type === 'schedule-event') {
@@ -270,6 +271,8 @@
   }
   q('#stRecruit').addEventListener('submit', async (e) => {
     e.preventDefault();
+    // No tools ticked is not "all tools": say so instead (an empty list would give the agent every tool).
+    if (!picked(q('#rcTools')).length) { q('#rcMsg').textContent = 'Tick at least one tool it may use.'; return; }
     try {
       const a = await api.brain.saveAgent({ name: q('#rcName').value, role: q('#rcRole').value, instructions: q('#rcInstr').value, tools: picked(q('#rcTools')) });
       q('#rcMsg').textContent = `${a.name} joined the crew.`;

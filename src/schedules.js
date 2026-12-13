@@ -101,6 +101,9 @@ class Schedules {
     } catch (e) {
       s.lastStatus = 'error'; s.lastText = String(e.message || e).slice(0, 500);
     } finally {
+      // "Every N minutes" counts from when a run ends, so a run longer than its interval doesn't start again at once.
+      if (s.when?.kind === 'every') s.nextRun = nextRun(s.when, this.now());
+      else if (s.nextRun && s.nextRun <= this.now()) s.nextRun = nextRun(s.when, this.now());
       this.running.delete(id); this.save();
       this.onEvent({ type: 'schedule-event', what: 'end', id, name: s.name, status: s.lastStatus, at: this.now() });
     }

@@ -68,8 +68,9 @@ class Channels {
       while (!loop.stop) {
         try {
           await this[`poll_${kind}`](loop);
-          this.status[kind].error = null; backoff = 2000;
+          if (!loop.stop) { this.status[kind].error = null; backoff = 2000; }
         } catch (e) {
+          if (loop.stop) break;   // a stopped loop's last request (e.g. Telegram's 409 after a restart) is not the new loop's error
           this.status[kind].error = String(e.message || e).slice(0, 300);
           this.emit(kind, 'error', { text: this.status[kind].error });
           await sleep(backoff); backoff = Math.min(backoff * 2, 60000);
@@ -91,6 +92,8 @@ class Channels {
   tg(method, body) { return this.call('telegram', 'POST', `${BASE.telegram()}/bot${this.getToken('channel-telegram')}/${method}`, body); }
   dc(method, path, body) { return this.call('discord', method, `${BASE.discord()}${path}`, body, { authorization: `Bot ${this.getToken('channel-discord')}` }); }
   sl(method, body) { return this.call('slack', 'POST', `${BASE.slack()}/${method}`, body, { authorization: `Bearer ${this.getToken('channel-slack')}` }); }
+  /** Slack's read methods take their arguments in the query string, not a JSON body. */
+  slGet(method, args = {}) { const q = new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)])); return this.call('slack', 'GET', `${BASE.slack()}/${method}${q.size ? `?${q}` : ''}`, null, { authorization: `Bearer ${this.getToken('channel-slack')}` }); }
 
   // ---------- pollers: each returns after one round ----------
   async poll_telegram(loop) {
@@ -98,6 +101,7 @@ class Channels {
     const r = await this.tg('getUpdates', { offset: off, timeout: Number(process.env.DUET_CHANNEL_TG_TIMEOUT ?? 25), allowed_updates: ['message'] });
     for (const u of r.result || []) {
       if (loop.stop) return;
+      if (u.update_id < (this.state.offsets.telegram || 0)) continue;   // already handled (an overlapping poll after a restart)
       this.state.offsets.telegram = u.update_id + 1; this.save();
       const m = u.message;
       if (!m?.text) continue;
@@ -109,7 +113,7 @@ class Channels {
     this.status.telegram.lastOut = Date.now(); this.emit('telegram', 'out');
   }
 
-  async poll_discord() {
+  async poll_discord(loop) {
     const ch = list(this.cfg('discord').target)[0];
     if (!ch) throw new Error('discord: set the channel ID to watch');
     if (!this.status.discord.me) { const me = await this.dc('GET', '/users/@me'); this.status.discord.me = me?.id || null; }
@@ -117,6 +121,8 @@ class Channels {
     if (!after) { const last = await this.dc('GET', `/channels/${ch}/messages?limit=1`); this.state.offsets[`discord:${ch}`] = last?.[0]?.id || '0'; this.save(); return; } // start from now
     const msgs = (await this.dc('GET', `/channels/${ch}/messages?after=${after}&limit=20`)) || [];
     for (const m of msgs.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))) {
+      if (loop?.stop) return;   // a restarted channel: the new loop handles what is left
+      if (BigInt(m.id) <= BigInt(this.state.offsets[`discord:${ch}`] || '0')) continue;   // already handled
       this.state.offsets[`discord:${ch}`] = m.id; this.save();
       if (m.author?.bot || m.author?.id === this.status.discord.me || !m.content) continue;
       this.incoming('discord', { conv: ch, user: String(m.author?.id || ''), name: m.author?.username || '', text: m.content, reply: (t) => this.sendDiscord(ch, t, m.id) });
@@ -128,14 +134,17 @@ class Channels {
     this.status.discord.lastOut = Date.now(); this.emit('discord', 'out');
   }
 
-  async poll_slack() {
+  async poll_slack(loop) {
     const ch = list(this.cfg('slack').target)[0];
     if (!ch) throw new Error('slack: set the channel ID to watch');
-    if (!this.status.slack.me) { const me = await this.sl('auth.test', {}); this.status.slack.me = me?.user_id || null; }
+    if (!this.status.slack.me) { const me = await this.slGet('auth.test'); this.status.slack.me = me?.user_id || null; }
     const oldest = this.state.offsets[`slack:${ch}`];
-    if (!oldest) { this.state.offsets[`slack:${ch}`] = String(Date.now() / 1000); this.save(); return; } // start from now
-    const r = await this.sl('conversations.history', { channel: ch, oldest, limit: 20, inclusive: false });
+    if (!oldest) { this.state.offsets[`slack:${ch}`] = (Date.now() / 1000).toFixed(6); this.save(); return; } // start from now
+    // Up to 100 at a time (Slack returns the newest first), so a burst between two polls is not lost.
+    const r = await this.slGet('conversations.history', { channel: ch, oldest, limit: 100, inclusive: false });
     for (const m of (r.messages || []).sort((a, b) => Number(a.ts) - Number(b.ts))) {
+      if (loop?.stop) return;
+      if (Number(m.ts) <= Number(this.state.offsets[`slack:${ch}`])) continue;   // already handled
       this.state.offsets[`slack:${ch}`] = m.ts; this.save();
       if (m.bot_id || m.subtype || m.user === this.status.slack.me || !m.text) continue;
       this.incoming('slack', { conv: ch, user: String(m.user || ''), name: m.user || '', text: m.text, reply: (t) => this.sendSlack(ch, t, m.ts) });
@@ -168,7 +177,9 @@ class Channels {
     this.busy.add(key);
     try {
       await m.reply('On it. The crew is working in Duet; the answer comes here.');
-      const r = await this.runTask({ key, chatId: this.state.chats[key] || null, title: `${kind[0].toUpperCase()}${kind.slice(1)}: ${m.text.replace(/\s+/g, ' ').slice(0, 50)}`, text: m.text });
+      // onChat: the Duet chat is known as soon as it exists, so /stop reaches even the first task in a conversation.
+      const onChat = (id) => { if (id && this.state.chats[key] !== id) { this.state.chats[key] = id; this.save(); } };
+      const r = await this.runTask({ key, chatId: this.state.chats[key] || null, title: `${kind[0].toUpperCase()}${kind.slice(1)}: ${m.text.replace(/\s+/g, ' ').slice(0, 50)}`, text: m.text, onChat });
       if (r?.chatId) { this.state.chats[key] = r.chatId; this.save(); }
       await m.reply(r?.text || 'Done (no text in the answer).');
     } finally { this.busy.delete(key); }

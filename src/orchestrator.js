@@ -828,7 +828,9 @@ class TurnRunner {
         if (i >= 0) entry.tools[i] = { ...entry.tools[i], ...tt }; else entry.tools.push(tt);
         this.send('tool', { entryId: entry.id, tool: tt });
       },
-      approve: this.approveTool ? (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal) : null,
+      // Unattended (a channel, a schedule, Duet itself): nobody is at the window to answer, so nothing waits on a prompt.
+      // With Tool access = ask, such a step is declined (not run unasked); governance queues risky ones for an owner.
+      approve: !this.approveTool ? null : this.turn?.unattended ? async () => false : (call) => this.approveTool({ chatId: this.chat.id, turnId: this.turn.id, entryId: entry.id, ...call }, this.abort.signal),
       toolset: this.toolbox().for(agentName ? 'agent' : 'head', { chatId: this.chat.id, entry, agentName, actor: agentName ? null : this.turn?.actor || null, ...this.askCtx(entry) }),
     };
   }

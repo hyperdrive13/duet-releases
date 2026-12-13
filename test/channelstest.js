@@ -33,9 +33,14 @@ const server = http.createServer((req, res) => {
     }
     if (req.url.startsWith('/sl/')) {
       if (req.headers.authorization !== 'Bearer TOKEN-SL') return out({ ok: false, error: 'invalid_auth' });
-      if (req.url === '/sl/auth.test') return out({ ok: true, user_id: 'UBOT' });
-      if (req.url === '/sl/chat.postMessage') { sent.slack.push(j); return out({ ok: true }); }
-      if (req.url === '/sl/conversations.history') return out({ ok: true, messages: queue.slack.filter((m) => Number(m.ts) > Number(j.oldest)) });
+      const u = new URL('http://x' + req.url);
+      if (u.pathname === '/sl/auth.test') return out({ ok: true, user_id: 'UBOT' });
+      if (u.pathname === '/sl/chat.postMessage' && req.method === 'POST') { sent.slack.push(j); return out({ ok: true }); }
+      // Slack's read methods take query arguments; a JSON body is ignored there, as on the real API.
+      if (u.pathname === '/sl/conversations.history') {
+        if (req.method !== 'GET' || !u.searchParams.get('channel')) return out({ ok: false, error: 'channel_not_found' });
+        return out({ ok: true, messages: queue.slack.filter((m) => Number(m.ts) > Number(u.searchParams.get('oldest'))) });
+      }
     }
     out({ error: 'unknown' }, 404);
   });
@@ -55,11 +60,15 @@ const server = http.createServer((req, res) => {
   const settings = { channels: { telegram: { on: true, allow: '42', target: '42' }, discord: { on: true, allow: '7', target: '555' }, slack: { on: false, allow: 'U1', target: 'C1' } } };
   const tokens = { 'channel-telegram': 'TOKEN-TG', 'channel-discord': 'TOKEN-DC', 'channel-slack': 'TOKEN-SL' };
   const tasks = [], events = [];
-  let stopped = 0, powered = 0;
+  let stopped = 0, powered = 0, release = null; const stoppedIds = [];
   const ch = new Channels({
     getSettings: () => settings, getToken: (id) => tokens[id] || '',
-    runTask: async (t) => { tasks.push(t); return { chatId: 'chat-' + t.key, text: t.text === 'big' ? 'x'.repeat(9000) : `done: ${t.text}` }; },
-    stopTask: (chatId) => { stopped++; return chatId ? 1 : 0; }, statusText: async () => 'Duet Matrix 0.3.2\nThe crew is idle.', powerOn: async () => { powered++; },
+    runTask: async (t) => {
+      tasks.push(t); t.onChat?.('chat-' + t.key);
+      if (t.text === 'slow') await new Promise((r) => { release = r; });
+      return { chatId: 'chat-' + t.key, text: t.text === 'big' ? 'x'.repeat(9000) : `done: ${t.text}` };
+    },
+    stopTask: (chatId) => { stopped++; stoppedIds.push(chatId); if (chatId && release) { release(); release = null; } return chatId ? 1 : 0; }, statusText: async () => 'Duet Matrix 0.3.2\nThe crew is idle.', powerOn: async () => { powered++; },
     onEvent: (e) => events.push(e), stateFile: path.join(dir, 'state.json'),
   });
 
@@ -107,6 +116,17 @@ const server = http.createServer((req, res) => {
     assert.strictEqual(tasks.length, 2, 'commands are not tasks');
   });
 
+  await test('/stop reaches the very first task of a fresh conversation (its chat is known as soon as it exists)', async () => {
+    queue.telegram.push({ update_id: tgUpdate++, message: { message_id: 30, chat: { id: 42 }, from: { id: 42 }, text: '/new' } });
+    assert.ok(await until(() => sent.telegram.filter((m) => /fresh conversation/.test(m.text)).length >= 2));
+    queue.telegram.push({ update_id: tgUpdate++, message: { message_id: 31, chat: { id: 42 }, from: { id: 42 }, text: 'slow' } });
+    assert.ok(await until(() => tasks.some((t) => t.text === 'slow')));
+    queue.telegram.push({ update_id: tgUpdate++, message: { message_id: 32, chat: { id: 42 }, from: { id: 42 }, text: '/stop' } });
+    assert.ok(await until(() => sent.telegram.some((m) => m.text === 'Stopped.')));
+    assert.strictEqual(stoppedIds.at(-1), 'chat-telegram:42');
+    assert.ok(await until(() => sent.telegram.some((m) => m.text === 'done: slow')), 'the stopped task still reports back');
+  });
+
   await test('a long answer is sent in pieces under Telegram\'s limit', async () => {
     const before = sent.telegram.length;
     queue.telegram.push({ update_id: tgUpdate++, message: { message_id: 20, chat: { id: 42 }, from: { id: 42 }, text: 'big' } });
@@ -139,6 +159,15 @@ const server = http.createServer((req, res) => {
     assert.ok(sent.telegram.some((m) => m.text === 'morning report' && String(m.chat_id) === '42'));
     settings.channels.discord.on = false;
     await assert.rejects(ch.post('discord', 'x'), /not set up/);
+  });
+
+  await test('restarting a channel (Save) does not answer a message twice', async () => {
+    const before = tasks.filter((t) => t.text === 'once only').length;
+    ch.stopLoop('telegram'); ch.sync(); ch.stopLoop('telegram'); ch.sync();
+    queue.telegram.push({ update_id: tgUpdate++, message: { message_id: 40, chat: { id: 42 }, from: { id: 42 }, text: 'once only' } });
+    assert.ok(await until(() => tasks.filter((t) => t.text === 'once only').length > before));
+    await sleep(300);
+    assert.strictEqual(tasks.filter((t) => t.text === 'once only').length, before + 1);
   });
 
   await test('a wrong token is an error the Station can show, not a crash; switching off stops polling', async () => {

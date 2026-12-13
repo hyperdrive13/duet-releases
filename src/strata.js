@@ -109,12 +109,14 @@ class Strata {
   }
 
   /** Saved presets: [{name, label, context, tunedAt, tune, path}]. */
-  async presets() {
+  async presets({ fresh = false } = {}) {
+    // Each list starts Strata's Python, and the window asks for status often: keep the list for 30 seconds.
+    if (!fresh && this.presetCache && Date.now() - this.presetCache.at < 30000) return this.presetCache.list;
     const r = await this.run(['launch', '--list-presets', '--output', 'json'], { timeoutMs: 30000 });
     const j = firstJson(r.out);
     // Each preset's context size: Duet keeps the conversation inside it (see LocalModel.cfg).
     this.contexts = new Map((j?.presets || []).map((p) => [p.name, Number(p.context) || null]));
-    return (j?.presets || []).map((p) => ({
+    const list = (j?.presets || []).map((p) => ({
       name: p.name,
       label: p.custom_label || [p.family, p.model].filter(Boolean).join(' '),
       context: p.context || null,
@@ -123,6 +125,8 @@ class Strata {
       path: p.model_path || null,
       vision: p.vision && p.vision !== 'off',
     }));
+    if (r.ok) this.presetCache = { at: Date.now(), list };
+    return list;
   }
 
   /** The context size of a preset, in tokens (known once the presets were listed), or null. */
@@ -180,10 +184,16 @@ class Strata {
   async ensure(preset) {
     if (!preset) throw new StrataError('No Strata preset selected.', { hint: 'Pick one in Models → Local models.' });
     if (this.preset === preset && this.url && await this.servedModel(this.url)) return this.url;
-    if (this.starting) return this.starting;
+    // A start already in progress: reuse it only for the same preset; another preset waits for it, then starts its own.
+    if (this.starting) {
+      if (this.startingPreset === preset) return this.starting;
+      try { await this.starting; } catch { /* that start failed; this one tries its own */ }
+      return this.ensure(preset);
+    }
+    this.startingPreset = preset;
     this.starting = (async () => {
       if (!this.installed()) throw new StrataError('Strata is not installed.', { hint: `Nothing at ${this.exe()}. Install Strata, or set the path to strata.cmd in Models.` });
-      if (!this.contextOf(preset)) await this.presets(); // learn its context size before the first message
+      if (!this.contextOf(preset)) await this.presets({ fresh: true }); // learn its context size before the first message
       this.runCache = null;
       let run = await this.find(preset);
       // Starting already (the Strata app, or a start from before): wait for it rather than restarting it.
@@ -213,7 +223,7 @@ class Strata {
       if (!this.servedId) throw new StrataError(`Strata started "${preset}" but its server isn't answering.`, { hint: 'Open the Strata tab in the Terminal panel for details.' });
       this.url = url; this.preset = preset;
       return url;
-    })().finally(() => { this.starting = null; });
+    })().finally(() => { this.starting = null; this.startingPreset = null; });
     return this.starting;
   }
 
@@ -283,7 +293,7 @@ class Strata {
   /** Saves changes to a preset (Strata's own preset store). The next start of the preset uses them. */
   async saveSettings(preset, changes) {
     const r = await this.helper('save', preset, changes);
-    if (r.ok) await this.presets();   // the context may have changed: read the sizes again
+    if (r.ok) await this.presets({ fresh: true });   // the context may have changed: read the sizes again
     return r;
   }
 }

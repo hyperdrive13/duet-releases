@@ -743,7 +743,7 @@ function chatFolder(id) { return (store.settings.chatFolders || []).find((f) => 
 function chatProjectDir(chat) { return chat?.projectDir != null ? chat.projectDir : chatFolder(chat?.folderId)?.dir || null; }
 
 /** Starts a message in a chat (from the main window or the quick-ask window). */
-function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null, actor = null, unattended = false }) {
+function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = null, actor = null, unattended = false, noActor = false }) {
   {
     const chat = findChat(chatId);
     if (!chat) throw new Error('Chat not found');
@@ -797,7 +797,8 @@ function startTurn({ chatId, mode, rounds, prompt, participants, files, retry = 
       retry,
     });
     // Who is talking (the owner chosen in the window); only a real owner counts. Background turns have none.
-    if (!retry) { try { runner.turn.actor = isBackgroundChat(chat) ? null : sharedOf(brain).ownerAuth.actorFor(actor ? String(actor) : null); } catch { runner.turn.actor = null; } }
+    // noActor: a task from a channel or a schedule speaks for no owner (no private memories, no owner session kept alive).
+    if (!retry) { try { runner.turn.actor = isBackgroundChat(chat) || noActor ? null : sharedOf(brain).ownerAuth.actorFor(actor ? String(actor) : null); } catch { runner.turn.actor = null; } }
     // Started by Duet itself while idle (not by an owner): risky steps are refused and queued, never asked about.
     runner.turn.unattended = !!unattended;
     running.set(runner.turn.id, runner);
@@ -1393,6 +1394,7 @@ function registerRest() {
   ipcMain.handle('brain:deleteAgent', (_e, name) => { const r = brain.deleteAgent(name); emit({ type: 'agents-changed' }); return r; });
   // Station → Crew → Recruit: an owner adds or changes a crew member (the same store the model's create_agent uses).
   ipcMain.handle('brain:saveAgent', (_e, a) => {
+    if (Array.isArray(a?.tools) && !a.tools.length) throw new Error('Pick at least one tool the agent may use.');
     const r = brain.saveAgent({ name: String(a?.name || '').slice(0, 60), role: String(a?.role || '').slice(0, 200), instructions: String(a?.instructions || '').slice(0, 6000), tools: Array.isArray(a?.tools) ? a.tools.map(String) : undefined });
     emit({ type: 'agents-changed' });
     return r;
@@ -1996,15 +1998,16 @@ function setupCrewComms() {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const errText = (e) => (!e ? '' : typeof e === 'string' ? e : String(e.message || ''));
   const enabledNow = () => providers.enabledModels(store.settings).filter((m) => m !== 'local' || local?.configured());
-  async function crewTask({ chatId, title, text, models }) {
+  async function crewTask({ chatId, title, text, models, onChat }) {
     let chat = chatId ? findChat(chatId) : null;
     if (!chat || isBackgroundChat(chat)) { chat = createChat(); chat.title = String(title || text).replace(/\s+/g, ' ').slice(0, 60); emit({ type: 'chat-added', chat }); }
+    try { onChat?.(chat.id); } catch { /* caller's bookkeeping */ }   // known before the task runs, so /stop can reach it
     for (let i = 0; i < 600 && [...running.values()].some((r) => r.chat.id === chat.id); i++) await sleep(1000); // a turn already in that chat finishes first
     const on = enabledNow();
     let parts = (Array.isArray(models) && models.length ? models : (store.settings.channelModels || ['local'])).filter((m) => on.includes(m));
     if (!parts.length) parts = on.includes('local') ? ['local'] : on.slice(0, 1);
     if (!parts.length) throw new Error('No model is switched on in Duet.');
-    const res = startTurn({ chatId: chat.id, prompt: String(text), mode: parts.length > 1 ? 'collaborate' : parts[0], participants: parts, rounds: Number(store.settings.defaultRounds) || 2, unattended: true });
+    const res = startTurn({ chatId: chat.id, prompt: String(text), mode: parts.length > 1 ? 'collaborate' : parts[0], participants: parts, rounds: Number(store.settings.defaultRounds) || 2, unattended: true, noActor: true });
     while (running.has(res.turnId)) await sleep(1000);
     const entries = res.turn.entries || [];
     const done = [...entries].reverse();

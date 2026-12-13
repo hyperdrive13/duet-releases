@@ -78,6 +78,17 @@ const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi, 0, 0).getTime();
     assert.ok(/slack is not set up/.test(r.lastText));
   });
 
+  await test('"every N minutes" counts from the end of a run, so a run longer than its interval does not start again at once', async () => {
+    const S2 = new Schedules({ file: path.join(dir, 'long.json'), now: () => now, runTask: async () => { now += 25 * 60000; return { ok: true, text: 'x' }; } });
+    const s = S2.upsert({ name: 'Long', prompt: 'x', when: { kind: 'every', minutes: 10 } });
+    const start = now;
+    await S2.run(s.id);
+    const r = S2.list()[0];
+    assert.strictEqual(r.nextRun, start + 25 * 60000 + 10 * 60000);
+    await S2.tick(); await new Promise((res) => setTimeout(res, 20));
+    assert.strictEqual(S2.list()[0].lastRun, start, 'not run again straight away');
+  });
+
   await test('schedules survive a restart, with their chat and next time', async () => {
     S = mk();
     const names = S.list().map((s) => s.name).sort();

@@ -21,6 +21,13 @@ ok(/kind: 'network', gear: 'dish'/.test(src) && /kind: 'write', gear: 'files'/.t
 ok(/ev\.type === 'governance-changed'/.test(src), 'holds placed elsewhere (Galaxy) show in the Station');
 ok(/send\.click\(\)/.test(src) && !/api\.(send|startTurn)\(/.test(src), 'comms sends through the normal message box (same chat, keys, tools and approvals)');
 
+// Channel and schedule tasks: no owner's identity (private memories) and no approval prompt that nobody can answer.
+const mainSrc = fs.readFileSync(path.join(R, '..', 'main.js'), 'utf8');
+const orchSrc = fs.readFileSync(path.join(R, '..', 'orchestrator.js'), 'utf8');
+ok(/unattended: true, noActor: true/.test(mainSrc) && /isBackgroundChat\(chat\) \|\| noActor \? null/.test(mainSrc), 'crew tasks (channels, schedules) speak for no owner: no private memories, no owner session kept alive');
+ok(/this\.turn\?\.unattended \? async \(\) => false/.test(orchSrc), 'an unattended task never waits on an approval prompt; a step that needs one is declined');
+ok(/if \(Array\.isArray\(a\?\.tools\) && !a\.tools\.length\) throw/.test(mainSrc) && /Tick at least one tool/.test(src), 'recruiting with no tools ticked is refused, not turned into every tool');
+
 // Run the module against a tiny fake window to check the event handling.
 const els = new Map();
 const el = (id) => { if (!els.has(id)) els.set(id, { id, textContent: '', innerHTML: '', classList: { toggle() {} }, addEventListener() {}, querySelector: (s) => el(s.replace('#', '')) }); return els.get(id); };

@@ -996,6 +996,7 @@ api.onTurnEvent((ev) => {
       const i = turn.entries.findIndex((x) => x.id === ev.entry.id);
       if (i >= 0) turn.entries[i] = ev.entry; else turn.entries.push(ev.entry);
       if (turnEl) { pending.delete(ev.entry.id); lastBody.delete(ev.entry.id); updateEntryBody(ev.entry); updateDebateSummary(turn, turnEl); autoScroll(); }
+      { const done = turnEl && entryEl(ev.entry.id); if (done) done.dataset.status = ev.entry.status || 'done'; } // stops the "still writing" edge (hud.css)
       break;
     }
     case 'entry-update': {
@@ -1043,6 +1044,8 @@ api.onTurnEvent((ev) => {
       turn.statusText = null;
       state.busy.delete(chat.id);
       chat.updatedAt = Date.now();
+      // Nothing in a finished turn is still being written (a stopped or failed reply included).
+      if (turnEl) turnEl.querySelectorAll('[data-status="running"]').forEach((el) => { const e = turn.entries.find((x) => x.id === el.dataset.entryId); el.dataset.status = e?.status && e.status !== 'running' ? e.status : ev.status || 'done'; });
       if (turnEl) {
         updateDebateSummary(turn, turnEl);
         if (ev.status === 'stopped' && !turn.entries.some((e) => e.status === 'stopped')) {
