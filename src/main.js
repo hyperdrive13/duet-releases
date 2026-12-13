@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, protocol, Notification, safeStorage } = require('electron');
+// Only Duet's own top-level pages may use IPC (src/permissions.js).
+require('./permissions').guardIpc(ipcMain);
 const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./store');
@@ -1558,7 +1560,8 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('code:gitDiscard', (_e, { root, file }) => cws.gitDiscard(root, file));
   ipcMain.handle('code:watch', (_e, files) => { cws.unwatchAll(); for (const f of files || []) cws.watch(f, (file) => emit({ type: 'code-file-changed', file })); return true; });
   ipcMain.handle('code:reveal', (_e, file) => { shell.showItemInFolder(file); return true; });
-  ipcMain.handle('code:openExternal', (_e, file) => shell.openPath(file));
+  // openPath also launches programs and scripts: never for a path the renderer sends (src/permissions.js).
+  ipcMain.handle('code:openExternal', (_e, file) => { const s = require('./permissions').safeToOpen(file); return s.ok ? shell.openPath(file) : s.reason; });
   ipcMain.handle('artifacts:list', () => artifacts.list());
   ipcMain.handle('artifacts:get', (_e, { id, v }) => { const a = artifacts.html(id, v); return a && { ...a.meta, v: a.v, html: a.html }; });
   ipcMain.handle('artifacts:setState', (_e, { id, state }) => artifacts.setState(id, state));
@@ -1584,6 +1587,8 @@ Continue this work from the Next step. Do it yourself with your tools, check the
 }
 
 app.whenReady().then(async () => {
+  // Deny web permissions (camera, microphone, location...) except what Duet's own page needs (src/permissions.js).
+  require('./permissions').install(require('electron').session.defaultSession);
   if (takeOver) gotLock = await takeOverLock();
   if (!gotLock) return app.quit();
   store = new Store(app.getPath('userData'));

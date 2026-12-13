@@ -137,7 +137,8 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs
 
     const isScript = /\.(cmd|bat)$/i.test(exe);
     // A .cmd runs through cmd.exe, which splits on spaces, so paths like a project folder need quotes.
-    const q = (a) => (isScript && /[\s&()^|<>]/.test(a) ? `"${a}"` : a);
+    // Embedded quotes are doubled so an argument cannot close its quotes and add cmd.exe commands.
+    const q = (a) => (isScript && /[\s&()^|<>"%!]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a);
     const child = spawn(q(exe), args.map(q), { cwd, env: { ...cleanEnv(), ...(extraEnv || {}) }, windowsHide: true, shell: isScript });
     let buf = '', stderr = '', streamed = '', lastAssistant = '', result = null, sid = sessionId || null;
     let finished = false;
