@@ -902,7 +902,8 @@ class LocalModel {
     const p = s.localParams || {};
     const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // 'llamacpp': Duet runs llama.cpp itself (no Ollama); 'ollama'; 'openai': any OpenAI-compatible server.
-    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'polystrata' && this.ps ? 'polystrata' : 'ollama';
+    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'polystrata' && this.ps ? (this.ps.ready?.() !== false || !s.localModel ? 'polystrata' : 'llamacpp') : 'ollama';
+    // (PolyStrata chosen but not set up for a model yet, while a llama.cpp model is chosen: run that one meanwhile.)
     return {
       kind,
       url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),

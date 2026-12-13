@@ -16,6 +16,9 @@ class Store {
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {}; // "null" or a list: not settings
     // Installs from before model choice keep Claude, Gemini and Local, and get a one-time note about the new models.
     const existing = fs.existsSync(this.settingsFile);
+    // New installs: PolyStrata is the default engine when its runtime ships with the app (llama.cpp otherwise, and
+    // until PolyStrata is set up for a model: src/local.js). A saved choice is never changed.
+    if (!existing && saved.localKind == null && require('./polystrata').bundledDir()) saved.localKind = 'polystrata';
     if (existing && saved.modelsChosen == null) { saved.modelsChosen = true; saved.announceModels = true; }
     if (saved.workdir && path.resolve(saved.workdir) !== path.resolve(this.workspace) && !saved.projectDir) {
       saved.projectDir = saved.workdir; // migrate the old "working folder" setting

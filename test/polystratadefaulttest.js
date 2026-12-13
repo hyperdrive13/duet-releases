@@ -1,0 +1,24 @@
+// PolyStrata is the default engine on new installs when it ships with the app; saved choices stay. Run: node test/polystratadefaulttest.js
+const fs = require('fs'); const os = require('os'); const path = require('path');
+let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log((c ? 'ok   ' : 'FAIL ') + n); };
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'psdef-'));
+const res = path.join(tmp, 'resources'); fs.mkdirSync(path.join(res, 'polystrata'), { recursive: true });
+const { Store } = require('../src/store.js'); const { PolyStrata, bundledDir } = require('../src/polystrata.js');
+const had = process.resourcesPath;
+process.resourcesPath = res;
+ok(bundledDir() === null, 'no START-HERE.bat: not a bundled runtime');
+let s = new Store(path.join(tmp, 'a')); ok(s.settings.localKind === 'llamacpp', 'no bundled PolyStrata: llama.cpp (' + s.settings.localKind + ')');
+fs.writeFileSync(path.join(res, 'polystrata', 'START-HERE.bat'), '@echo off');
+ok(bundledDir() === path.join(res, 'polystrata'), 'bundled runtime found');
+s = new Store(path.join(tmp, 'b')); ok(s.settings.localKind === 'polystrata', 'new install with bundled PolyStrata: polystrata');
+const c = path.join(tmp, 'c'); fs.mkdirSync(c); fs.writeFileSync(path.join(c, 'settings.json'), JSON.stringify({ localKind: 'llamacpp', moddedMigrated: 1 }));
+s = new Store(c); ok(s.settings.localKind === 'llamacpp', "existing user's saved choice is kept");
+const d = path.join(tmp, 'd'); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'settings.json'), JSON.stringify({ theme: 'x', moddedMigrated: 1 }));
+s = new Store(d); ok(s.settings.localKind !== 'polystrata', 'existing install without a saved engine is not switched');
+const ps = new PolyStrata({ getSettings: () => ({}) }); ok(ps.dir() === path.join(res, 'polystrata'), 'PolyStrata uses the bundled folder when none is set');
+ok(ps.ready() === false, 'not ready until setup wrote a run script for a model');
+fs.mkdirSync(path.join(res, 'polystrata', 'terminal'), { recursive: true }); fs.writeFileSync(path.join(res, 'polystrata', 'terminal', 'run-m.bat'), '@echo off');
+ok(ps.ready() === true, 'ready once a run script exists');
+ok(new PolyStrata({ getSettings: () => ({ polystrataDir: 'D:\\own' }) }).dir() === 'D:\\own', 'a folder set by the user wins');
+process.resourcesPath = had;
+console.log(pass + ' passed, ' + fail + ' failed'); process.exitCode = fail ? 1 : 0;

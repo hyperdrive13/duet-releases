@@ -31,7 +31,10 @@ class PolyStrata {
   port() { if (this._port) return this._port; const n = Number(this.s().polystrataPort); return validPort(n) ? n : AUTO_BASE; }
   async pickPort() { if (!this._port) { const n = Number(this.s().polystrataPort); this._port = validPort(n) ? n : await freePort(AUTO_BASE); } return this._port; }
   get url() { return `http://127.0.0.1:${this.port()}`; }
-  dir() { return String(this.s().polystrataDir || '').trim(); }
+  // PolyStrata's folder: the one set in Matrix → Local engine, else the copy built into Duet Matrix (resources\polystrata).
+  dir() { return String(this.s().polystrataDir || '').trim() || bundledDir() || ''; }
+  /** Set up for a model (setup wrote its run script): Duet can start it. */
+  ready() { try { return !!this.script(); } catch { return false; } }
 
   /** The run script setup wrote: the one named in settings, else the newest terminal\run-*.bat. */
   script() {
@@ -205,4 +208,9 @@ function parseRunScript(script, port) {
   return null;
 }
 
-module.exports = { PolyStrata, parseRunScript, freePort, validPort, AUTO_BASE };
+/** The PolyStrata runtime shipped with the installer (Python, engine and CUDA runtime; never model weights), or null. */
+function bundledDir() {
+  try { const d = process.resourcesPath ? path.join(process.resourcesPath, 'polystrata') : null; return d && fs.existsSync(path.join(d, 'START-HERE.bat')) ? d : null; } catch { return null; }
+}
+
+module.exports = { PolyStrata, parseRunScript, freePort, validPort, AUTO_BASE, bundledDir };
