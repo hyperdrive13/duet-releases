@@ -375,7 +375,7 @@
       if (a === 'dismiss') { await api.governance.dismiss(actor(), b.dataset.id); await load(); return; }
       if (a === 'grant') {
         const p = b.dataset.id ? gov.pending.find((x) => x.id === b.dataset.id) : null;
-        const cats = prompt('Risk categories this grant covers (comma-separated): privileged, destructive, external, credential, permission, install, outside', p ? p.cats.join(', ') : 'privileged');
+        const cats = prompt('Risk categories this grant covers (comma-separated): privileged, destructive, external, credential, permission, install, probe, outside', p ? p.cats.join(', ') : 'privileged');
         if (cats === null) return;
         const match = prompt('Only commands or paths matching this pattern (a regular expression; empty = any). Example: ^(adb|fastboot)\\b', '');
         if (match === null) return;

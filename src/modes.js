@@ -20,12 +20,13 @@
  * Risk categories always need an owner in every mode (a grant is a durable, scoped yes): privileged (admin/system
  * changes, flashing devices, disks), destructive (recursive deletes, force pushes, formats), external (sending,
  * publishing, pushing), credential (keys, tokens, password stores), permission (ACLs, policies, firewall, accounts),
- * install (system-wide packages and installers).
+ * install (system-wide packages and installers), probe (scanning or testing other machines: our security work stays on
+ * our own code and local fixtures; checks of servers on this PC's loopback are routine).
  */
 const path = require('path');
 
 const MODES = ['chat', 'assisted', 'agent', 'autonomous', 'development'];
-const CATS = ['privileged', 'destructive', 'external', 'credential', 'permission', 'install', 'outside'];
+const CATS = ['privileged', 'destructive', 'external', 'credential', 'permission', 'install', 'probe', 'outside'];
 const MODE_TEXT = {
   chat: 'Chat: conversation only, no tools except reading memory.',
   assisted: 'Assisted: reads freely; every change, command or network call asks first.',
@@ -33,6 +34,12 @@ const MODE_TEXT = {
   autonomous: 'Autonomous: as Agent, and objectives continue in the background; what would ask is refused there and queued for an owner.',
   development: 'Development: as Autonomous, plus changing Duet itself and writing outside the project folders; risky actions still ask unless granted.',
 };
+
+// Attack-shaped input (path traversal, SQL injection, script tags) in a URL. Sending it to our own local fixture
+// (loopback) is the security skill's validation step; sending it to any other host probes someone else's system.
+const ATTACKISH = /(\.\.(\/|\\|%2f|%5c)|%2e%2e|%00|('|%27)\s*(or|and)\s+\S+\s*=|union(\s|%20|\+)+select|<script|%3cscript)/i;
+const LOOPBACK_URL = /^\s*['"]?(https?:\/\/)?(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?([\/?#]|['"]?\s*$)/i;
+const probesUrl = (url) => ATTACKISH.test(String(url)) && !LOOPBACK_URL.test(String(url));
 
 // Shell patterns per category. Each is [regex, why]. Matched case-insensitively against the whole command.
 const SHELL = {
@@ -70,6 +77,12 @@ const SHELL = {
     [/\b(net\s+(user|localgroup)\b[^|;&\n]*\s\/(add|delete)|New-LocalUser|Add-LocalGroupMember|Remove-LocalGroupMember|Set-LocalUser)\b/, 'changes user accounts or groups'],
     [/\b(Set-Content|Add-Content|Out-File|copy|cp|move|mv)\b[^|;&\n]*(governance|audit-head|owner-auth)/i, 'changes Duet\'s permissions or audit'],
   ],
+  probe: [
+    [/\b(nmap|masscan|zmap|rustscan|nikto|sqlmap|hydra|medusa|gobuster|feroxbuster|ffuf|dirb|dirbuster|wfuzz|nuclei|wpscan|enum4linux|crackmapexec|netexec|responder)\b/, 'scans or attacks other machines'],
+    [/\b(Test-NetConnection|tnc)\s+(?!(-ComputerName\s+)?(localhost|127\.0\.0\.1|\[?::1\]?)\b)\S+[^|;&\n]*\s-Port\b/, 'probes ports on another machine'],
+    [/\b(nc|ncat|netcat)\b[^|;&\n]*\s-[a-y]*z/, 'scans ports'],
+    [/\b(Test-Connection|ping)\b[^\n]*\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\$|\b\d{1,3}(\.\d{1,3}){3}\/\d{1,2}\b/, 'sweeps a network range'],
+  ],
   install: [
     [/\b(winget|choco|scoop)\s+(install|upgrade|uninstall)\b/, 'installs or removes system software'],
     [/\b(npm|pnpm|yarn)\s+(i|install|add)\b[^|;&\n]*\s(-g|--global)\b|\bnpm\s+(i|install)\s+-g\b/, 'installs a global package'],
@@ -88,12 +101,17 @@ function riskOf(tool, args = {}) {
     for (const cat of Object.keys(SHELL)) {
       for (const [re, why] of SHELL[cat]) if (new RegExp(re.source, 'i').test(cmd)) { out.push({ cat, why }); break; }
     }
+    if (!out.some((r) => r.cat === 'probe') && /\b(curl(\.exe)?|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b/i.test(cmd)) {
+      const urls = cmd.match(/https?:\/\/[^\s'"`]+|['"][^'"]*https?:\/\/[^'"]+['"]/gi) || [];
+      if (urls.some((u) => probesUrl(u.replace(/^['"]|['"]$/g, '')))) out.push({ cat: 'probe', why: 'sends attack-shaped input to another host' });
+    }
   }
   if (tool === 'write_file' || tool === 'edit_file' || tool === 'read_file') {
     const p = String(args.path || args.file || '');
     if (new RegExp(SHELL.credential[0][0].source, 'i').test(p)) out.push({ cat: 'credential', why: 'reads or writes stored credentials' });
   }
   if (tool === 'fetch_url' && /^(post|put|patch|delete)$/i.test(String(args.method || ''))) out.push({ cat: 'external', why: 'sends data to a web service' });
+  if (tool === 'fetch_url' && probesUrl(args.url)) out.push({ cat: 'probe', why: 'sends attack-shaped input to another host' });
   return out;
 }
 

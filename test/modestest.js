@@ -22,6 +22,13 @@ const cats = (cmd) => riskOf('run_command', { command: cmd }).map((r) => r.cat).
   ok(cats('type $HOME\\.ssh\\id_rsa') === 'credential' && cats('cmdkey /list') === 'credential', 'credential stores');
   ok(cats('icacls C:\\data /grant Everyone:F') === 'permission' && cats('Set-ExecutionPolicy Unrestricted') === 'permission' && cats('net user bob pw /add') === 'permission', 'permission changes');
   ok(cats('winget install Git.Git') === 'install' && cats('npm i -g typescript') === 'install', 'system-wide installs');
+  ok(cats('nmap -sV 192.0.2.10') === 'probe' && cats('masscan 10.0.0.0/8 -p80') === 'probe' && cats('sqlmap -u http://shop.example/item?id=1') === 'probe', 'scanners probe other machines');
+  ok(cats('Test-NetConnection 192.0.2.5 -Port 22') === 'probe' && cats('1..254 | % { Test-Connection 192.168.1.$_ -Count 1 }') === 'probe' && cats('nc -zv host.example 1-1000') === 'probe', 'port checks and sweeps probe other machines');
+  const fr = (url) => riskOf('fetch_url', { url }).map((r) => r.cat).join();
+  ok(fr('http://192.0.2.10/file?name=..%2f..%2fwin.ini') === 'probe' && fr("https://shop.example/item?id=1' OR 1=1--") === 'probe' && fr('https://shop.example/s?q=1 UNION SELECT pass FROM users') === 'probe', 'attack-shaped input sent to another host is a probe');
+  ok(cats('curl "http://192.0.2.10/file?name=../../etc/passwd"') === 'probe', 'also through curl');
+  ok(fr('http://127.0.0.1:4100/file?name=..%2fsecret.txt') === '' && cats('curl "http://localhost:4100/file?name=../secret.txt"') === '' && fr('https://nodejs.org/api/path.html') === '', 'the same input against our own local fixture is the validation step (routine), and ordinary reads are routine');
+  ok(cats('Test-NetConnection 127.0.0.1 -Port 8080') === '' && cats('Test-NetConnection localhost -Port 8091') === '' && cats('node server.js; curl http://127.0.0.1:3000/health') === '', 'checking our own local servers is routine');
   ok(cats('reg add HKLM\\Software\\X /v Y /d 1') === 'privileged' && cats('shutdown /r /t 0') === 'privileged', 'registry and restarts are privileged');
   ok(riskOf('galaxy', { action: 'use', tool: 'run_command', args: { command: 'diskpart' } })[0]?.cat === 'privileged', 'a call through the tool galaxy is judged as the tool it runs');
 
