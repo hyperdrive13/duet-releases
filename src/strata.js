@@ -97,9 +97,14 @@ class Strata {
 
   /** Runs one strata command and returns its output (never throws). */
   run(args, { timeoutMs = 60000 } = {}) {
-    const file = this.exe();
-    return new Promise((resolve) => execFile(isScript(file) ? q(file) : file, isScript(file) ? args.map(q) : args,
-      { windowsHide: true, maxBuffer: 16 * 2 ** 20, shell: isScript(file), timeout: timeoutMs, env: { ...process.env, PYTHONUTF8: '1', NO_COLOR: '1' } },
+    // strata.cmd runs as cmd.exe /d /s /c "<script> <args>" with no shell option and no console window (the same rule as
+    // cli.js hiddenLaunch; test/hiddenwindowstest.js checks every call site).
+    const exe = this.exe();
+    const script = process.platform === 'win32' && isScript(exe);
+    const file = script ? (process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')) : exe;
+    const argv = script ? ['/d', '/s', '/c', `"${[q(exe), ...args.map(q)].join(' ')}"`] : args;
+    return new Promise((resolve) => execFile(file, argv,
+      { windowsHide: true, windowsVerbatimArguments: script, maxBuffer: 16 * 2 ** 20, timeout: timeoutMs, env: { ...process.env, PYTHONUTF8: '1', NO_COLOR: '1' } },
       (err, stdout, stderr) => resolve({ ok: !err, code: err?.code ?? 0, out: String(stdout || ''), err: String(stderr || '') })));
   }
 
