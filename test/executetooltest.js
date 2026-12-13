@@ -1,5 +1,5 @@
 // Test suggestSimilar + run_command enhancements in executeTool
-// Run: node test-executeTool.js
+// Run: node test/executetooltest.js
 const path = require('path');
 
 // Clear any cached require
@@ -7,14 +7,14 @@ Object.keys(require.cache).forEach(k => {
   if (k.includes('local.js')) delete require.cache[k];
 });
 
-const workspace = path.join(process.cwd(), 'src');
+const workspace = path.join(__dirname, '..', 'src');
 
 async function runTests() {
   let passed = 0;
   let failed = 0;
 
   // Dynamically require to get fresh module
-  const mod = require('./src/local.js');
+  const mod = require('../src/local.js');
   const { executeTool, TOOL_DEFS } = mod;
 
   // Test 1: suggestSimilar via read_file with wrong path in existing dir
