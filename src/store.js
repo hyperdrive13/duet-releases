@@ -1,5 +1,6 @@
 // Tiny JSON-file persistence for settings and chats, kept in Electron's userData folder.
 const fs = require('fs');
+const { loadJson, keepDamaged } = require('./jsonstore');
 const path = require('path');
 const os = require('os');
 
@@ -275,7 +276,7 @@ class Store {
     this.chats = this.read(this.chatsFile, []);
     if (!Array.isArray(this.chats)) {
       // Valid JSON but not a list of chats: keep it for recovery (the next save would replace it) and start empty.
-      try { fs.copyFileSync(this.chatsFile, `${this.chatsFile}.damaged-${Date.now()}`); } catch { /* keep going */ }
+      keepDamaged(this.chatsFile, 'not a list of chats');
       this.chats = [];
     }
     // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
@@ -288,15 +289,8 @@ class Store {
     this.timer = null;
   }
 
-  read(file, fallback) {
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; } // not there yet
-    try { return JSON.parse(text); } catch {
-      // Damaged (a power cut mid-save, say): keep it beside the original instead of saving over it, so it can be recovered.
-      try { fs.copyFileSync(file, `${file}.damaged-${Date.now()}`); } catch { /* keep going */ }
-      return fallback;
-    }
-  }
+  // Damaged (a power cut mid-save, say): jsonstore keeps it aside instead of saving over it, so it can be recovered.
+  read(file, fallback) { return loadJson(file, fallback); }
 
   write(file, data) {
     if (this.frozen) return; // a backup is being restored: the old data must not be written over it

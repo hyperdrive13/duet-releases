@@ -7,3 +7,4 @@ android/DuetRemote.apk
 dist-release/
 # PolyStrata runtime: assembled by the build (D:\DuetWork\psbundle), never committed
 build/extra/polystrata/
+node_modules/

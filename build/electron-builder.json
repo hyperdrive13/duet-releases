@@ -10,6 +10,8 @@
     "skills/**",
     "src/**/*",
     "package.json",
+    "build/icon.png",
+    "build/icon.ico",
     "node_modules/**/*",
     "!**/*.map",
     "!**/test/**",

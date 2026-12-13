@@ -28,7 +28,7 @@ dir = tmp();
 fs.writeFileSync(path.join(dir, 'chats.json'), JSON.stringify({ not: 'a list' }));
 s = make(dir);
 ok(s instanceof Store && Array.isArray(s.chats) && s.chats.length === 0, 'chats.json that is not a list starts with no chats');
-ok(fs.readdirSync(dir).some((f) => f.startsWith('chats.json.damaged-')), 'and the odd file is kept beside it, so the next save cannot lose it');
+ok(fs.readdirSync(dir).some((f) => f.startsWith('chats.json.corrupt-')), 'and the odd file is kept beside it, so the next save cannot lose it');
 
 dir = tmp();
 fs.writeFileSync(path.join(dir, 'settings.json'), 'null');
@@ -38,7 +38,7 @@ ok(s instanceof Store && s.settings.defaultMode === 'collaborate', 'settings.jso
 dir = tmp();
 fs.writeFileSync(path.join(dir, 'chats.json'), '{broken');
 s = make(dir);
-ok(s instanceof Store && s.chats.length === 0 && fs.readdirSync(dir).some((f) => f.startsWith('chats.json.damaged-')), 'a damaged chats.json is kept as a copy and Duet starts empty');
+ok(s instanceof Store && s.chats.length === 0 && fs.readdirSync(dir).some((f) => f.startsWith('chats.json.corrupt-')), 'a damaged chats.json is kept as a copy and Duet starts empty');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

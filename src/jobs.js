@@ -113,7 +113,9 @@ class Jobs {
     const j = this.status(id);
     if (!j) return null;
     if (j.running) spawnSync('taskkill', ['/PID', String(j.pid), '/T', '/F'], { windowsHide: true });
-    const k = this.read(id); k.ended = k.ended || new Date().toISOString(); k.stopped = true; this.save(k);
+    const k = this.read(id);
+    if (!k) return { ...j, running: false, ended: j.ended || new Date().toISOString(), stopped: true, gone: true }; // record deleted meanwhile
+    k.ended = k.ended || new Date().toISOString(); k.stopped = true; this.save(k);
     return this.status(id);
   }
   async wait(id, timeoutSec = 600, signal) {
