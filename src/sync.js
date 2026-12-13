@@ -82,7 +82,9 @@ class Sync {
 
   open(buf) {
     if (!Buffer.isBuffer(buf) || !buf.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error('Not a Duet sync bundle.');
+    if (buf.length < MAGIC.length + 4) throw new Error('The bundle is damaged (too short).');
     const hl = buf.readUInt32BE(MAGIC.length);
+    if (buf.length < MAGIC.length + 4 + hl + 28) throw new Error('The bundle is damaged (too short).');
     const hb = buf.subarray(MAGIC.length + 4, MAGIC.length + 4 + hl);
     let header; try { header = JSON.parse(hb.toString()); } catch { throw new Error('The bundle is damaged (header).'); }
     const off = MAGIC.length + 4 + hl;
@@ -126,11 +128,13 @@ class Sync {
       fs.rmSync(this.journalFile, { force: true });
       throw e;
     }
+    // Every change is applied: drop the journal before the state is saved, so a crash from here on can never make
+    // recover() roll back a finished import. (If state is lost instead, re-importing finds the items already equal.)
+    fs.rmSync(this.journalFile, { force: true });
     for (const ch of changes) this.state.base[`${ch.adapter}\n${ch.key}`] = ch.hash;
     this.state.conflicts.push(...conflicts);
     this.state.seen.push(header.id); if (this.state.seen.length > 500) this.state.seen.shift();
     this.log('import', header.id, changes.length, conflicts.length);
-    fs.rmSync(this.journalFile, { force: true });
     return { applied: changes.length, conflicts: conflicts.length, skipped, from: header.from };
   }
 
