@@ -21,7 +21,8 @@ class Store {
       saved.projectDir = saved.workdir; // migrate the old "working folder" setting
     }
     delete saved.workdir;
-    this.settings = {
+    // Duet's own defaults, kept so a setting can be put back to its default later (saveSettings with null).
+    this.defaults = {
       claudePath: '',
       agyPath: '',
       claudeModel: '',
@@ -228,8 +229,8 @@ class Store {
       memoryHelixEpisodesK: 3,    // matching episodes shown/crossed per message
       memoryHelixCap: 3000,       // episodes kept (oldest dropped with their pairs)
       memoryHelixConsolidate: true, // the loop pass turns unpaired episodes into memories
-      ...saved,
     };
+    this.settings = { ...JSON.parse(JSON.stringify(this.defaults)), ...saved };
     // First run of the modded build: no silent updates (an official update would replace this build), no Ollama.
     if (!this.settings.moddedMigrated) {
       Object.assign(this.settings, { moddedMigrated: 1, autoUpdate: false, llamaUseOllamaModels: false, uncensoredOnly: true });
@@ -283,6 +284,12 @@ class Store {
 
   saveSettings(patch) {
     const { workdir, ...rest } = patch;
+    // null = back to Duet's default (the Matrix's reset), which can depend on this PC (threads, batch, RAM lock).
+    for (const [k, v] of Object.entries(rest)) {
+      if (v !== null) continue;
+      if (k in this.defaults) rest[k] = JSON.parse(JSON.stringify(this.defaults[k]));
+      else { delete rest[k]; delete this.settings[k]; }
+    }
     this.settings = { ...this.settings, ...rest };
     this.write(this.settingsFile, this.settings);
     return this.settings;
