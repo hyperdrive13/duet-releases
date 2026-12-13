@@ -277,3 +277,19 @@ html.cyber .gx-stats b { color: var(--neon); }
 .sc-allow .sc-dec, .sc-approved .sc-dec { color: #39ff9c; }
 .sc-at { text-transform: none; letter-spacing: 0; font-weight: 400; }
 @media (max-width: 760px) { .sc-modal .sc-body { grid-template-columns: 1fr; } }
+
+/* Galaxy and Security Center buttons: the same neon look as the rest of the app (they had the browser's grey). */
+/* :where() keeps these at one class of weight, so any button that already has its own look (the emergency stop, a hold
+   that is on, the close ×) keeps it. */
+.galaxy-modal :where(button:not(.icon-btn, .ghost-link)) {
+  padding: 5px 12px; font-size: 13px; color: var(--text); background: rgba(0, 240, 255, 0.04);
+  border: 1px solid var(--border-strong); border-radius: var(--radius); white-space: nowrap;
+  transition: border-color .15s, color .15s, background .15s, box-shadow .15s;
+}
+.galaxy-modal :where(button:not(.icon-btn, .ghost-link, .gx-hold.on, .gx-estop):hover:not(:disabled)) { border-color: var(--neon, var(--accent)); color: #fff; background: rgba(0, 240, 255, 0.08); }
+.galaxy-modal :where(button:disabled) { opacity: .45; cursor: not-allowed; }
+.galaxy-modal .gx-hold { padding: 3px 8px; font-size: 12px; }
+.galaxy-modal .ghost-link { padding: 1px 4px; font-size: inherit; color: var(--neon, var(--accent)); background: transparent; border: 0; text-decoration: underline; text-underline-offset: 2px; clip-path: none !important; /* a link, not a cut-corner button */ }
+.galaxy-modal .ghost-link:hover:not(:disabled) { color: #fff; text-shadow: 0 0 8px rgba(0, 240, 255, 0.5); }
+.galaxy-modal .gx-estop { color: var(--danger, #ff4d6d); border-color: var(--danger, #ff4d6d); background: rgba(255, 77, 109, 0.1); }
+.galaxy-modal .gx-estop:hover:not(:disabled) { color: #fff; background: rgba(255, 77, 109, 0.25); box-shadow: 0 0 14px rgba(255, 77, 109, 0.45); }
