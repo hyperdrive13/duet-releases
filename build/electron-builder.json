@@ -61,6 +61,17 @@
     {
       "from": "build/extra/duet-watchdog.ps1",
       "to": "duet-watchdog.ps1"
+    },
+    {
+      "from": "build/extra/THIRD_PARTY_NOTICES.md",
+      "to": "THIRD_PARTY_NOTICES.md"
+    },
+    {
+      "from": "build/extra/polystrata",
+      "to": "polystrata",
+      "filter": [
+        "**/*"
+      ]
     }
   ]
 }

@@ -264,3 +264,16 @@ html.cyber .gx-stats b { color: var(--neon); }
 .gov-banner { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 9999; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #fff; background: #b3123a; border: 1px solid #ff4d6d; border-top: 0; border-radius: 0 0 6px 6px; box-shadow: 0 0 18px rgba(255, 77, 109, .45); }
 .gov-banner button { margin-left: 8px; }
 .gov-banner[hidden] { display: none; }
+
+/* Security Center */
+.sc-modal .sc-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.4fr); gap: 12px; padding: 0 16px 16px; }
+.sc-col { overflow: auto; }
+.sc-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.sc-filters select, .sc-filters input { min-width: 0; max-width: 100%; }
+.sc-audit li { padding: 4px 0; border-bottom: 1px solid var(--border); list-style: none; }
+.sc-audit { padding-left: 0; }
+.sc-deny .sc-dec, .sc-declined .sc-dec { color: #ff4d6d; }
+.sc-ask .sc-dec { color: #fcee0a; }
+.sc-allow .sc-dec, .sc-approved .sc-dec { color: #39ff9c; }
+.sc-at { text-transform: none; letter-spacing: 0; font-weight: 400; }
+@media (max-width: 760px) { .sc-modal .sc-body { grid-template-columns: 1fr; } }

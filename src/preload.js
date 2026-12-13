@@ -87,6 +87,12 @@ contextBridge.exposeInMainWorld('duet', {
   },
   // This PC's RAM, GPUs and tier (read-only; { refresh: true } probes again).
   hardware: { get: (opts) => ipcRenderer.invoke('hardware:get', opts) },
+  // Security Center: read-only views (audit list, live agents, owner-control state).
+  security: {
+    audit: (query) => ipcRenderer.invoke('security:audit', query),
+    agents: () => ipcRenderer.invoke('security:agents'),
+    summary: () => ipcRenderer.invoke('security:summary'),
+  },
   governance: {
     status: () => ipcRenderer.invoke('governance:status'),
     stop: (by, reason) => ipcRenderer.invoke('governance:stop', by, reason),
