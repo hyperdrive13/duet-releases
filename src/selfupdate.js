@@ -269,15 +269,15 @@ async function launchUpdater(src, commit) {
     args: process.argv.slice(1).filter((a) => !/^--(inspect|squirrel)/.test(a)), log: logFile(), result: resultFile(),
   }, null, 1), 'utf8');
   try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  Duet ${process.pid} is launching the updater for ${commit}\n`); } catch { /* log only */ }
-  const cmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Job "${job}"`;
+  const cmd = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Job "${job}"`;
   // WMI starts it as a child of the WMI service: outside the job object Duet runs in, so it outlives Duet.
   try {
     const out = (await new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}' }; "$($r.ReturnValue) $($r.ProcessId)"`],
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}'; ProcessStartupInformation = (New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }) }; "$($r.ReturnValue) $($r.ProcessId)"`],
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => (err ? reject(err) : resolve(String(so)))))).trim().split(/\s+/);
     if (out[0] === '0' && Number(out[1]) > 0) return Number(out[1]);
   } catch { /* fall back below */ }
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file, '-Job', job], { detached: true, stdio: 'ignore', windowsHide: true });
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file, '-Job', job], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
   return child.pid || 0;
 }
