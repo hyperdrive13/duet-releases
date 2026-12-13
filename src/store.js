@@ -51,7 +51,7 @@ class Store {
       localUrl: '',               // blank = default for the kind
       polystrataDir: '',          // PolyStrata's folder (localKind 'polystrata'): Duet runs its terminal\run-*.bat
       polystrataRun: '',          // which run script (blank = the newest run-*.bat)
-      polystrataPort: 8080,
+      polystrataPort: 0,          // 0 = a free port chosen at startup, never 8080, so this Duet runs beside the original
       polystrataStartSec: 900,    // how long a first load may take
       polystrataThreads: 10,      // CPU threads for experts outside VRAM (tuned on the 3090 + i9-10900K)
       polystrataPromptBatch: 2048, // prompt tokens read at a time (tuned)
