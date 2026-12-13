@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
-const { resolveExe, cleanEnv } = require('./cli');
+const { resolveExe, cleanEnv, hiddenLaunch } = require('./cli');
 
 const HOME = os.homedir();
 
@@ -23,7 +23,8 @@ const SERVICES = [
 ];
 
 const run = (exe, args, timeout = 20000) => new Promise((resolve) => {
-  execFile(exe, args, { env: cleanEnv(), windowsHide: true, encoding: 'utf8', timeout, shell: /\.(cmd|bat)$/i.test(exe) },
+  const [file, argv, verbatim] = hiddenLaunch(exe, args);
+  execFile(file, argv, { env: cleanEnv(), windowsHide: true, windowsVerbatimArguments: verbatim, encoding: 'utf8', timeout },
     (err, stdout, stderr) => resolve({ code: err ? (err.code ?? 1) : 0, out: `${stdout || ''}${stderr || ''}`.trim() }));
 });
 
@@ -82,37 +83,63 @@ async function status(settings) {
   return rows;
 }
 
-/** Opens a visible console window running the CLI (sign-in needs the user's browser and keyboard). */
-function openWindow(title, exe, args) {
-  const inner = [`"${exe}"`, ...args].join(' ');
-  const child = spawn('cmd.exe', ['/d', '/c', 'start', `"${title}"`, 'cmd.exe', '/k', `"${inner}"`], {
-    env: cleanEnv(), detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true,
-  });
-  child.unref();
+
+// Sign-in and install never open a console window (Jay: no terminal windows, ever). They run hidden inside Duet;
+// a sign-in that opens the browser still works there. Their output goes to logins.log in Duet's data folder.
+let logDir = null;
+function setLogDir(dir) { logDir = dir; }
+const sessions = new Map(); // service id -> hidden sign-in / install process
+
+function logFd() {
+  try { return logDir ? fs.openSync(path.join(logDir, 'logins.log'), 'a') : 'ignore'; } catch { return 'ignore'; }
+}
+
+/** Starts a program hidden (a .cmd/.bat goes through cmd.exe, hidden too). */
+function startHidden(id, file, argv, verbatim) {
+  const out = logFd();
+  const child = spawn(file, argv, { env: cleanEnv(), windowsHide: true, windowsVerbatimArguments: verbatim, stdio: ['ignore', out, out] });
+  if (typeof out === 'number') fs.close(out, () => {});
+  sessions.set(id, child);
+  const done = () => { if (sessions.get(id) === child) sessions.delete(id); };
+  child.on('error', done);
+  child.on('close', done);
+  return child;
+}
+
+function startCliHidden(id, exe, args) {
+  const q = (a) => (/[\s&()^|<>"]/.test(a) ? '"' + String(a).replace(/"/g, '""') + '"' : a);
+  const [file, argv, verbatim] = hiddenLaunch(exe, args, q);
+  return startHidden(id, file, argv, verbatim);
+}
+
+function stopHidden(id) {
+  const child = sessions.get(id);
+  if (!child || child.exitCode !== null || !child.pid) return;
+  sessions.delete(id);
+  try { spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* gone */ }
 }
 
 async function act(id, action, settings) {
   const s = SERVICES.find((x) => x.id === id);
   if (!s) throw new Error(`Unknown service: ${id}`);
   if (action === 'install') {
-    const child = spawn('cmd.exe', ['/d', '/c', 'start', `"Install ${s.app}"`, 'powershell.exe', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `"${s.install}"`], {
-      env: cleanEnv(), detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true,
-    });
-    child.unref();
-    return { opened: true, note: `Installing ${s.app} in a new window. Close it when it finishes, then press Refresh.` };
+    stopHidden(s.id);
+    startHidden(s.id, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', s.install], false);
+    return { opened: true, hidden: true, note: 'Installing ' + s.app + ' hidden in the background (no console window). Press Refresh when it finishes; its output is in logins.log in Duet\'s data folder.' };
   }
   const exe = resolveExe(s.exe, settings[s.pathKey]);
   if (!exe) throw new Error(`${s.app} is not installed. Run: ${s.install}`);
   if (action === 'login') {
-    openWindow(`${s.name} sign-in`, exe, s.login);
-    return { opened: true, note: s.loginNote || 'Finish signing in in the window that opened (it may open your browser).' };
+    stopHidden(s.id); // a second click restarts a sign-in that is still waiting
+    startCliHidden(s.id, exe, s.login);
+    return { opened: true, hidden: true, note: (s.loginNote ? s.loginNote + ' ' : '') + "Signing in runs hidden inside Duet (no console window); finish in the browser if one opens. If it needs typing, run the sign-in command below in Duet's Terminal panel." };
   }
   if (action === 'logout') {
-    if (!s.logout) { openWindow(`${s.name} sign-out`, exe, []); return { opened: true, note: s.logoutNote }; }
+    if (!s.logout) return { opened: false, note: s.name + ' has no sign-out command. Run ' + s.exe + ' in Duet\'s Terminal panel, type / to see its commands and pick the sign-out one.' };
     const r = await run(exe, s.logout, 30000);
     return { opened: false, note: r.out.split(/\r?\n/).slice(-2).join(' ') || (r.code ? 'Sign-out failed.' : 'Signed out.') };
   }
   throw new Error(`Unknown action: ${action}`);
 }
 
-module.exports = { status, act };
+module.exports = { status, act, setLogDir };

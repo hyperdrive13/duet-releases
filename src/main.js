@@ -1609,6 +1609,8 @@ Continue this work from the Next step. Do it yourself with your tools, check the
 }
 
 app.whenReady().then(async () => {
+  // Sign-in and install output (Settings → Logins) goes to logins.log in Duet's data folder; never block start-up.
+  try { logins.setLogDir(app.getPath('userData')); } catch (e) { console.error('logins log dir', e.message); }
   if (takeOver) gotLock = await takeOverLock();
   if (!gotLock) return app.quit();
   store = new Store(app.getPath('userData'));
