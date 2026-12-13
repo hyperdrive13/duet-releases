@@ -1390,7 +1390,13 @@ function registerRest() {
   ipcMain.handle('brain:answerQuestion', (_e, { id, answer }) => { const m = brain.answerQuestion(id, answer); refreshContext(); return m; });
   ipcMain.handle('brain:dismissQuestion', (_e, id) => { brain.dismissQuestion(id); return true; });
   ipcMain.handle('brain:agents', () => brain.listAgents());
-  ipcMain.handle('brain:deleteAgent', (_e, name) => brain.deleteAgent(name));
+  ipcMain.handle('brain:deleteAgent', (_e, name) => { const r = brain.deleteAgent(name); emit({ type: 'agents-changed' }); return r; });
+  // Station → Crew → Recruit: an owner adds or changes a crew member (the same store the model's create_agent uses).
+  ipcMain.handle('brain:saveAgent', (_e, a) => {
+    const r = brain.saveAgent({ name: String(a?.name || '').slice(0, 60), role: String(a?.role || '').slice(0, 200), instructions: String(a?.instructions || '').slice(0, 6000), tools: Array.isArray(a?.tools) ? a.tools.map(String) : undefined });
+    emit({ type: 'agents-changed' });
+    return r;
+  });
   ipcMain.handle('brain:openFolder', () => shell.openPath(brain.dir));
   ipcMain.handle('brain:apply', () => withActivity('Updating the brain in the workspace', { model: 'brain' }, () =>
     store.settings.useBrain !== false ? brain.applyToWorkspace(store.workspace) : (brain.clearWorkspace(store.workspace), null)));
@@ -1750,6 +1756,8 @@ app.whenReady().then(async () => {
     try { sh.evaluator.budget = evalBudget; } catch (e) { console.error('evaluator budget', e.message); }
     sh.notifier.deliver = (x) => {
       emit({ type: 'toast', text: `${x.title}${x.body && x.kind !== 'digest' ? ` — ${x.body.slice(0, 160)}` : ''}` });
+      // Also to your channel, when you picked one (Station → Channels → Send Duet's notifications to).
+      if (store.settings.channelNotify && channels) channels.post(store.settings.channelNotify, `🔔 ${x.title}${x.body ? `\n${x.body.slice(0, 1500)}` : ''}`).catch(() => {});
       if (!win || win.isDestroyed() || (win.isFocused() && !win.isMinimized())) return;
       const NotificationClass = process.env.DUET_TEST_NOTIFY ? global.__DuetTestNotification : Notification;
       const n = new NotificationClass({ title: x.title, body: x.body || '', icon: path.join(__dirname, '..', 'build', 'icon.png') });
@@ -1908,6 +1916,7 @@ app.whenReady().then(async () => {
   });
   quick.start();
   setupRemote();
+  try { setupCrewComms(); } catch (e) { console.error('channels and schedules:', e.message); }
   if (process.env.DUET_TEST_NOTIFY) { global.__duetQuick = quick; global.__duetShowMain = showMain; global.__duetWin = () => win; } // test hooks
   updater.start();
 });
@@ -1979,6 +1988,90 @@ function setupRemote() {
 }
 
 /**
+ * Channels (Telegram, Discord, Slack) and schedules: both hand the crew a task through startTurn, the same path as the
+ * window and the phone. Their turns are unattended (risky steps are queued for an owner), and governance applies.
+ */
+let channels = null, schedules = null;
+function setupCrewComms() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const errText = (e) => (!e ? '' : typeof e === 'string' ? e : String(e.message || ''));
+  const enabledNow = () => providers.enabledModels(store.settings).filter((m) => m !== 'local' || local?.configured());
+  async function crewTask({ chatId, title, text, models }) {
+    let chat = chatId ? findChat(chatId) : null;
+    if (!chat || isBackgroundChat(chat)) { chat = createChat(); chat.title = String(title || text).replace(/\s+/g, ' ').slice(0, 60); emit({ type: 'chat-added', chat }); }
+    for (let i = 0; i < 600 && [...running.values()].some((r) => r.chat.id === chat.id); i++) await sleep(1000); // a turn already in that chat finishes first
+    const on = enabledNow();
+    let parts = (Array.isArray(models) && models.length ? models : (store.settings.channelModels || ['local'])).filter((m) => on.includes(m));
+    if (!parts.length) parts = on.includes('local') ? ['local'] : on.slice(0, 1);
+    if (!parts.length) throw new Error('No model is switched on in Duet.');
+    const res = startTurn({ chatId: chat.id, prompt: String(text), mode: parts.length > 1 ? 'collaborate' : parts[0], participants: parts, rounds: Number(store.settings.defaultRounds) || 2, unattended: true });
+    while (running.has(res.turnId)) await sleep(1000);
+    const entries = res.turn.entries || [];
+    const done = [...entries].reverse();
+    const final = done.find((e) => e.kind === 'final' && e.text) || done.find((e) => e.kind === 'answer' && e.text) || done.find((e) => e.text);
+    const err = entries.find((e) => e.status === 'error');
+    const ok = res.turn.status === 'done' && !err;
+    return { chatId: chat.id, ok, text: final?.text || (err ? `It failed: ${errText(err.error)}` : `The task ended (${res.turn.status}).`) };
+  }
+  const stopChat = (chatId) => { let n = 0; for (const r of running.values()) if (chatId && r.chat.id === chatId) { r.stop(); n++; } return n; };
+  const statusText = async () => {
+    const acts = [...activities.values()];
+    const off = !!(llama?.manual?.() && !llama.armed);
+    const lines = [`Duet Matrix ${app.getVersion()}`, `Local model: ${!local?.configured() ? 'not set up' : off ? 'off (turn it on in Duet, or send /on)' : 'on'}`, `Models on: ${enabledNow().map((m) => providers.byId[m]?.name || m).join(', ') || 'none'}`];
+    lines.push(acts.length ? `Working now:\n${acts.slice(0, 8).map((a) => `• ${a.label}`).join('\n')}` : 'The crew is idle.');
+    return lines.join('\n');
+  };
+  channels = new (require('./channels').Channels)({
+    getSettings: () => store.settings,
+    getToken: (id) => keys.get(id),
+    runTask: crewTask,
+    stopTask: stopChat,
+    statusText,
+    powerOn: async () => { if (!powerOnLocal) throw new Error('Duet is still starting.'); powerOnLocal().catch((e) => console.error('channel power on:', e.message)); },
+    onEvent: (ev) => emit(ev),
+    stateFile: path.join(app.getPath('userData'), 'channels-state.json'),
+  });
+  schedules = new (require('./schedules').Schedules)({
+    file: path.join(app.getPath('userData'), 'schedules.json'),
+    runTask: (s) => crewTask({ chatId: s.chatId, title: `⏰ ${s.name}`, text: s.prompt, models: s.models }),
+    post: (kind, text) => channels.post(kind, text),
+    onEvent: (ev) => emit(ev),
+  });
+  channels.sync();
+  setInterval(() => { schedules.tick().catch((e) => console.error('schedules', e.message)); }, 30000);
+
+  // ---- window (guardIpc: only Duet's own top-level pages reach these) ----
+  const chInfo = () => ({ channels: channels.info(), settings: store.settings.channels || {}, notify: store.settings.channelNotify || '', models: store.settings.channelModels || ['local'] });
+  ipcMain.handle('channels:status', () => chInfo());
+  ipcMain.handle('channels:save', (_e, kind, cfg) => {
+    if (!require('./channels').KINDS.includes(kind)) throw new Error('Unknown channel.');
+    const clean = { on: !!cfg?.on, allow: String(cfg?.allow || '').slice(0, 500), target: String(cfg?.target || '').replace(/[^\w:@.-]/g, '').slice(0, 80) };
+    store.saveSettings({ channels: { ...(store.settings.channels || {}), [kind]: clean } });
+    channels.stopLoop(kind); channels.sync();
+    return chInfo();
+  });
+  ipcMain.handle('channels:token', (_e, kind, token) => {
+    if (!require('./channels').KINDS.includes(kind)) throw new Error('Unknown channel.');
+    keys.set(`channel-${kind}`, String(token || '').trim());
+    channels.stopLoop(kind); channels.status[kind].me = null; channels.sync();
+    return chInfo();
+  });
+  ipcMain.handle('channels:prefs', (_e, { notify, models } = {}) => {
+    const patch = {};
+    if (notify !== undefined) patch.channelNotify = ['', 'telegram', 'discord', 'slack'].includes(notify) ? notify : '';
+    if (Array.isArray(models)) patch.channelModels = [...new Set(models.map(String))].filter((m) => providers.byId[m] || m === 'local').slice(0, 5);
+    store.saveSettings(patch);
+    return chInfo();
+  });
+  ipcMain.handle('channels:test', async (_e, kind) => { await channels.post(kind, `Duet Matrix is connected. Send /help to see what the crew can do.`); return true; });
+  ipcMain.handle('schedules:list', () => schedules.list());
+  ipcMain.handle('schedules:save', (_e, s) => { const r = schedules.upsert(s || {}); emit({ type: 'schedule-event', what: 'saved', id: r.id, name: r.name, at: Date.now() }); return schedules.list(); });
+  ipcMain.handle('schedules:remove', (_e, id) => { schedules.remove(String(id)); return schedules.list(); });
+  ipcMain.handle('schedules:enable', (_e, id, on) => { schedules.setEnabled(String(id), !!on); return schedules.list(); });
+  ipcMain.handle('schedules:runNow', (_e, id) => { schedules.run(String(id)).catch((e) => console.error('schedule run', e.message)); return schedules.list(); });
+}
+
+/**
  * A live update: once no answer you are waiting on is running, the window reloads from the new overlay. It must load
  * and start (Duet's API there, the chat list drawn, no uncaught error); otherwise the window before it comes back.
  */
@@ -2040,7 +2133,7 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
 process.on('exit', (code) => { try { llama?.stopNow(); } catch { /* gone */ } if (code === 0) { try { watchdog?.markClean(); } catch { /* best effort */ } } });
 
 app.on('before-quit', (e) => {

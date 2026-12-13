@@ -24,20 +24,34 @@
   const pods = [];                                          // [{ name, working, label, since, gear, tool, toolAt, seen }]
   const entryModel = new Map();                             // turn entry id -> model
   const log = [];                                           // [{ at, who, color, text, kind }]
-  let coreAt = 0, toolsSeen = 0;
+  let coreAt = 0, toolsSeen = 0, commsAt = 0, schedAt = 0, schedRunning = 0, rosterReady = false;
   const say = (who, color, text, kind = '') => { log.unshift({ at: Date.now(), who, color, text, kind }); if (log.length > 120) log.length = 120; logDirty = true; };
   let logDirty = true;
 
+  // The crew roster: agents the model (or you) created with create_agent keep their own pod for good; one-off helpers
+  // (spawn_agent) borrow a free pod while they work.
+  let roster = [];                                          // [{ name, role, runs, tools }] from the brain's agent store
+  const rosterNames = () => new Set(roster.map((a) => a.name));
   const podFor = (name) => {
     let p = pods.find((x) => x.name === name);
     if (!p) {
-      if (pods.length >= PODS) { const old = pods.filter((x) => !x.working).sort((a, b) => a.seen - b.seen)[0]; if (old) pods.splice(pods.indexOf(old), 1); else return null; }
+      const keep = rosterNames();
+      if (pods.length >= 40) { const old = pods.filter((x) => !x.working && !keep.has(x.name)).sort((a, b) => a.seen - b.seen)[0]; if (old) pods.splice(pods.indexOf(old), 1); }
       p = { name, working: false, label: '', since: 0, gear: {}, tool: '', toolAt: 0, seen: Date.now() };
       pods.push(p);
     }
     p.seen = Date.now();
     return p;
   };
+  /** The pods on screen: working agents first, then the saved crew, then helpers seen in the last minute. */
+  function shownPods() {
+    const keep = rosterNames(), now = Date.now();
+    for (const a of roster) podFor(a.name).saved = true;
+    const list = pods.filter((p) => p.working || keep.has(p.name) || now - p.seen < 60000);
+    list.sort((a, b) => (b.working - a.working) || ((keep.has(b.name) ? 1 : 0) - (keep.has(a.name) ? 1 : 0)));
+    return list;
+  }
+  async function loadRoster() { try { roster = (await api.brain.agents()) || []; } catch { roster = []; } if (dlg?.open && !q('[data-pane=roster]').hidden) renderRoster(); }
 
   function onActivity(list) {
     const now = Date.now();
@@ -83,6 +97,30 @@
     if (ev.type === 'entry-start' && ev.entry?.id) { entryModel.set(ev.entry.id, ev.entry.model || ev.entry.who || 'local'); if (entryModel.size > 500) entryModel.delete(entryModel.keys().next().value); return; }
     if (ev.type === 'tool') return onTool(ev);
     if (ev.type === 'governance-changed') { if (dlg?.open) loadGear(); return; }
+    if (ev.type === 'agents-changed') {
+      const before = rosterNames();
+      loadRoster().then(() => {
+        if (rosterReady) { for (const a of roster) if (!before.has(a.name)) say('CREW', '#ffd166', `recruited ${a.name}${a.role ? `: ${a.role}` : ''}`, 'start'); for (const n of before) if (!rosterNames().has(n)) say('CREW', '#ffd166', `${n} left the crew`, 'end'); }
+        rosterReady = true; wake();
+      });
+      return;
+    }
+    if (ev.type === 'channel-event') {
+      commsAt = Date.now();
+      const who = String(ev.kind || 'channel').toUpperCase();
+      if (ev.what === 'in') say(who, '#00f0ff', `◂ ${ev.name || ev.user}: ${ev.text || ''}`, 'chan');
+      else if (ev.what === 'out') say(who, '#00f0ff', '▸ reply sent', 'chan');
+      else if (ev.what === 'ignored') say(who, '#ff9f1c', `ignored a message from ID ${ev.user}${ev.name ? ` (${ev.name})` : ''}: not on the allow-list`, 'err');
+      else if (ev.what === 'error') say(who, '#ff4d6d', String(ev.text || 'error'), 'err');
+      wake(); if (dlg?.open && !q('[data-pane=chan]').hidden) loadChannels();
+      return;
+    }
+    if (ev.type === 'schedule-event') {
+      if (ev.what === 'start') { schedAt = Date.now(); schedRunning++; say('SCHEDULE', '#fcee0a', `${ev.name}: started`, 'sched'); }
+      if (ev.what === 'end') { schedRunning = Math.max(0, schedRunning - 1); say('SCHEDULE', ev.status === 'error' ? '#ff4d6d' : '#fcee0a', `${ev.name}: ${ev.status || 'finished'}`, ev.status === 'error' ? 'err' : 'sched'); }
+      wake(); if (dlg?.open && !q('[data-pane=sched]').hidden) loadSchedules();
+      return;
+    }
     if (ev.type === 'memory-activity') { coreAt = Date.now(); if (ev.event?.type && ['crossed', 'kept', 'merged', 'saved'].includes(ev.event.type)) say('CORE', '#00f0ff', `memory ${ev.event.type}`, 'mem'); wake(); }
   };
   api.onTurnEvent(feed);
@@ -103,14 +141,53 @@
         <div class="st-view"><canvas id="stCanvas" width="${W}" height="${H}" aria-label="The station: each model's bay and the sub-agent pods"></canvas>
           <div class="st-hud"><span id="stLive">0 LIVE RUNS</span><span id="stTools">0 TOOL CALLS</span><span id="stClock"></span></div></div>
         <aside class="st-side">
-          <h3>Comms</h3>
-          <form class="st-comms" id="stComms"><input id="stTask" placeholder="Task for the crew…" autocomplete="off" aria-label="Task for the crew" /><button type="submit">Send</button></form>
-          <p class="st-to" id="stTo"></p>
-          <h3>Gear</h3>
-          <div class="st-gear" id="stGear"></div>
-          <h3>Harness log</h3>
-          <ol class="st-log" id="stLog" aria-live="polite"></ol>
-          <p class="st-legend"><i class="st-k st-k-desk"></i>lit desk = live run <i class="st-k st-k-dish"></i>web <i class="st-k st-k-files"></i>files <i class="st-k st-k-bench"></i>commands <i class="st-k st-k-core"></i>memory</p>
+          <div class="st-tabs" role="tablist"><button type="button" role="tab" class="st-tab on" data-tab="crew" aria-selected="true">Crew</button><button type="button" role="tab" class="st-tab" data-tab="roster" aria-selected="false">Roster</button><button type="button" role="tab" class="st-tab" data-tab="sched" aria-selected="false">Schedules</button><button type="button" role="tab" class="st-tab" data-tab="chan" aria-selected="false">Channels</button></div>
+          <section class="st-pane" data-pane="crew">
+            <h3>Comms</h3>
+            <form class="st-comms" id="stComms"><input id="stTask" placeholder="Task for the crew…" autocomplete="off" aria-label="Task for the crew" /><button type="submit">Send</button></form>
+            <p class="st-to" id="stTo"></p>
+            <h3>Gear</h3>
+            <div class="st-gear" id="stGear"></div>
+            <p class="st-to" id="stBudget"></p>
+            <h3>Harness log</h3>
+            <ol class="st-log" id="stLog" aria-live="polite"></ol>
+            <p class="st-legend"><i class="st-k st-k-desk"></i>lit desk = live run <i class="st-k st-k-dish"></i>web <i class="st-k st-k-files"></i>files <i class="st-k st-k-bench"></i>commands <i class="st-k st-k-core"></i>memory</p>
+          </section>
+          <section class="st-pane" data-pane="roster" hidden>
+            <p class="st-to">Your crew: reusable specialists. Your local model recruits them itself when it delegates (create_agent) and hands them work (run_agent); you can recruit them here too. Each one keeps its own pod.</p>
+            <ol class="st-list" id="stRoster"></ol>
+            <h3>Recruit</h3>
+            <form class="st-form" id="stRecruit">
+              <input id="rcName" placeholder="Name (e.g. tester)" maxlength="60" required aria-label="Agent name" />
+              <input id="rcRole" placeholder="Role: one line (e.g. Writes and runs tests, reports failures)" maxlength="200" aria-label="Role" />
+              <textarea id="rcInstr" rows="3" placeholder="How it works: approach, standards, report format" required aria-label="Instructions"></textarea>
+              <div class="st-row st-models" id="rcTools" aria-label="Tools it may use"></div>
+              <div class="st-row"><button type="submit" class="st-go">Recruit</button><span class="st-to" id="rcMsg"></span></div>
+            </form>
+          </section>
+          <section class="st-pane" data-pane="sched" hidden>
+            <h3>New schedule</h3>
+            <form class="st-form" id="stSchedForm">
+              <input id="ssName" placeholder="Name (e.g. Morning briefing)" maxlength="80" aria-label="Schedule name" />
+              <textarea id="ssPrompt" rows="3" placeholder="Task, e.g. Check my project folder for failing tests and fix them" aria-label="Task" required></textarea>
+              <div class="st-row"><select id="ssKind" aria-label="How often"><option value="daily">At a time</option><option value="every">Every…</option></select>
+                <input id="ssTime" type="time" value="09:00" aria-label="Time" /><input id="ssEvery" type="number" min="5" step="5" value="60" aria-label="Minutes" hidden /><span id="ssEveryU" hidden>min</span></div>
+              <div class="st-days" id="ssDays" aria-label="Days">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => `<label><input type="checkbox" value="${i}" checked />${d}</label>`).join('')}</div>
+              <div class="st-row st-models" id="ssModels" aria-label="Who works on it"></div>
+              <div class="st-row"><label class="st-lab">Post the result to <select id="ssSend"><option value="">only Duet</option><option value="telegram">Telegram</option><option value="discord">Discord</option><option value="slack">Slack</option></select></label></div>
+              <div class="st-row"><button type="submit" class="st-go">Add schedule</button><span class="st-to" id="ssMsg"></span></div>
+            </form>
+            <h3>Scheduled</h3>
+            <ol class="st-list" id="stSchedList"></ol>
+            <p class="st-to">Scheduled tasks run unattended: anything risky waits for an owner in Galaxy instead of running. The local model must be on (Power) for a schedule that uses it.</p>
+          </section>
+          <section class="st-pane" data-pane="chan" hidden>
+            <p class="st-to">Message your crew from your phone. Duet asks the platform for new messages (no port is opened), answers only the people you allow, and keeps each bot token encrypted on this PC.</p>
+            <div id="stChanList"></div>
+            <h3>Options</h3>
+            <div class="st-row st-models" id="chModels" aria-label="Who answers channel tasks"></div>
+            <div class="st-row"><label class="st-lab">Send Duet's notifications to <select id="chNotify"><option value="">nowhere</option><option value="telegram">Telegram</option><option value="discord">Discord</option><option value="slack">Slack</option></select></label></div>
+          </section>
         </aside>
       </div>
     </div>`;
@@ -161,6 +238,151 @@
     say('COMMS', '#00f0ff', `task sent: ${task.slice(0, 80)}`, 'comms');
     hud();
   });
+
+  // ---------- tabs ----------
+  const q = (s) => dlg.querySelector(s);
+  dlg.querySelector('.st-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]'); if (!b) return;
+    dlg.querySelectorAll('.st-tab').forEach((t) => { const on = t === b; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); });
+    dlg.querySelectorAll('.st-pane').forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.tab; });
+    if (b.dataset.tab === 'sched') loadSchedules();
+    if (b.dataset.tab === 'roster') loadRoster().then(renderRoster);
+    if (b.dataset.tab === 'chan') loadChannels();
+  });
+  const MODEL_IDS = ['local', 'claude', 'gemini', 'chatgpt', 'grok'];
+  const enabledModels = () => { const on = (typeof state !== 'undefined' && state.settings?.enabledModels) || MODEL_IDS; return MODEL_IDS.filter((m) => on.includes(m)); };
+  const modelBoxes = (el, picked, name) => { el.innerHTML = enabledModels().map((m) => `<label class="st-chip"><input type="checkbox" name="${name}" value="${m}" ${picked.includes(m) ? 'checked' : ''} />${escH(NAMES_[m] || m)}</label>`).join(''); };
+  const picked = (el) => [...el.querySelectorAll('input:checked')].map((i) => i.value);
+  const ago = (t) => { if (!t) return 'never'; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleDateString(); };
+  const at = (t) => (t ? new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+
+  // ---------- roster: the saved crew ----------
+  const AGENT_TOOLS = [['run_command', 'Commands'], ['read_file', 'Read files'], ['write_file', 'Write files'], ['edit_file', 'Edit files'], ['list_dir', 'Folders'], ['web_search', 'Web search'], ['fetch_url', 'Web pages']];
+  function renderRoster() {
+    if (!q('#rcTools').children.length) q('#rcTools').innerHTML = AGENT_TOOLS.map(([v, l]) => `<label class="st-chip"><input type="checkbox" value="${v}" checked />${l}</label>`).join('');
+    const live = new Set(pods.filter((p) => p.working).map((p) => p.name));
+    q('#stRoster').innerHTML = roster.length ? roster.map((a) => `<li class="st-item">
+      <div class="st-item-h"><b>${escH(a.name)}</b><span class="st-badge ${live.has(a.name) ? 'live' : ''}">${live.has(a.name) ? 'WORKING' : `${Number(a.runs) || 0} RUN${Number(a.runs) === 1 ? '' : 'S'}`}</span></div>
+      ${a.role ? `<p>${escH(a.role)}</p>` : ''}
+      <p class="st-to">${escH((a.tools || []).join(', '))}</p>
+      <div class="st-row"><button type="button" data-r="edit" data-n="${escH(a.name)}">Edit</button><button type="button" class="ghost-link" data-r="del" data-n="${escH(a.name)}">Dismiss</button></div></li>`).join('')
+      : '<li class="st-empty">No crew yet. Ask your local model to build something big, and it recruits specialists as it delegates. Or recruit one below.</li>';
+  }
+  q('#stRecruit').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const a = await api.brain.saveAgent({ name: q('#rcName').value, role: q('#rcRole').value, instructions: q('#rcInstr').value, tools: picked(q('#rcTools')) });
+      q('#rcMsg').textContent = `${a.name} joined the crew.`;
+      q('#rcName').value = ''; q('#rcRole').value = ''; q('#rcInstr').value = '';
+    } catch (err) { q('#rcMsg').textContent = String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    await loadRoster(); renderRoster();
+  });
+  q('#stRoster').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    const a = roster.find((x) => x.name === b.dataset.n); if (!a) return;
+    if (b.dataset.r === 'del') { await api.brain.deleteAgent(a.name); }
+    if (b.dataset.r === 'edit') { q('#rcName').value = a.name; q('#rcRole').value = a.role || ''; q('#rcInstr').value = a.instructions || ''; q('#rcTools').querySelectorAll('input').forEach((i) => { i.checked = (a.tools || []).includes(i.value); }); q('#rcName').focus(); }
+    await loadRoster(); renderRoster();
+  });
+
+  // ---------- schedules ----------
+  let schedList = [], schedEditing = null;
+  q('#ssKind').addEventListener('change', () => { const ev = q('#ssKind').value === 'every'; q('#ssTime').hidden = ev; q('#ssDays').hidden = ev; q('#ssEvery').hidden = !ev; q('#ssEveryU').hidden = !ev; });
+  async function loadSchedules() {
+    try { schedList = await api.schedules.list(); } catch (e) { schedList = []; q('#ssMsg').textContent = e.message; }
+    if (!q('#ssModels').children.length) modelBoxes(q('#ssModels'), ['local'], 'ssm');
+    q('#stSchedList').innerHTML = schedList.length ? schedList.map((s) => `<li class="st-item ${s.enabled ? '' : 'off'}">
+      <div class="st-item-h"><b>${escH(s.name)}</b><span class="st-badge ${s.running ? 'live' : s.lastStatus === 'error' ? 'bad' : ''}">${s.running ? 'RUNNING' : s.enabled ? escH(s.whenText) : 'PAUSED'}</span></div>
+      <p>${escH(s.prompt.slice(0, 140))}</p>
+      <p class="st-to">${escH(s.models.map((m) => NAMES_[m] || m).join(' + '))}${s.sendTo ? ` → ${escH(s.sendTo)}` : ''} · next ${escH(s.enabled ? at(s.nextRun) : 'paused')} · last ${escH(ago(s.lastRun))}${s.lastStatus ? ` (${escH(s.lastStatus)})` : ''}</p>
+      ${s.lastText ? `<details><summary>Last result</summary><pre>${escH(s.lastText)}</pre></details>` : ''}
+      <div class="st-row"><button type="button" data-s="run" data-id="${escH(s.id)}" ${s.running ? 'disabled' : ''}>Run now</button><button type="button" data-s="${s.enabled ? 'pause' : 'resume'}" data-id="${escH(s.id)}">${s.enabled ? 'Pause' : 'Resume'}</button><button type="button" data-s="edit" data-id="${escH(s.id)}">Edit</button><button type="button" class="ghost-link" data-s="del" data-id="${escH(s.id)}">Delete</button></div></li>`).join('')
+      : '<li class="st-empty">No schedules yet. Add one above: the crew runs it by itself.</li>';
+  }
+  q('#stSchedForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const kind = q('#ssKind').value;
+    const s = { id: schedEditing, name: q('#ssName').value, prompt: q('#ssPrompt').value, models: picked(q('#ssModels')), sendTo: q('#ssSend').value,
+      when: kind === 'every' ? { kind, minutes: Number(q('#ssEvery').value) } : { kind, time: q('#ssTime').value, days: picked(q('#ssDays')).map(Number) } };
+    try { await api.schedules.save(s); q('#ssMsg').textContent = schedEditing ? 'Saved.' : 'Added.'; schedEditing = null; q('#stSchedForm').querySelector('.st-go').textContent = 'Add schedule'; q('#ssName').value = ''; q('#ssPrompt').value = ''; }
+    catch (err) { q('#ssMsg').textContent = String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    loadSchedules();
+  });
+  q('#stSchedList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    const id = b.dataset.id, s = schedList.find((x) => x.id === id); if (!s) return;
+    if (b.dataset.s === 'run') { await api.schedules.runNow(id); say('SCHEDULE', '#fcee0a', `${s.name}: run now`, 'sched'); }
+    if (b.dataset.s === 'pause' || b.dataset.s === 'resume') await api.schedules.enable(id, b.dataset.s === 'resume');
+    if (b.dataset.s === 'del') await api.schedules.remove(id);
+    if (b.dataset.s === 'edit') {
+      schedEditing = id; q('#ssName').value = s.name; q('#ssPrompt').value = s.prompt; q('#ssSend').value = s.sendTo || ''; q('#ssKind').value = s.when.kind; q('#ssKind').dispatchEvent(new Event('change'));
+      if (s.when.kind === 'every') q('#ssEvery').value = s.when.minutes; else { q('#ssTime').value = s.when.time; q('#ssDays').querySelectorAll('input').forEach((i) => { i.checked = !s.when.days.length || s.when.days.includes(Number(i.value)); }); }
+      modelBoxes(q('#ssModels'), s.models, 'ssm'); q('#stSchedForm').querySelector('.st-go').textContent = 'Save schedule'; q('#ssName').focus();
+    }
+    loadSchedules();
+  });
+
+  // ---------- channels ----------
+  const CH_HELP = {
+    telegram: { title: 'Telegram', token: 'Bot token from @BotFather', allow: 'Your Telegram user ID (send the bot a message: your ID shows in the log)', target: 'Chat ID for results and notifications (your user ID for a private chat)' },
+    discord: { title: 'Discord', token: 'Bot token (Developer Portal → Bot; switch on Message Content Intent)', allow: 'Discord user IDs allowed to give tasks', target: 'Channel ID to watch and post in' },
+    slack: { title: 'Slack', token: 'Bot token xoxb-… (scopes: channels:history, chat:write)', allow: 'Slack member IDs allowed to give tasks', target: 'Channel ID to watch and post in (invite the bot there)' },
+  };
+  let chInfo = null;
+  async function loadChannels() {
+    try { chInfo = await api.channels.status(); } catch (e) { q('#stChanList').innerHTML = `<p class="st-to">${escH(e.message)}</p>`; return; }
+    q('#stChanList').innerHTML = Object.keys(CH_HELP).map((k) => {
+      const h = CH_HELP[k], s = chInfo.settings[k] || {}, st = chInfo.channels[k] || {};
+      const state_ = !st.on ? 'OFF' : !st.hasToken ? 'NO TOKEN' : st.error ? 'ERROR' : st.running ? 'LISTENING' : 'STARTING';
+      return `<form class="st-chan" data-k="${k}">
+        <div class="st-item-h"><b>${h.title}</b><span class="st-badge ${state_ === 'LISTENING' ? 'live' : state_ === 'ERROR' ? 'bad' : ''}">${state_}</span></div>
+        ${st.error ? `<p class="st-err">${escH(st.error)}</p>` : ''}
+        <label class="st-lab"><input type="checkbox" name="on" ${s.on ? 'checked' : ''} /> On</label>
+        <input name="token" type="password" autocomplete="off" placeholder="${escH(st.hasToken ? 'Token saved (type a new one to replace it)' : h.token)}" aria-label="${escH(h.token)}" />
+        <input name="allow" value="${escH(s.allow || '')}" placeholder="${escH(h.allow)}" aria-label="${escH(h.allow)}" />
+        <input name="target" value="${escH(s.target || '')}" placeholder="${escH(h.target)}" aria-label="${escH(h.target)}" />
+        <div class="st-row"><button type="submit" class="st-go">Save</button><button type="button" data-c="test">Send a test</button>${st.hasToken ? '<button type="button" class="ghost-link" data-c="forget">Forget token</button>' : ''}<span class="st-to">${st.lastIn ? `last message ${escH(ago(st.lastIn))}` : ''}</span></div>
+      </form>`;
+    }).join('');
+    modelBoxes(q('#chModels'), chInfo.models || ['local'], 'chm');
+    q('#chNotify').value = chInfo.notify || '';
+  }
+  q('#stChanList').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target.closest('form[data-k]'), k = f.dataset.k, tok = f.token.value.trim();
+    try {
+      if (tok) await api.channels.token(k, tok);
+      await api.channels.save(k, { on: f.on.checked, allow: f.allow.value, target: f.target.value });
+      say('CHANNEL', '#00f0ff', `${CH_HELP[k].title} settings saved${tok ? ' (token stored encrypted)' : ''}`, 'chan');
+    } catch (err) { say('CHANNEL', '#ff4d6d', `${CH_HELP[k].title}: ${err.message}`, 'err'); }
+    loadChannels();
+  });
+  q('#stChanList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-c]'); if (!b) return;
+    const k = b.closest('form[data-k]').dataset.k;
+    try {
+      if (b.dataset.c === 'test') { await api.channels.test(k); say('CHANNEL', '#00f0ff', `${CH_HELP[k].title}: test message sent`, 'chan'); }
+      if (b.dataset.c === 'forget') { await api.channels.token(k, ''); say('CHANNEL', '#00f0ff', `${CH_HELP[k].title}: token forgotten`, 'chan'); }
+    } catch (err) { say('CHANNEL', '#ff4d6d', `${CH_HELP[k].title}: ${String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`, 'err'); }
+    loadChannels(); hud();
+  });
+  q('#chModels').addEventListener('change', () => api.channels.prefs({ models: picked(q('#chModels')) }).catch(() => {}));
+  q('#chNotify').addEventListener('change', () => api.channels.prefs({ notify: q('#chNotify').value }).catch(() => {}));
+
+  // ---------- budgets: today's tokens per model against its daily budget ----------
+  async function loadBudget() {
+    try {
+      const u = await api.usage({ range: 'today', scope: 'all' });
+      const s = (typeof state !== 'undefined' && state.settings) || {};
+      const parts = MODEL_IDS.map((m) => {
+        const t = u?.models?.[m]; const used = t ? (t.input || 0) + (t.output || 0) + (t.cacheWrite || 0) : 0;
+        const cap = Number(s[`${m}DailyBudget`]) || 0;
+        const b = BAYS.find((x) => x.id === m); if (b) b.budget = cap ? Math.min(1, used / cap) : null;
+        return used || cap ? `${NAMES_[m] || m} ${Math.round(used / 1000)}k${cap ? ` / ${Math.round(cap / 1000)}k` : ''}` : null;
+      }).filter(Boolean);
+      q('#stBudget').textContent = parts.length ? `Today: ${parts.join(' · ')} tokens` : 'No tokens used today.';
+    } catch { q('#stBudget').textContent = ''; }
+  }
 
   const cv = dlg.querySelector('#stCanvas'), g = cv.getContext('2d');
   g.imageSmoothingEnabled = false;
@@ -236,6 +458,8 @@
     drawGear('dish', x + w - 11, y - 9, b.color, gl('dish'), t);
     drawGear('files', x + w - 9, y + 22, b.color, gl('files'), t);
     drawGear('bench', x + 32, y + h - 12, b.color, gl('bench'), t);
+    // today's tokens against the daily budget (only when a budget is set)
+    if (b.budget != null) { R(x + 2, y + h - 3, w - 4, 1, '#1d2740'); R(x + 2, y + h - 3, Math.max(1, Math.round((w - 4) * b.budget)), 1, b.budget > 0.9 ? '#ff2a6d' : b.color); }
     // name plate and the tool it just used
     text(b.name, x + Math.max(2, ((w - textW(b.name)) / 2) | 0), y + h + 3, live ? b.color : '#5d6b88');
     if (now - c.toolAt < 2500 && c.tool) { const s = c.tool.replace(/_/g, ' ').slice(0, 12); const tw = textW(s) + 4; R(x + 2, y + 20, tw, 7, '#000000cc'); text(s, x + 4, y + 21, '#ffffff'); }
@@ -246,9 +470,14 @@
     R(x, y, 26, 22, live ? '#13121f' : '#0a0c15'); R(x, y, 26, 1, live ? '#ffd166' : '#22304a');
     R(x + 2, y + 3, 22, 14, '#05070e'); g.globalAlpha = live ? 0.25 + 0.1 * Math.sin(t * 5 + i) : 0.08; R(x + 2, y + 3, 22, 14, '#ffd166'); g.globalAlpha = 1;
     if (p) {
-      drawCrewSprite(x + 9, y + 5, live ? '#c79b2c' : '#4b4a5a', live ? '#ffd166' : '#26324a', t, live, i + 3);
-      const nm = p.name.slice(0, 6);
-      text(nm, x + Math.max(1, ((26 - textW(nm)) / 2) | 0), y + 24, live ? '#ffd166' : '#5d6b88');
+      // Saved crew members have their own suit colour (from their name); one-off helpers wear gold.
+      const saved = rosterNames().has(p.name);
+      const hue = saved ? [...p.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7) : 42;
+      const suit = `hsl(${hue} ${live ? 62 : 18}% ${live ? 48 : 30}%)`, visor = live ? `hsl(${hue} 90% 66%)` : '#26324a';
+      drawCrewSprite(x + 9, y + 5, suit, visor, t, live, i + 3);
+      if (saved) R(x + 1, y + 1, 2, 2, live ? '#39ff9c' : '#2a6a52');                                   // crew badge
+      const nm = p.name.replace(/^helper \((.*)\)$/, '$1').slice(0, 6);
+      text(nm, x + Math.max(1, ((26 - textW(nm)) / 2) | 0), y + 24, live ? (saved ? `hsl(${hue} 90% 66%)` : '#ffd166') : '#5d6b88');
       for (const k of ['dish', 'files', 'bench']) if (now - (p.gear[k] || 0) < 2500) R(x + 2 + ['dish', 'files', 'bench'].indexOf(k) * 8, y + 18, 6, 2, k === 'dish' ? '#4fd2ff' : k === 'files' ? '#5be39a' : '#ffe28a');
     } else text('POD', x + 7, y + 8, '#2a3550');
     if (held.has('agents') && !live) { g.globalAlpha = 0.35; R(x, y, 26, 22, '#ff2a6d'); g.globalAlpha = 1; text('LOCK', x + 5, y + 8, '#ff2a6d'); }
@@ -256,7 +485,7 @@
 
   // Delegation: the local lead dispatches every sub-agent, so a live pod gets a beam from the LOCAL bay.
   function drawBeams(fromX, fromY, t) {
-    pods.forEach((p, i) => {
+    shownPods().slice(0, PODS).forEach((p, i) => {
       if (!p?.working) return;
       const tx = (i < 3 ? 74 + i * 28 : 164 + (i - 3) * 28) + 13, ty = 92;
       const steps = 40;
@@ -288,9 +517,20 @@
     const bw = 58, bh = 52, gap = 3, bx0 = ((W - (bw * 5 + gap * 4)) / 2) | 0;
     BAYS.forEach((b, i) => drawBay(b, crew[b.id], bx0 + i * (bw + gap), 16, bw, bh, t, i));
     // pods and core
-    for (let i = 0; i < PODS; i++) drawPod(pods[i], i < 3 ? 74 + i * 28 : 164 + (i - 3) * 28, 92, t, i);
+    const shown = shownPods();
+    for (let i = 0; i < PODS; i++) drawPod(shown[i], i < 3 ? 74 + i * 28 : 164 + (i - 3) * 28, 92, t, i);
+    if (shown.length > PODS) text(`${shown.length - PODS} MORE`, 206, 122, '#ffd166');
     drawBeams(bx0 + 4 * (bw + gap) + (bw >> 1), 16 + bh + 10, t);   // from under the LOCAL name plate
     drawCore(160, 126, t);
+    // Comms array (channels): flashes when a message comes in or a reply goes out.
+    { const hot = Date.now() - commsAt < 2500, c = hot ? '#00f0ff' : '#5a6680', ax = 78;     // on the lower deck's roof, left
+      R(ax, 78, 1, 8, '#5a6680'); R(ax - 3, 78, 7, 1, c); R(ax - 2, 76, 5, 1, c); text('COMMS', ax + 6, 79, hot ? '#00f0ff' : '#3c4a68');
+      if (hot) for (let i = 0; i < 3; i++) { const r = ((t * 16 + i * 5) % 14) | 0; g.globalAlpha = 1 - r / 14; R(ax - r / 2, 74 - r / 3, r, 1, '#00f0ff'); g.globalAlpha = 1; } }
+    // Schedule clock (lower deck's roof, right): its hand turns while a scheduled task runs.
+    { const live = schedRunning > 0 || Date.now() - schedAt < 2500, cx = 242, cy = 80, c = live ? '#fcee0a' : '#5a6680';
+      for (let a = 0; a < 16; a++) P(cx + Math.round(Math.cos(a * Math.PI / 8) * 4), cy + Math.round(Math.sin(a * Math.PI / 8) * 4), c);
+      const ang = live ? t * 3 : -Math.PI / 2; for (let r = 0; r < 4; r++) P(cx + Math.round(Math.cos(ang) * r), cy + Math.round(Math.sin(ang) * r), c);
+      text('SCHED', cx - 26, 79, live ? '#fcee0a' : '#3c4a68'); }
     text('SUB-AGENT PODS', 72, 145, '#3c4a68');
     text('LOWER DECK', 208, 145, '#3c4a68');
     // scanline
@@ -330,7 +570,7 @@
     themeColors();
     try { const list = await api.activity?.(); if (Array.isArray(list)) onActivity(list); } catch { /* the live events will fill it */ }
     if (!dlg.open) dlg.showModal();
-    renderTo(); loadGear();
+    renderTo(); loadGear(); loadBudget(); loadRoster().then(() => { rosterReady = true; });
     logDirty = true; hud(); wake();
   }
   dlg.querySelector('#closeStation').addEventListener('click', () => dlg.close());

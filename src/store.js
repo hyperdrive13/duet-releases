@@ -75,6 +75,9 @@ class Store {
       localKind: 'llamacpp',      // 'llamacpp' (Duet runs llama.cpp itself, no Ollama) | 'ollama' | 'openai' (LM Studio, Jan, ...)
       localUrl: '',               // blank = default for the kind
       polystrataDir: '',          // PolyStrata's folder (localKind 'polystrata'): Duet runs its terminal\run-*.bat
+      channels: {},               // Telegram / Discord / Slack: { on, allow (user IDs), target (chat or channel ID) } each; tokens live in keys.json
+      channelModels: ['local'],   // who answers tasks from a channel
+      channelNotify: '',          // '' | 'telegram' | 'discord' | 'slack': also send Duet's notifications there
       strataPath: '',             // strata.cmd (localKind 'strata'); blank = %LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd
       polystrataRun: '',          // which run script (blank = the newest run-*.bat)
       polystrataPort: 0,          // 0 = a free port chosen at startup, never 8080, so this Duet runs beside the original

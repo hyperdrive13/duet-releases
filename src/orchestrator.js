@@ -67,7 +67,11 @@ function agentsSection(brain) {
     'You can create your own agents: specialists with their own role, instructions and tools that run on this PC with the same access as you. ' +
     'create_agent saves one for reuse, run_agent hands a saved agent a task, spawn_agent starts a one-off helper, list_agents shows them. ' +
     'Use agents to split big jobs, research in depth, or check your work from a second angle; read their reports and decide what to do. ' +
-    'Agents cannot create agents themselves, but every agent sees who else is working (the registry) and can message the others with send_message; you can too. Search your long-term memory with search_memory.' +
+    'Agents cannot create agents themselves, but every agent sees who else is working (the registry) and can message the others with send_message; you can too. Search your long-term memory with search_memory. ' +
+    'Your agents are your crew in Duet\'s Station, where the user watches them work: every agent you create gets its own pod, and it lights up while you delegate to it. ' +
+    'When you delegate, build a crew rather than throwaway helpers: for a kind of work that will come up again (research, building, testing, reviewing, docs), ' +
+    'create_agent once with a clear role, focused instructions and only the tools it needs, then hand it tasks with run_agent; use spawn_agent only for one-offs. ' +
+    'Give independent parts to different agents so they work in parallel, then check and combine their reports yourself.' +
     // No run counts here: they would change the system prompt after every agent run (list_agents shows them).
     (agents.length ? '\nAgents you have created:\n' + agents.map((a) => `- ${a.name}: ${a.role || a.instructions.slice(0, 100)}`).join('\n') : '\nYou have not created any agents yet.');
 }

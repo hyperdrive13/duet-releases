@@ -93,6 +93,20 @@ contextBridge.exposeInMainWorld('duet', {
     agents: () => ipcRenderer.invoke('security:agents'),
     summary: () => ipcRenderer.invoke('security:summary'),
   },
+  channels: {
+    status: () => ipcRenderer.invoke('channels:status'),
+    save: (kind, cfg) => ipcRenderer.invoke('channels:save', kind, cfg),
+    token: (kind, token) => ipcRenderer.invoke('channels:token', kind, token),
+    prefs: (p) => ipcRenderer.invoke('channels:prefs', p),
+    test: (kind) => ipcRenderer.invoke('channels:test', kind),
+  },
+  schedules: {
+    list: () => ipcRenderer.invoke('schedules:list'),
+    save: (s) => ipcRenderer.invoke('schedules:save', s),
+    remove: (id) => ipcRenderer.invoke('schedules:remove', id),
+    enable: (id, on) => ipcRenderer.invoke('schedules:enable', id, on),
+    runNow: (id) => ipcRenderer.invoke('schedules:runNow', id),
+  },
   governance: {
     status: () => ipcRenderer.invoke('governance:status'),
     stop: (by, reason) => ipcRenderer.invoke('governance:stop', by, reason),
@@ -173,6 +187,7 @@ contextBridge.exposeInMainWorld('duet', {
     dismissQuestion: (id) => ipcRenderer.invoke('brain:dismissQuestion', id),
     agents: () => ipcRenderer.invoke('brain:agents'),
     deleteAgent: (name) => ipcRenderer.invoke('brain:deleteAgent', name),
+    saveAgent: (a) => ipcRenderer.invoke('brain:saveAgent', a),
     apply: () => ipcRenderer.invoke('brain:apply'),
     readSkill: (id) => ipcRenderer.invoke('brain:readSkill', id),
     createSkill: (input) => ipcRenderer.invoke('brain:createSkill', input),
