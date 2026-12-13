@@ -85,6 +85,12 @@ contextBridge.exposeInMainWorld('duet', {
     pass: () => ipcRenderer.invoke('memory:immunePass'),
     release: (name, by) => ipcRenderer.invoke('memory:release', name, by),
   },
+  // Security Center: read-only views (audit list, live agents, owner-control state).
+  security: {
+    audit: (query) => ipcRenderer.invoke('security:audit', query),
+    agents: () => ipcRenderer.invoke('security:agents'),
+    summary: () => ipcRenderer.invoke('security:summary'),
+  },
   governance: {
     status: () => ipcRenderer.invoke('governance:status'),
     stop: (by, reason) => ipcRenderer.invoke('governance:stop', by, reason),

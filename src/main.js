@@ -1063,6 +1063,13 @@ function registerRest() {
   ipcMain.handle('governance:renameOwner', (_e, by, id, name) => { ownerGate(by); gov().renameOwner(String(by), String(id), String(name)); return gov().status(); });
   ipcMain.handle('governance:verify', () => gov().verify());
   ipcMain.handle('governance:recent', (_e, n) => gov().recent(Math.min(200, Number(n) || 50)));
+  // ---- Security Center (A14/A17): read-only audit list, live agents, owner-control state; masked, validated ----
+  require('./securitycenter').register(ipcMain, {
+    gov,
+    auditDir: () => gov().dir,
+    skills: () => sharedOf(brain).skills,
+    sources: () => { const sh = sharedOf(brain); return { running, workers: sh.workers, jobs: sh.jobs, objectives: sh.objectives, activities }; },
+  });
   // ---- Independent evaluator: fresh held-out tests scored by code; never starts the model by itself ----
   let evalRun = null;
   ipcMain.handle('evaluator:status', () => { const ev = sharedOf(brain).evaluator; return { history: ev.history(12), verify: ev.verify(), nextLevel: ev.nextLevel(), running: !!evalRun }; });
