@@ -13,7 +13,7 @@
                   "node_modules/**/*",
                   "!**/*.map",
                   "!**/test/**",
-                  "!**/*.md"
+                  "!node_modules/**/*.md"
               ],
     "asar":  true,
     "asarUnpack":  [
