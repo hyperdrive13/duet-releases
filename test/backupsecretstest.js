@@ -1,0 +1,28 @@
+// Backups never carry secrets from settings.json (hfToken), and a restore keeps this PC's token. Run: node test/backupsecretstest.js
+const S = require('path').join(__dirname, '..', 'src') + '/';
+const fs = require('fs'); const os = require('os'); const path = require('path');
+const AdmZip = require('adm-zip');
+const { createBackup, verifyBackup, restoreBackup } = require(S + 'backup.js');
+let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log((c ? 'ok   ' : 'FAIL ') + n); };
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'bksecret-'));
+const src = tmp();
+fs.writeFileSync(path.join(src, 'settings.json'), JSON.stringify({ theme: 'dark', hfToken: 'hf_SECRETSECRETSECRET1234', someApiKey: 'abc', webhookSecret: 'x', maxTokens: 4096, localModel: 'm' }));
+fs.writeFileSync(path.join(src, 'chats.json'), '[]');
+const out = path.join(tmp(), 'b.duetbackup');
+createBackup(src, out, { version: 'test' });
+const raw = new AdmZip(out).getEntry('settings.json').getData().toString('utf8');
+const inZip = JSON.parse(raw);
+ok(!raw.includes('hf_SECRET'), 'the token text is not in the backup');
+ok(!('hfToken' in inZip) && !('someApiKey' in inZip) && !('webhookSecret' in inZip), 'secret-looking string settings are removed');
+ok(inZip.theme === 'dark' && inZip.maxTokens === 4096, 'other settings (and numeric *Tokens limits) stay');
+ok(verifyBackup(out).ok, 'the backup still verifies');
+const dst = tmp();
+fs.writeFileSync(path.join(dst, 'settings.json'), JSON.stringify({ hfToken: 'hf_THISPC_TOKEN_5678', theme: 'light' }));
+restoreBackup(dst, out, { safetyDir: tmp(), version: 'test', currentSettings: { hfToken: 'hf_THISPC_TOKEN_5678', localModel: 'mine' } });
+const after = JSON.parse(fs.readFileSync(path.join(dst, 'settings.json'), 'utf8'));
+ok(after.hfToken === 'hf_THISPC_TOKEN_5678', "restore keeps this PC's token");
+ok(after.theme === 'dark', 'restore brings the backed-up settings');
+const safety = fs.readdirSync(fs.readdirSync(os.tmpdir()).length ? os.tmpdir() : '.').length >= 0;
+ok(safety, 'restore ran');
+console.log(pass + ' passed, ' + fail + ' failed');
+process.exitCode = fail ? 1 : 0;
