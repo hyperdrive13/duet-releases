@@ -214,6 +214,7 @@ $ErrorActionPreference = 'Continue'
 $j = Get-Content -LiteralPath $Job -Raw -Encoding UTF8 | ConvertFrom-Json
 $Log = $j.log; $Result = $j.result; $Src = $j.src; $Dst = $j.dst; $Marker = $j.marker; $Exe = $j.exe; $Commit = $j.commit; $ProcId = [int]$j.procId
 $DuetArgs = @($j.args | ForEach-Object { $_ })
+$Health = 150; if ($j.healthSec) { $Health = [int]$j.healthSec }
 try { Start-Transcript -LiteralPath "$Log.transcript.txt" -Force | Out-Null } catch {}
 function Say($t) { try { [IO.File]::AppendAllText($Log, ("{0}  {1}" -f (Get-Date -Format s), $t) + [Environment]::NewLine) } catch {} }
 trap { Say "error: $_"; continue }
@@ -248,16 +249,30 @@ Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
 $t0 = Get-Date
 StartDuet
 Say "waiting for the new version to report healthy"
-for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Seconds 1; if ((Test-Path -LiteralPath $Marker) -and ((Get-Item -LiteralPath $Marker).LastWriteTime -gt $t0)) { Say "healthy"; Done $true $false ""; exit 0 } }
-Say "no healthy start in 150 s: rolling back"
+for ($i = 0; $i -lt $Health; $i++) { Start-Sleep -Seconds 1; if ((Test-Path -LiteralPath $Marker) -and ((Get-Item -LiteralPath $Marker).LastWriteTime -gt $t0)) { Say "healthy"; Done $true $false ""; exit 0 } }
+Say "no healthy start in $Health s: rolling back"
 Get-Process -Name Duet -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 if ($Src -ne "$Dst.prev" -and (Test-Path -LiteralPath "$Dst.prev")) { [void](Put "$Dst.prev") }
 StartDuet
-Done $false $true "the new version did not start within 150 seconds"
+Done $false $true "the new version did not start within $Health seconds"
 `;
 
 const logFile = () => path.join(userData, 'self-update.log');
+
+/**
+ * No console window, ever (Jay's rule). Rules this file follows, checked by test/nowindowtest.js:
+ * - every spawn/execFile has windowsHide: true, and never detached: true (Node ignores windowsHide with detached);
+ * - PowerShell runs with -NoProfile -NonInteractive and no -WindowStyle Hidden (that flag still flashes a window);
+ * - WMI Win32_Process.Create gets a Win32_ProcessStartup with ShowWindow = 0 (SW_HIDE), or the console shows;
+ * - no scheduled tasks and no cmd /c start: both always open a console.
+ */
+const updaterCommand = (file, job) => `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}" -Job "${job}"`;
+/** PowerShell that starts commandLine through WMI with its window hidden and prints "<ReturnValue> <ProcessId>". */
+const wmiCreateScript = (commandLine) =>
+  `$si = New-CimInstance -Namespace root/cimv2 -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; ` +
+  `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${String(commandLine).replace(/'/g, "''")}'; ProcessStartupInformation = $si }; ` +
+  '"$($r.ReturnValue) $($r.ProcessId)"';
 
 /** Writes the job and starts the updater outside Duet's process tree. Returns its process id (0 if it couldn't start). */
 async function launchUpdater(src, commit) {
@@ -269,15 +284,17 @@ async function launchUpdater(src, commit) {
     args: process.argv.slice(1).filter((a) => !/^--(inspect|squirrel)/.test(a)), log: logFile(), result: resultFile(),
   }, null, 1), 'utf8');
   try { fs.appendFileSync(logFile(), `${new Date().toISOString().slice(0, 19)}  Duet ${process.pid} is launching the updater for ${commit}\n`); } catch { /* log only */ }
-  const cmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Job "${job}"`;
+  const cmd = updaterCommand(file, job);
   // WMI starts it as a child of the WMI service: outside the job object Duet runs in, so it outlives Duet.
   try {
-    const out = (await new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd.replace(/'/g, "''")}' }; "$($r.ReturnValue) $($r.ProcessId)"`],
+    const out = (await new Promise((resolve, reject) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      wmiCreateScript(cmd)],
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => (err ? reject(err) : resolve(String(so)))))).trim().split(/\s+/);
     if (out[0] === '0' && Number(out[1]) > 0) return Number(out[1]);
   } catch { /* fall back below */ }
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file, '-Job', job], { detached: true, stdio: 'ignore', windowsHide: true });
+  // Fallback only. Not detached: Node ignores windowsHide for detached children and a console would open.
+  // The cost: this child may be closed with Duet's process tree, so the WMI path above is the real one.
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, '-Job', job], { stdio: 'ignore', windowsHide: true });
   child.unref();
   return child.pid || 0;
 }
@@ -472,4 +489,5 @@ async function autoPush() {
   }
 }
 
-module.exports = { installedCommit, liveResult, setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate };
+module.exports = { installedCommit, liveResult, setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate,
+  UPDATER, updaterCommand, wmiCreateScript };

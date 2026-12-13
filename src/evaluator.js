@@ -185,7 +185,7 @@ class Evaluator {
       const r = await this.sandbox.run({ files: { 'main.js': runner }, command: [process.execPath, 'main.js'], env: { ELECTRON_RUN_AS_NODE: '1' }, timeoutSec: 10, memoryMiB: 256 });
       out = r.output;
     } else {
-      out = require('child_process').spawnSync(process.execPath, ['-e', runner], { encoding: 'utf8', timeout: 10000, env: { ELECTRON_RUN_AS_NODE: '1' } }).stdout || '';
+      out = require('child_process').spawnSync(process.execPath, ['-e', runner], { encoding: 'utf8', timeout: 10000, env: { ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true }).stdout || '';
     }
     const m = /EVAL (\d+)\/(\d+)/.exec(out);
     return { pass: !!m && m[1] === m[2], detail: m ? `${m[1]}/${m[2]} hidden tests` : 'did not run' };
