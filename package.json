@@ -2,14 +2,16 @@
   "name": "duet-chat",
   "productName": "Duet Matrix",
   "version": "0.3.0",
-  "description": "Desktop chat that drives your local Claude Code (claude -p) and Antigravity (agy -p) CLIs, alone or in a debate.",
+  "description": "Duet Matrix: one desktop app for Claude, Gemini, ChatGPT, Grok and your own local models, with full agent tools, memory and self-evolution.",
   "author": "Duet",
   "main": "src/main.js",
   "private": true,
   "license": "UNLICENSED",
   "type": "commonjs",
   "scripts": {
-    "test": "node scripts/run-tests.js"
+    "test": "node scripts/run-tests.js",
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --config build/electron-builder.json --publish never"
   },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",
