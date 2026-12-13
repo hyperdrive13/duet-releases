@@ -18,7 +18,7 @@ const psq = (x) => `'${String(x).replace(/'/g, "''")}'`;
 function launchDetached(cmdLine, fallbackArgs) {
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psq(cmdLine)} }; "$($r.ReturnValue) $($r.ProcessId)"`],
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psq(cmdLine)}; ProcessStartupInformation = (New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }) }; "$($r.ReturnValue) $($r.ProcessId)"`],
     { encoding: 'utf8', windowsHide: true, timeout: 30000 }, (err, so) => {
       const out = String(so || '').trim().split(/\s+/);
       if (!err && out[0] === '0' && Number(out[1]) > 0) return resolve({ pid: Number(out[1]), detached: true });
