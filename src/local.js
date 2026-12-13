@@ -1580,4 +1580,4 @@ function coreProvider(getProtect = () => null) {
   };
 }
 
-module.exports = { ps7Hints, setReadGuard, coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS };
+module.exports = { ps7Hints, setReadGuard, coreProvider, LocalModel, LocalError, TOOL_DEFS, executeTool, isElevated, findOllama, parseTextToolCalls, cleanModelText, webSearch, fetchUrl, htmlToText, parseShow, SAMPLING_KEYS, applyRoleProfile };

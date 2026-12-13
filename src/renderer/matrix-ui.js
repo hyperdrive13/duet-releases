@@ -16,12 +16,12 @@ const sel = (...o) => o; // choice lists
 const MX_ROWS = [
   ['Model & server', 'localCtx', 'Context length (tokens)', 'int', 32768, RESTART, 'How much the model can read at once (both slots share it with kv-unified).'],
   ['Model & server', 'llamaSlots', 'Server slots', 'int', 2, RESTART, 'Parallel slots; background jobs use the second.'],
-  ['Model & server', 'localBatch', 'Batch size', 'int', 8192, RESTART, 'Prompt tokens processed per batch.'],
+  ['Model & server', 'localBatch', 'Batch size', 'int', '', RESTART, 'Prompt tokens processed per batch. Default: 8192 with 64 GB of RAM or more, else 512.'],
   ['Model & server', 'localUbatch', 'Micro-batch size', 'int', 2048, RESTART, 'Physical batch on the GPU.'],
   ['Model & server', 'localThreads', 'CPU threads', 'int', Math.max(1, Math.floor((navigator.hardwareConcurrency || 8) / 2)), RESTART, 'Default: half the CPU threads.'],
   ['Model & server', 'localFlashAttn', 'Flash attention', 'select', 'on', RESTART, 'Faster attention with less memory.', sel('on', 'off', 'auto')],
   ['Model & server', 'localKvType', 'KV cache type', 'select', 'f16', RESTART, 'f16 keeps full quality; q8_0 halves the memory.', sel('f16', 'q8_0', 'q4_0', 'bf16')],
-  ['Model & server', 'localMlock', 'Lock model in RAM', 'bool', true, RESTART, 'Stops Windows paging the model out.'],
+  ['Model & server', 'localMlock', 'Lock model in RAM', 'bool', '', RESTART, 'Stops Windows paging the model out. Default: on with 64 GB of RAM or more, else off.'],
   ['Model & server', 'localVision', 'Load vision', 'bool', true, RESTART, 'Load the model\'s image reader when it has one.'],
   ['Model & server', 'localAutoLoad', 'Load when Duet starts', 'bool', false, AT_START, 'The model is ready as soon as Duet opens.'],
   ['Model & server', 'localManualStart', 'Only start it myself', 'bool', true, NEXT, 'On: the model starts only when you press Power (or Load / speed test). Titles, suggestions, the memory loop and recall never start it, and after you turn it off (or the keep-loaded time ends) it stays off. Off: anything that needs it starts it.'],
@@ -106,7 +106,7 @@ const MX_ROWS = [
   ['Resources', 'backgroundModelSlots', 'Model slots for background work', 'int', 1, NEXT, 'How many background model requests (reflection, memory loop, evaluator, curiosity, titles) may run at once. Keep it below the engine\'s parallel slots so your next message never waits: with two slots and two background requests, the first token took 8.8 s instead of 0.12 s. 0 = no limit.'],
   ['Resources', 'crashRestart', 'Start Duet again after a crash', 'bool', true, NEXT, 'A small watcher outside Duet starts it again when it ends without a clean quit (at most 3 times in 10 minutes), with the model switched on if it was on. Quitting Duet yourself never restarts it. Log: watchdog.log in the Duet data folder.'],
   ['Resources', 'helperEnabled', 'CPU helper model', 'bool', true, NEXT, 'A small model of the same family runs on the processor while the main model is on, and takes light background work (titles, summaries, reflection, memory passes) so the graphics card stays free for you. The evaluator and experiments always use the main model. Measured: the main model kept about 72% of its speed while the helper generated, against about 59% with a second background request on the graphics card.'],
-  ['Resources', 'helperModel', 'Helper model', 'text', '', NEXT, 'A downloaded GGUF (its name in Models). Smaller is faster on the processor.'],
+  ['Resources', 'helperModel', 'Helper model', 'text', '', NEXT, 'A downloaded GGUF (its name in Models). Smaller is faster on the processor. Blank = Duet\'s default helper (Qwen3.5 4B heretic); turn the helper off with helperEnabled.'],
   ['Resources', 'helperThreadsBatch', 'Helper prompt-reading threads', 'int', 4, NEXT, 'Threads for reading the prompt (compute-bound), at least the CPU threads above. Measured: 2 threads read about 30 tokens/s.'],
   ['Resources', 'helperThreads', 'Helper CPU threads', 'int', 4, NEXT, 'Measured on a 10-core CPU: 2 threads 6.6 tok/s, 4 threads 8.1, 8 threads 8.3 (and slower main model). Memory bandwidth is the limit, not cores.'],
   ['Resources', 'helperCtx', 'Helper context (tokens)', 'int', 16384, NEXT, 'Longer requests go to the main model.'],
@@ -235,7 +235,7 @@ function mxCoerce(path, raw) {
   return raw;
 }
 
-/** The settings patch for what changed. Blank = default: sampling fields and server options are removed, other settings get their default. */
+/** The settings patch for what changed. Blank = default: sampling fields and server options are removed, other settings are sent as null so the main process restores its own default. */
 function mxPatch() {
   const s = state.settings || {};
   const patch = {};
@@ -253,7 +253,7 @@ function mxPatch() {
       for (const k of parts.slice(1, -1)) o = o[k] ||= {};
       const leaf = parts[parts.length - 1];
       if (v === '') delete o[leaf]; else o[leaf] = v;
-    } else patch[p] = v === '' ? (row?.def ?? '') : v;
+    } else patch[p] = v === '' ? null : v; // null: Duet's own default (src/store.js), which can depend on this PC
   }
   for (const k of touched) patch[k] = nested[k];
   return { patch, restart };
