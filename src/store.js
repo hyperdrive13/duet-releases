@@ -12,7 +12,8 @@ class Store {
     // The CLIs always run in Duet's own workspace (it holds the brain's CLAUDE.md / GEMINI.md and shared skills).
     // An optional project folder is added with --add-dir so both models can read and work on its files.
     this.workspace = path.join(dir, 'workspace');
-    const saved = this.read(this.settingsFile, {});
+    let saved = this.read(this.settingsFile, {});
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {}; // "null" or a list: not settings
     // Installs from before model choice keep Claude, Gemini and Local, and get a one-time note about the new models.
     const existing = fs.existsSync(this.settingsFile);
     if (existing && saved.modelsChosen == null) { saved.modelsChosen = true; saved.announceModels = true; }
@@ -242,11 +243,16 @@ class Store {
     }
     fs.mkdirSync(this.workspace, { recursive: true });
     this.chats = this.read(this.chatsFile, []);
-    // Turns that were running when the app closed can't be resumed.
-    for (const c of this.chats) for (const t of c.turns) {
-      if (t.status === 'running') {
+    if (!Array.isArray(this.chats)) {
+      // Valid JSON but not a list of chats: keep it for recovery (the next save would replace it) and start empty.
+      try { fs.copyFileSync(this.chatsFile, `${this.chatsFile}.damaged-${Date.now()}`); } catch { /* keep going */ }
+      this.chats = [];
+    }
+    // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
+    for (const c of this.chats) for (const t of (Array.isArray(c?.turns) ? c.turns : [])) {
+      if (t?.status === 'running') {
         t.status = 'stopped';
-        for (const e of t.entries) if (e.status === 'running') e.status = 'stopped';
+        for (const e of (Array.isArray(t.entries) ? t.entries : [])) if (e?.status === 'running') e.status = 'stopped';
       }
     }
     this.timer = null;
