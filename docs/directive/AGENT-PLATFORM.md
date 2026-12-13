@@ -33,10 +33,10 @@ Idle: GPU 1.6 GB without the engine, CPU 14 %, RAM 21 / 64 GB.
 | A11 | partial | Defensive `security-review` skill (own workflow + CC BY 4.0 adapted triage/evidence/CI/agent-hardening), no offensive content | Gate D live run on a flawed fixture, Security Center record |
 | A12 | pass *(unit)* | Protected paths, schema checks, malformed JSON refused, unoffered tools ignored, project-folder write scope, risk classifier | Shell commands are judged by pattern (best effort); skill import scanning is the skills phase |
 | A13 | partial | Low-integrity sandbox, update test gate, rollback (restart + live window) | Sandbox network/user-file reads; restart rollback unit test |
-| A14 | partial | Galaxy panel sections, Skills tab, e-stop banner | Live agent view, audit list, skill review status, Security Center |
+| A14 | partial *(unit)* | Galaxy panel sections, Skills tab, e-stop banner; **Security Center** (rail → Security, `src/securitycenter.js`, `src/renderer/security-ui.js`): live agent view (answers in progress, activity, sub-agents with budgets, background jobs, open objectives; polled every 2 s and refreshed on events), skill review status, mode/cloud/holds/grants/pending, emergency stop (the existing governance stop); `test/securitycentertest.js` *(unit, real Governance and Workers)* | Not yet checked visually in a running Duet; no findings/regression list in the Security Center yet (A11, Gate D); workflow manager view |
 | A15 | pass *(unit)* | Owner-only "cloud models off" switch in Governance: only the local model, retries and teachers included; fails closed | Full local workflow with it off not yet run end to end in the installed Duet |
 | A16 | pass *(unit + measured)* | Resources.admit, SlotGate, worker queue; loadlat numbers | SlotGate queue bound |
-| A17 | partial | Two equal owners, owner-only hold release, hash-chained audit, PIN | Audit list in UI; dual-owner actions where required |
+| A17 | partial *(unit)* | Two equal owners, owner-only hold release, hash-chained audit, PIN; **audit list in the Security Center**: newest first, filter by tool/agent/decision/action and search, 50 per page, secrets masked in the main process, chain verify | Dual-owner actions where required; audit list not yet checked visually in a running Duet |
 | A18 | partial | Forge as before; skills: quarantine until owner review, scan, checksum, re-review on any change, baseline, export to Cline | Forged tools/skills through experiments before promotion |
 
 Also found: autonomy modes (Chat/Assisted/Agent/Autonomous/Development) don't exist as such (pieces: `localTools`
@@ -44,7 +44,7 @@ full/ask/off, evolve, objectivesAuto); no skill manifest registry (SKILL.md with
 unclean exit the watchdog says it switches the model on, but the engine did not start (seen 2026-12-08 17:01).
 
 ## Upstream review (2026-12-08, read only; details with citations in the build root `docs/upstream-cline.md`, `docs/upstream-skills.md`)
-- **Cline**: `@cline/sdk` 0.2.2 (Apache-2.0, Node 22+, 0.x churn) and CLI `cline` 3.0.76 (native Windows binary ~148 MB,
+- **Cline**: ``cline/sdk` 0.2.2 (Apache-2.0, Node 22+, 0.x churn) and CLI `cline` 3.0.76 (native Windows binary ~148 MB,
   `--json` line events, `-c` workspace, `--data-dir`, `--plan`, `--worktree`). Native OpenAI function calling; provider
   `openai-compatible` with a base URL fits PolyStrata. Risks: `--auto-approve` defaults to true with no command allow
   list; telemetry on by default (`CLINE_TELEMETRY_DISABLED=1`). Only the 35B model qualifies (64K); not the 4B helper.
@@ -139,13 +139,19 @@ Live run on both engines (one resident copy each): **pass**.
   Codex plugin skills wait for review before the local models see them.
 - `exportTo(dir)` copies approved skills for a Cline run (its skills folder), so both runtimes use the same set.
 - Packaged skills (`app/skills`, installed into the brain, refreshed on update, local edits kept):
-  `duet-design-taste` (Taste Skill MIT @952435f, rewritten for a desktop app; Duet's tokens and measured
+  `duet-design-taste` (Taste Skill MIT `952435f, rewritten for a desktop app; Duet's tokens and measured
   contrast: `--muted` is 4.33:1 on the background, under 4.5) and `security-review` (Duet's workflow and
   Electron/Node checklist; triage, evidence hygiene, CI review and agent hardening adapted from Claude-BugHunter
-  @5d1c9f3, CC BY 4.0). Both install as "needs review". Excluded: all hooks, scripts, network fetches,
+  `5d1c9f3, CC BY 4.0). Both install as "needs review". Excluded: all hooks, scripts, network fetches,
   installers, offensive skills, payloads and prompt-injection strings.
 - Brain → Skills shows each skill's review state, scan, version, licence and source, with Approve / Reject /
   Withdraw (owner-gated, audited).
+
+## Security Center (2026-12-12; `src/securitycenter.js`, `test/securitycentertest.js`, 67 checks)
+- Read-only IPC only: `security:audit` (one query object, checked: known keys, types, limit 1–200, decision from a fixed list; anything else is refused), `security:agents` and `security:summary` (no arguments). The window reaches them through `window.duet.security` (invoke only). Owner actions (emergency stop, resume, mode, grants) stay on the existing governance handlers.
+- The audit list reads the segments newest first and stops after 20,000 entries; hash fields are not sent; tokens, keys, passwords, Bearer values, URL passwords and private keys are masked in arguments, reasons and details before they leave the main process. Reading never repairs a broken chain (Verify still reports it).
+- Live agents: running answers (chat, models, how long, started by Duet or an owner), activity, sub-agents (role, budget, steps, parent), background jobs, open objectives; each source is read on its own, so one failing is reported and the rest still shows.
+- Not yet: checked visually in a running Duet; findings and regression results (A11 Gate D); dual-owner actions.
 
 ## Plan (in order; each gate before the next)
 1. [x] Upstream review (above)
@@ -155,5 +161,5 @@ Live run on both engines (one resident copy each): **pass**.
 4. [x] Workflows (A06/A07): durable intent-before-effect, budgets, nested limits, restart test
 5. [x] Modes and scope (A08/A12/A15): five modes mapped onto existing switches, workspace scope, external-off
 6. [~] Skill registry (A09/A18) [x], Taste and security skills written [x], Gates C and D [ ]: manifest, quarantine, review, checksum, promotion; Taste (A10) and BugHunter (A11)
-7. [ ] UI (A14/A17): agent activity, workflow manager, skills manager, Security Center, audit list
+7. [~] UI (A14/A17): Security Center with live agents and the audit list [x] *(unit; not yet checked in a running Duet)*, skills manager [x] (Brain → Skills), workflow manager [ ]
 8. [ ] Acceptance run A01–A18 with evidence
