@@ -127,6 +127,59 @@ html.cyber .ch.on { box-shadow: inset 0 0 0 1px var(--ch-color), inset 0 0 18px 
 html.cyber .ch-name { font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px; }
 html.cyber .ch.on .ch-name { color: var(--ch-color); }
 
+/* Channels as a live HUD: while a model works, a scan beam sweeps its panel, the graticule drifts, HUD brackets lock
+   on and a LIVE tag blinks; a loaded local model that is idle breathes slowly ("armed"). Motion stops when idle. */
+html.cyber .ch { position: relative; overflow: hidden; transition: box-shadow .3s; }
+html.cyber .ch > * { position: relative; z-index: 1; }
+html.cyber .ch::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none; opacity: 0;
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--ch-color) 0%, transparent) 40%, color-mix(in srgb, var(--ch-color) 30%, transparent) 50%, transparent 60%) no-repeat;
+  background-size: 45% 100%; background-position: -60% 0; }
+html.cyber .ch::after { content: ""; position: absolute; inset: 3px; z-index: 0; pointer-events: none; opacity: 0;
+  background:
+    linear-gradient(var(--ch-color), var(--ch-color)) left top / 8px 1px no-repeat, linear-gradient(var(--ch-color), var(--ch-color)) left top / 1px 8px no-repeat,
+    linear-gradient(var(--ch-color), var(--ch-color)) right top / 8px 1px no-repeat, linear-gradient(var(--ch-color), var(--ch-color)) right top / 1px 8px no-repeat,
+    linear-gradient(var(--ch-color), var(--ch-color)) left bottom / 8px 1px no-repeat, linear-gradient(var(--ch-color), var(--ch-color)) left bottom / 1px 8px no-repeat,
+    linear-gradient(var(--ch-color), var(--ch-color)) right bottom / 8px 1px no-repeat, linear-gradient(var(--ch-color), var(--ch-color)) right bottom / 1px 8px no-repeat; }
+html.cyber .ch.on { animation: ch-grid 1.6s linear infinite; }
+html.cyber .ch.on::before { opacity: 1; animation: ch-sweep 1.8s cubic-bezier(.45, 0, .55, 1) infinite; }
+html.cyber .ch.on::after { opacity: .9; animation: ch-lock 1.2s ease-in-out infinite alternate; }
+html.cyber .ch.on .ch-state { font-family: var(--mono); font-size: 9.5px; line-height: 1.15; color: var(--ch-color); text-shadow: 0 0 6px color-mix(in srgb, var(--ch-color) 60%, transparent); }
+html.cyber .ch.on .ch-state::before { content: "● LIVE "; font-family: var(--ui); font-size: 9px; letter-spacing: .12em; animation: ch-blink 1s steps(2, start) infinite; }
+html.cyber .ch.on .ch-name { text-shadow: 0 0 8px var(--ch-color); }
+html.cyber .ch.ready { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ch-color) 55%, transparent); animation: ch-armed 3.2s ease-in-out infinite; }
+html.cyber .ch.ready .ch-state { color: var(--ch-color); }
+html.cyber .ch.ready .ch-state::before { content: "◆ ARMED · "; font-family: var(--ui); font-size: 9px; letter-spacing: .12em; opacity: .85; }
+@keyframes ch-sweep { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+@keyframes ch-grid { to { background-position: 0 12px, 20px 0; } }
+@keyframes ch-lock { from { inset: 3px; opacity: .55; } to { inset: 1px; opacity: 1; } }
+@keyframes ch-blink { to { visibility: hidden; } }
+@keyframes ch-armed { 0%, 100% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ch-color) 35%, transparent), inset 0 0 6px color-mix(in srgb, var(--ch-color) 8%, transparent); }
+  50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ch-color) 75%, transparent), inset 0 0 16px color-mix(in srgb, var(--ch-color) 22%, transparent); } }
+@media (prefers-reduced-motion: reduce) { html.cyber .ch.on, html.cyber .ch.on::before, html.cyber .ch.on::after, html.cyber .ch.ready, html.cyber .ch.on .ch-state::before { animation: none; } }
+
+/* ---------- Station (left rail): the crew at work ---------- */
+.st-modal .st-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; padding: 0 16px 16px; }
+.st-view { position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; background: radial-gradient(circle at 50% 45%, #0b0e1d 0%, var(--screen) 75%); border: 1px solid var(--border); border-radius: var(--radius); }
+.st-view canvas { width: 100%; height: 100%; max-height: 100%; object-fit: contain; image-rendering: pixelated; }
+.st-hud { position: absolute; left: 10px; right: 10px; top: 8px; display: flex; gap: 14px; justify-content: space-between; font: 600 11px var(--ui); letter-spacing: .14em; color: var(--neon); text-shadow: 0 0 8px rgba(0, 240, 255, .45); pointer-events: none; }
+.st-hud span:last-child { color: var(--text-2); text-shadow: none; font-family: var(--mono); letter-spacing: .04em; }
+.st-side { min-height: 0; display: flex; flex-direction: column; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); font-size: 12.5px; color: var(--text-2); }
+.st-side h3 { margin: 0 0 8px; font: 600 15px var(--ui); letter-spacing: .08em; text-transform: uppercase; color: var(--neon); text-shadow: 0 0 10px rgba(0, 240, 255, .35); }
+.st-log { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 11.5px; }
+.st-log li { display: grid; grid-template-columns: auto auto 1fr; gap: 6px; padding: 3px 0; border-bottom: 1px solid var(--border); line-height: 1.35; animation: st-in .35s ease-out; }
+.st-log time { color: var(--muted); }
+.st-log b { font-weight: 600; letter-spacing: .04em; }
+.st-log span { color: var(--text); overflow-wrap: anywhere; }
+.st-log .st-err span { color: var(--danger); }
+.st-log .st-empty { display: block; color: var(--muted); font-family: inherit; border: 0; }
+.st-legend { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11px; color: var(--muted); }
+.st-k { display: inline-block; width: 8px; height: 8px; margin-left: 6px; }
+.st-k-desk { background: #fff2b0; box-shadow: 0 0 6px #fff2b0; margin-left: 0; } .st-k-dish { background: #4fd2ff; } .st-k-files { background: #5be39a; } .st-k-bench { background: #ffe28a; } .st-k-core { background: var(--neon); border-radius: 50%; }
+html.cyber .st-view, html.cyber .st-side { clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }
+@keyframes st-in { from { opacity: 0; transform: translateX(6px); } }
+@media (max-width: 900px) { .st-modal .st-body { grid-template-columns: 1fr; grid-template-rows: minmax(300px, 1fr) 30vh; } }
+@media (prefers-reduced-motion: reduce) { .st-log li { animation: none; } }
+
 /* ---------- messages ---------- */
 html.cyber .user-bubble {
   border-radius: 0; border: 1px solid rgba(255, 42, 109, 0.4); background: linear-gradient(135deg, rgba(255, 42, 109, 0.1), rgba(14, 17, 32, 0.8));

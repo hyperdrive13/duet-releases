@@ -85,6 +85,8 @@ function scopeLabels(m, el) {
   const st = s.active ? s.label : chIdleLabel(m);
   const lab = el.querySelector('.ch-state');
   if (lab.textContent !== st) { lab.textContent = st; el.title = `${el.querySelector('.ch-name').textContent}: ${st}`; }
+  // Loaded and waiting: the panel shows it as armed (a slow glow, cyber.css).
+  el.classList.toggle('ready', !s.active && st === 'ready');
 }
 function drawScope(now) {
   const t = now / 1000;
