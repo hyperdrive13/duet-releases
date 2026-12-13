@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('duet', {
     pass: () => ipcRenderer.invoke('memory:immunePass'),
     release: (name, by) => ipcRenderer.invoke('memory:release', name, by),
   },
+  // This PC's RAM, GPUs and tier (read-only; { refresh: true } probes again).
+  hardware: { get: (opts) => ipcRenderer.invoke('hardware:get', opts) },
   governance: {
     status: () => ipcRenderer.invoke('governance:status'),
     stop: (by, reason) => ipcRenderer.invoke('governance:stop', by, reason),
