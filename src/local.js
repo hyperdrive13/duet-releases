@@ -159,7 +159,8 @@ const TOOL_DEFS = [
   },
   {
     name: 'write_file',
-    description: 'Create or overwrite a text file anywhere on the PC (parent folders are created).',
+    description: 'Create or overwrite a text file anywhere on the PC (parent folders are created). ' +
+      'Note: read_file prefixes each line with "N: " (e.g. "56: "); those prefixes are not part of the file content.',
     parameters: {
       type: 'object',
       properties: {
@@ -381,12 +382,28 @@ function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
     signal?.addEventListener('abort', abort);
     if (signal?.aborted) abort(); // already stopped: an abort event won't fire again
     child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, output: `Failed to start PowerShell: ${e.message}` }); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
+    // Finish when PowerShell exits. A process it started in the background (a dev server, Start-Process -NoNewWindow)
+    // inherits the output pipes and would keep 'close' from firing until it ends, holding the turn (Gate D: 30+ minutes).
+    // After exit, a short grace period collects the last output, then the pipes are let go; the background process runs on.
+    let done = false;
+    let grace = null;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer); clearTimeout(grace);
       signal?.removeEventListener('abort', abort);
+      try { child.stdout.destroy(); child.stderr.destroy(); } catch { /* already closed */ }
       resolve({ exitCode: timedOut ? 124 : code, output: clipOut(out.trim()) + (timedOut ? `\n[timed out after ${t}s]` : '') });
-    });
+    };
+    child.on('exit', (code) => { grace = setTimeout(() => finish(code), 1000); });
+    child.on('close', (code) => finish(code));
   });
+}
+
+/** Strip common read_file line-number prefixes (e.g. "56: ") from every line in text.
+ *  Returns text unchanged if no line matches the pattern. */
+function stripLinePrefixes(text) {
+  return String(text).replace(/^\d+: /gm, '');
 }
 
 // ---------- internet ----------
@@ -660,6 +677,14 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
             oldT = o;
             newT = strip(newT);
           }
+        }
+      }
+      // Also apply the helper for simpler prefix removal (e.g. "N: " style from copy-paste)
+      if (!text.includes(oldT)) {
+        const stripped = stripLinePrefixes(oldT);
+        if (stripped !== oldT && text.includes(stripped)) {
+          oldT = stripped;
+          newT = stripLinePrefixes(newT);
         }
       }
       if (!oldT) return { output: 'old_text is empty: give the exact text to replace. Nothing changed.', exitCode: 1 };
