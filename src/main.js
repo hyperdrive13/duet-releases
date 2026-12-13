@@ -20,6 +20,8 @@ const ollamaServer = require('./ollama-server');
 const { LlamaCpp } = require('./llamacpp');
 let llama = null;
 let helper = null; // the CPU helper model (src/helper.js)
+// The original Duet's data folder (this build installs beside it and has its own folder). DUET_IMPORT_SOURCE overrides it for testing.
+const importSource = () => process.env.DUET_IMPORT_SOURCE || path.join(app.getPath('appData'), 'Duet');
 let watchdog = null; // crash restart and run state (src/watchdog.js)
 let polystrata = null; // PolyStrata engine (localKind polystrata)
 // Set once the local model is set up: rebuilds its memory snapshot during a quiet moment (see below).
@@ -29,6 +31,7 @@ const { createUpdater } = require('./updater');
 const { attachContextMenu } = require('./context-menu');
 const { Attachments, SCHEME: ATTACH_SCHEME, mimeOf } = require('./attachments');
 const backup = require('./backup');
+const duetImport = require('./duetimport');
 const { Prompts } = require('./prompts');
 const exporter = require('./export');
 const { setupQuick } = require('./quick');
@@ -1512,6 +1515,24 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('backup:setAuto', (_e, on) => { store.saveSettings({ autoBackup: !!on }); if (on) runAutoBackup(true); return !!on; });
   ipcMain.handle('backup:openDir', () => { require('fs').mkdirSync(backupDir(), { recursive: true }); return shell.openPath(backupDir()); });
 
+  // ---- import from the original Duet (Settings > Your data) ----
+  ipcMain.handle('import:status', () => duetImport.status(dataDir(), importSource()));
+  ipcMain.handle('import:ack', () => duetImport.acknowledge(dataDir()));
+  const importJob = async (run) => {
+    if (running.size) throw new Error('A reply is still running. Wait for it to finish (or stop it), then import.');
+    store.flush();
+    const r = await run({ source: importSource(), dest: dataDir(), onProgress: (p) => emit({ type: 'import-progress', progress: p }) });
+    // Chats, memories and settings are held in memory: restart (as Restore does) so Duet loads what was imported, and does not save the old state over it.
+    const restarting = !!r.changed;
+    if (restarting) { store.frozen = true; setTimeout(() => { try { watchdog?.markClean(); } catch { /* best effort */ } app.relaunch(); app.exit(0); }, 2500); }
+    return { ok: r.ok, status: r.status, changed: !!r.changed, restarting, counts: r.counts, skipped: r.skipped, conflicts: r.conflicts, merged: r.merged, backup: r.backup, error: r.error, note: r.note || null };
+  };
+  ipcMain.handle('import:run', (_e, args) => { duetImport.checkRunArgs(args); return importJob((o) => duetImport.reimport(o)); });
+  ipcMain.handle('import:retrySkipped', (_e, args) => {
+    const files = duetImport.checkRetryArgs(args, duetImport.readMarker(dataDir())?.skipped);
+    return importJob((o) => duetImport.retrySkipped({ ...o, files }));
+  });
+
   // Daily automatic backup (when switched on): at start-up and every few hours, if the last one is a day old.
   function runAutoBackup(force = false) {
     if (!store.settings.autoBackup) return;
@@ -1611,6 +1632,9 @@ Continue this work from the Next step. Do it yourself with your tools, check the
 app.whenReady().then(async () => {
   if (takeOver) gotLock = await takeOverLock();
   if (!gotLock) return app.quit();
+  // First run: copy the original Duet's data into this build's own folder, before anything loads it (src/duetimport.js).
+  // Copy-only and all-or-nothing; a failure is recorded in import.json and never stops Duet from starting.
+  try { await duetImport.firstRun({ source: importSource(), dest: app.getPath('userData') }); } catch (e) { console.error('first-run import', e.message); }
   store = new Store(app.getPath('userData'));
   brain = new Brain(app.getPath('userData'));
   // The memory loop's events go to the window (the live view), and crossing over can be switched off in Settings.

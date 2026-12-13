@@ -231,6 +231,12 @@ contextBridge.exposeInMainWorld('duet', {
     setAuto: (on) => ipcRenderer.invoke('backup:setAuto', on),
     openDir: () => ipcRenderer.invoke('backup:openDir'),
   },
+  duetImport: {
+    status: () => ipcRenderer.invoke('import:status'),
+    run: () => ipcRenderer.invoke('import:run'),
+    retrySkipped: (files) => ipcRenderer.invoke('import:retrySkipped', files ? { files } : undefined),
+    ack: () => ipcRenderer.invoke('import:ack'),
+  },
   exportChat: (chatId, format, debate) => ipcRenderer.invoke('export:chat', { chatId, format, debate }),
   showFile: (file) => ipcRenderer.invoke('export:show', file),
   attach: {
