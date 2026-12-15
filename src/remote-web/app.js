@@ -205,6 +205,8 @@ $('#menuBtn').onclick = () => drawer(true);
 $('#scrim').onclick = () => drawer(false);
 $('#newBtn').onclick = $('#drawerNew').onclick = () => openChat(null);
 $('#chatList').onclick = (e) => { const b = e.target.closest('button[data-id]'); if (b) openChat(b.dataset.id); };
+// In the Android app: open the app's list of saved PCs and settings.
+if (window.DuetApp?.pcs) { $('#pcsBtn')?.classList.remove('hidden'); $('#pcsBtn').onclick = () => window.DuetApp.pcs(); }
 $('#forgetBtn').onclick = async () => {
   if (!confirm('Unpair this phone from Duet?')) return;
   try { await api('POST', '/api/forget'); } catch { /* gone */ }

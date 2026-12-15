@@ -9,6 +9,7 @@ const tls = require('tls');
 const https = require('https');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const noMap = { isPrivate: () => false, mapPort: async () => ({ ok: false }), unmapPort: async () => {} };
 const { Remote, proofFor, clientAllowed, isTailscaleAddress } = require(S + 'remote.js');
 const { qrSvg } = require(S + 'qr.js');
 let pass = 0, fail = 0; const ok = (c, n) => { c ? pass++ : fail++; console.log((c ? 'ok   ' : 'FAIL ') + n); };
@@ -35,22 +36,22 @@ function req(port, method, p, { body, token, servername } = {}) {
 
 (async () => {
   // ---- who may connect ----
-  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.254', '192.168.1.20', '169.254.10.10', '100.64.0.1', '100.99.98.72', '100.127.255.254',
-    '::1', '::ffff:192.168.1.5', '::ffff:100.99.98.72', 'fd7a:115c:a1e0::5a37:6249', 'fd00::1', 'fe80::1%eth0']) ok(clientAllowed(ip), `allowed: ${ip}`);
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.254', '192.168.1.20', '169.254.10.10', '100.64.0.1', '100.100.1.2', '100.127.255.254',
+    '::1', '::ffff:192.168.1.5', '::ffff:100.100.1.2', 'fd7a:115c:a1e0::5a37:6249', 'fd00::1', 'fe80::1%eth0']) ok(clientAllowed(ip), `allowed: ${ip}`);
   for (const ip of ['8.8.8.8', '1.1.1.1', '100.63.255.255', '100.128.0.0', '172.15.0.1', '172.32.0.1', '192.167.1.1', '11.0.0.1', '203.0.113.9',
     '::ffff:8.8.8.8', '2001:4860:4860::8888', '2606:4700::1111', '', undefined, 'not-an-ip']) ok(!clientAllowed(ip), `refused: ${ip}`);
-  ok(isTailscaleAddress('100.99.98.72') && !isTailscaleAddress('192.168.1.2') && isTailscaleAddress('fd7a:115c:a1e0::1'), 'Tailscale addresses are recognised');
+  ok(isTailscaleAddress('100.100.1.2') && !isTailscaleAddress('192.168.1.2') && isTailscaleAddress('fd7a:115c:a1e0::1'), 'Tailscale addresses are recognised');
 
   const api = { name: 'TESTPC', version: '9.9.9', status: async () => ({ models: [{ id: 'local', name: 'Local' }], local: { ready: true } }), chats: async () => [], chat: async () => null,
     ask: async () => ({ chatId: 'n', turnId: 't' }), stop: async () => 0, powerOn: async () => true };
 
   // ---- Tailscale name + certificate (a fake tailscale CLI writes a certificate for the name) ----
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-ts-'));
-  const name = 'beast.tailf80524.ts.net';
+  const name = 'mypc.tailnet-example.ts.net';
   const calls = [];
   const fakeTs = async (args) => {
     calls.push(args.join(' '));
-    if (args[0] === 'status') return { code: 0, out: JSON.stringify({ BackendState: 'Running', Self: { DNSName: name + '.', TailscaleIPs: ['100.99.98.72'] } }), err: '' };
+    if (args[0] === 'status') return { code: 0, out: JSON.stringify({ BackendState: 'Running', Self: { DNSName: name + '.', TailscaleIPs: ['100.100.1.2'] } }), err: '' };
     if (args[0] === 'cert') {
       const certFile = args[args.indexOf('--cert-file') + 1], keyFile = args[args.indexOf('--key-file') + 1];
       execFileSync(fs.existsSync('C:\\Program Files\\Git\\usr\\bin\\openssl.exe') ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe' : 'openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', keyFile, '-out', certFile, '-days', '80', '-subj', `/CN=${name}`, '-addext', `subjectAltName=DNS:${name}`], { stdio: 'ignore' });
@@ -58,7 +59,8 @@ function req(port, method, p, { body, token, servername } = {}) {
     }
     return { code: 1, out: '', err: 'unexpected' };
   };
-  const r = new Remote({ dir, port: 0, api, discovery: false, tailscaleRun: fakeTs });
+  const r = new Remote({ dir, port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
+  r.requestCert = true; // the opt-in path; by default Duet never runs 'tailscale cert'
   await r.start();
   await r.refreshTailscale();
   const port = r.info().port;
@@ -66,12 +68,18 @@ function req(port, method, p, { body, token, servername } = {}) {
   const ts = r.info().tailscale;
   ok(ts.running && ts.name === name && ts.https && ts.url === `https://${name}:${port}/`, 'Tailscale name and certificate are picked up');
   ok(calls.some((c) => c.startsWith('cert --cert-file')), 'the certificate is requested with "tailscale cert"');
+  {
+    const before = calls.length;
+    const rd = new Remote({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-nocert-')), port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
+    await rd.refreshTailscale();
+    ok(!calls.slice(before).some((c) => c.startsWith('cert')) && !rd.info().tailscale.https, 'by default Duet does not run tailscale cert (no change to Tailscale) and uses its own certificate');
+  }
   const tsFp = new crypto.X509Certificate(fs.readFileSync(path.join(dir, 'tailscale-cert.pem'))).fingerprint256.replace(/:/g, '').toLowerCase();
 
   const byName = await req(port, 'GET', '/api/hello', { servername: name });
   ok(byName.fp === tsFp && byName.fp !== selfFp, 'a client asking for the ts.net name is served the Tailscale certificate');
   ok(byName.json.fp === tsFp, 'hello reports the certificate that was actually served');
-  ok(/DNS:beast\.tailf80524\.ts\.net/.test(byName.peer.subjectaltname || ''), 'that certificate names the ts.net host (so browsers trust it for that name)');
+  ok(/DNS:mypc\.tailnet-example\.ts\.net/.test(byName.peer.subjectaltname || ''), 'that certificate names the ts.net host (so browsers trust it for that name)');
   const byIp = await req(port, 'GET', '/api/hello');
   ok(byIp.fp === selfFp && byIp.json.fp === selfFp, 'a client connecting by IP (no name) is served Duet\'s own certificate, which the Android app pins');
   const other = await req(port, 'GET', '/api/hello', { servername: 'other.tail0000.ts.net' });
@@ -99,13 +107,13 @@ function req(port, method, p, { body, token, servername } = {}) {
   // ---- HTTPS certificates not enabled: keep working with Duet's own certificate ----
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-ts2-'));
   const noCert = async (args) => args[0] === 'status'
-    ? { code: 0, out: JSON.stringify({ BackendState: 'Running', Self: { DNSName: name + '.', TailscaleIPs: ['100.99.98.72'] } }), err: '' }
+    ? { code: 0, out: JSON.stringify({ BackendState: 'Running', Self: { DNSName: name + '.', TailscaleIPs: ['100.100.1.2'] } }), err: '' }
     : { code: 1, out: '', err: '500 Internal Server Error: your Tailscale account does not support getting TLS certs' };
   const r2 = new Remote({ dir: dir2, port: 0, api, discovery: false, tailscaleRun: noCert });
   await r2.start();
   await r2.refreshTailscale();
   const i2 = r2.info();
-  ok(i2.tailscale.name === name && !i2.tailscale.https && /does not support/.test(i2.tailscale.note), 'without HTTPS certificates, the name is known and the reason is reported');
+  ok(i2.tailscale.name === name && !i2.tailscale.https && /No Tailscale HTTPS certificate is cached/.test(i2.tailscale.note), 'without HTTPS certificates, the name is known and the reason is reported');
   ok((await req(i2.port, 'GET', '/api/hello', { servername: name })).fp === i2.fingerprint, 'and the ts.net name is served Duet\'s own certificate');
   await r2.stop();
 
@@ -128,7 +136,7 @@ function req(port, method, p, { body, token, servername } = {}) {
   ok(/viewport-fit=cover/.test(html) && /id="splash"/.test(html) && /apple-mobile-web-app-capable/.test(html), 'the page has viewport-fit=cover, a splash and home-screen app tags');
   ok(/env\(safe-area-inset-top\)/.test(fs.readFileSync(path.join(W, 'app.css'), 'utf8')) && /env\(safe-area-inset-bottom\)/.test(fs.readFileSync(path.join(W, 'app.css'), 'utf8')), 'the layout respects the notch and home indicator');
   ok(fs.existsSync(path.join(W, 'sw.js')) && /serviceWorker/.test(fs.readFileSync(path.join(W, 'app.js'), 'utf8')), 'the offline service worker exists and is registered');
-  ok(/<svg/.test(qrSvg('https://beast.tailf80524.ts.net:8766/#pair=ABCD2345')), 'QR codes render as SVG');
+  ok(/<svg/.test(qrSvg('https://mypc.tailnet-example.ts.net:8766/#pair=ABCD2345')), 'QR codes render as SVG');
 
 
   // ---- a shared tailnet: being on the Tailscale network (or arriving over the ts.net name) gives no access by itself ----

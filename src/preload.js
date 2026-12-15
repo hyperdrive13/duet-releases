@@ -231,6 +231,7 @@ contextBridge.exposeInMainWorld('duet', {
     enable: (on, port) => ipcRenderer.invoke('remote:enable', { on, port }),
     pair: () => ipcRenderer.invoke('remote:pair'),
     revoke: (id) => ipcRenderer.invoke('remote:revoke', id),
+    outside: (on, host) => ipcRenderer.invoke('remote:outside', { on, host }),
   },
   setZoom: (factor) => ipcRenderer.invoke('zoom:set', factor),
   quick: {

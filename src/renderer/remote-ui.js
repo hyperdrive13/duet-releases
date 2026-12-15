@@ -22,6 +22,26 @@ function rmRender(i) {
       ? `<b>From anywhere (Tailscale):</b> <code>${esc(ts.url)}</code>${ts.ip ? ` or <code>${esc(ts.ipUrl)}</code>` : ''}<br><small>${ts.https ? 'Tailscale HTTPS certificate ready: iPhone Safari trusts the ts.net address with no warning.' : `No Tailscale HTTPS certificate yet${ts.note ? ` (${esc(ts.note)})` : ''}. Turn on HTTPS Certificates in the Tailscale admin console; until then iPhone can use the address, but Safari warns about Duet's own certificate.`}</small>`
       : `<small>Tailscale: ${esc(ts.installed ? (ts.note || 'not connected') : 'not installed')}. Install Tailscale on this PC and sign in to reach Duet from outside your Wi-Fi (see PHONE-SETUP.md).</small>`;
   }
+  const o = i.outside || {};
+  const ob = $('#rmOutside');
+  if (ob) {
+    ob.checked = !!o.enabled;
+    $('#rmOutsideHostRow').classList.toggle('hidden', !o.enabled);
+    const hi = $('#rmOutsideHost');
+    if (document.activeElement !== hi && hi.dataset.saved !== (o.host || '') ) { if (!o.externalIp || o.host !== o.externalIp) hi.value = o.host || ''; hi.dataset.saved = o.host || ''; }
+    let t = '';
+    if (o.enabled && !i.running) t = 'Outside access is on, but remote control is off.';
+    else if (o.enabled) {
+      t = o.pending ? 'Outside access is on. Asking the router to open the port…'
+        : o.mapped ? `Outside access is on. The router opened port ${esc(String(o.externalPort))} (${esc(o.method)}).`
+        : `Outside access is on. ${esc(o.note || '')} ${esc(o.manual || '')}`;
+      if (o.url) t += `<br>From outside, phones use <code>${esc(o.url)}</code>`;
+      else t += '<br>Enter the outside address above (your public IP, or a dynamic-DNS hostname) so Duet can show it and make a QR code for it.';
+      if (o.privateExternal) t += '<br>The routers external address is private or shared (carrier-grade NAT or a second router), so a port forward on this router may not be reachable from the internet. Tailscale avoids this.';
+      t += `<br><small>Duet's own certificate is used from outside; the Android app accepts only the certificate it pinned when pairing. iPhone Safari will warn about it: tap Show Details → visit this website. Pairing codes and device tokens are protected by a lockout after repeated failures.</small>`;
+    }
+    $('#rmOutsideInfo').innerHTML = t;
+  }
   $('#rmPair').disabled = !i.running;
   $('#rmPairNote').textContent = i.running ? '' : 'Turn remote control on first.';
   const c = i.pairing;
@@ -66,6 +86,14 @@ $('#rmPort').onchange = async () => {
 $('#rmPair').onclick = async () => {
   try { rmRender(await window.duet.remote.pair()); rmRefresh(); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
 };
+$('#rmOutside')?.addEventListener('change', async () => {
+  try { rmRender(await window.duet.remote.outside($('#rmOutside').checked, $('#rmOutsideHost').value)); } catch (e) { toast(`Outside access: ${e.message}`); }
+  rmRefresh();
+});
+$('#rmOutsideHost')?.addEventListener('change', async () => {
+  try { rmRender(await window.duet.remote.outside($('#rmOutside').checked, $('#rmOutsideHost').value)); } catch (e) { toast(`Outside access: ${e.message}`); }
+  rmRefresh();
+});
 $('#rmDevices').onclick = async (e) => {
   const b = e.target.closest('[data-rm-revoke]');
   if (!b) return;

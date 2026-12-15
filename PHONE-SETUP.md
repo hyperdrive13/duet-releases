@@ -1,87 +1,90 @@
-# Use Duet from your phone, at home or anywhere (free, over Tailscale)
+# Use Duet from your phone, at home or anywhere
 
 Your phone talks to Duet on your PC. Your models, chats and memory stay on the PC.
-At home this works over Wi-Fi. Away from home it works over Tailscale, a free private
-network between your own devices. Nothing is opened to the public internet: Duet's phone
-server only answers this PC, your local network and your Tailscale network, and a phone
-still has to be paired with a one-time code.
+The Android app (Duet Remote) and the iPhone web app work on your home Wi-Fi, and away from home
+either through an outside address you set up yourself or, optionally, through Tailscale.
+No paid service and no cloud relay is used.
 
-Your tailnet is shared with other people's devices. Being on the tailnet gives no access
-to Duet by itself: every phone, on Tailscale or on Wi-Fi, must pair with a one-time code
-shown in Duet and then uses its own device token.
+Every phone must pair with a one-time code shown in Duet (Settings → Phone → **Pair a phone**).
+After pairing, the phone uses its own device token, and the Android app accepts only the certificate
+it saw when it paired. Remove a phone at any time in Duet: Settings → Phone → Paired devices → Remove.
 
-## 1. The PC (already done)
+## 1. The PC
 
-Tailscale is installed on this PC and signed in. The PC shows up as **beast**:
+1. In Duet, open **Settings → Phone** and turn on **Let my paired phones use Duet**.
+2. The page shows the addresses phones can use: the PC's Wi-Fi address, and, if Tailscale is installed
+   and signed in, its Tailscale name and address. All names and addresses are detected automatically.
 
-- Tailscale name: `beast.tailf80524.ts.net`
-- Tailscale IP: `100.99.98.72`
+By default the phone server only answers this PC, your home network and Tailscale.
 
-If Tailscale ever shows as signed out, open the Tailscale tray icon and choose **Log in**,
-or run `& 'C:\Program Files\Tailscale\tailscale.exe' up` and sign in in the browser.
+## 2. Android (Duet Remote app)
 
-In Duet, open **Settings → Phone** and turn on **Let my paired phones use Duet**.
+1. Install the Duet Remote APK (from this project's GitHub releases, or built from the `android/` folder).
+2. At home, on the same Wi-Fi: tap **Find Duet on this Wi-Fi**, tap your PC, type the 8-character code, tap **Pair**.
+3. Or tap **Paste a pairing link or QR text** after copying the link under a QR code in Duet, or type the
+   PC address and the code yourself.
+4. Away from home: pair once at home, then add the PC's outside address (section 3) in the app under
+   **Settings → Add address**, or on the offline screen. The app tries each saved address and keeps the
+   certificate check on every one.
+5. Several PCs can be saved. Press Back from the chat page, or open **My PCs and settings** in the chat menu,
+   to switch PCs, add addresses, or unpair a PC.
 
-## 2. Turn on Tailscale HTTPS certificates (one time, free)
+Scanning a QR code with the phone's camera opens the link in the browser. To use it in the app, copy the
+link text shown under the QR code in Duet and paste it in the app. Opening a `duetremote://pair` link opens the app.
 
-This gives the `ts.net` address a certificate that iPhone Safari trusts, so there is no
-certificate warning and no profile to install.
+## 3. Away from home without Tailscale (outside access)
 
-1. Open <https://login.tailscale.com/admin/dns> and sign in with the same account.
-2. Make sure **MagicDNS** is on.
-3. Under **HTTPS Certificates**, click **Enable HTTPS**.
+Off by default.
 
-Then, in Duet, **Settings → Phone** shows "Tailscale HTTPS certificate ready". Duet asks
-Tailscale for the certificate by itself and renews it; you don't need to run anything.
+1. In Duet, **Settings → Phone**, tick **Allow access from outside my home**.
+2. Duet asks your router to forward its phone port (default 8766, TCP) using NAT-PMP, then UPnP.
+   If the router agrees, Duet shows the public address and renews the forward while the setting stays on.
+   The forward is removed when you turn the setting off or quit Duet.
+3. If the router does not agree, Duet shows manual instructions: on your router, forward external TCP port
+   8766 to this PC's Wi-Fi address, port 8766.
+4. If your public IP changes, use a free dynamic-DNS hostname and enter it as the **Outside address**.
+5. On the phone, use that address. The Android app pins Duet's own certificate, so it does not depend on a
+   public certificate.
 
-## 3. iPhone (no Apple fee: Duet's web app on the home screen)
+Limits and safety:
+- Some internet providers use carrier-grade NAT, or you have a second router. Then a port forward may not be
+  reachable from outside. Duet warns when the router's external address is private or shared. Tailscale avoids this.
+- Outside access exposes the pairing page to the internet. Pairing still needs a one-time code (8 characters,
+  5 minutes, 5 tries), and after 10 failed codes or bad tokens from one address, that address is locked out
+  for 5 minutes, doubling with each further lockout up to 1 hour.
+- A paired phone can do what you can do in Duet's chat window, including the local model's tools. Pair only your own devices.
+- Windows Firewall must allow Duet on the network the connection arrives on.
 
-1. Install **Tailscale** from the App Store and sign in with the **same account** as the PC.
-   Turn the VPN on when iOS asks.
-2. In **Safari**, open `https://beast.tailf80524.ts.net:8766`
-3. Tap **Share → Add to Home Screen → Add**.
-4. Open **Duet** from the new home-screen icon. (The home-screen app keeps its own sign-in,
-   separate from Safari, so pair inside it.)
-5. On the PC, in Duet **Settings → Phone**, press **Pair a phone**. Type the 8-character code
-   on the iPhone and tap **Pair**. Or scan the QR code under the Tailscale name with the
-   iPhone camera, which fills the code in.
-6. Pick **Local** in the box next to the message field to chat with your own model. If the
-   local model is off on the PC, the phone shows **Turn it on**.
+## 4. iPhone (Duet's web app on the home screen, no Apple fee)
 
-If Safari warns about the certificate, HTTPS certificates aren't on yet (step 2), or you
-opened the PC by IP address. Use the `ts.net` name.
+1. At home, on the same Wi-Fi, open Safari at the PC's Wi-Fi address shown in Duet, for example
+   `https://192.168.1.20:8766`.
+2. Safari warns about Duet's own certificate: tap **Show Details → visit this website**.
+3. Tap **Share → Add to Home Screen → Add**. Open **Duet** from the new icon and pair there
+   (the home-screen app keeps its own sign-in, separate from Safari).
+4. Away from home with outside access on: open the outside address. Safari shows the same certificate
+   warning, because Duet's certificate is not issued by a public authority. The connection is still encrypted,
+   but Safari does not pin the certificate the way the Android app does. Tailscale with HTTPS certificates
+   avoids the warning (section 5).
 
-## 4. Android (Duet Remote app)
+## 5. Optional: Tailscale
 
-1. Install **Tailscale** from Google Play and sign in with the **same account**. Turn the VPN on.
-2. Install the Duet Remote APK (Build from the `remote/tailscale-access` branch, or the
-   `android-latest` release once it includes this change). Allow installing from your browser
-   if Android asks.
-3. On the PC, Duet **Settings → Phone → Pair a phone**.
-4. In the app, either:
-   - tap **Paste a pairing link or QR text** after copying the link under the QR code in Duet, or
-   - type the PC address `beast.tailf80524.ts.net` or `100.99.98.72`, and the code.
-   Then tap **Pair**.
-5. On the same Wi-Fi, **Find Duet on this Wi-Fi** still works as before.
+If Tailscale is installed on the PC and signed in, Duet detects its name and address and offers them for pairing.
+Phones need Tailscale installed and signed in to the same tailnet. Duet only reads Tailscale status; it does not
+change Tailscale settings or request certificates. If a Tailscale HTTPS certificate was saved earlier in Duet's
+remote folder and is still valid, Duet uses it for the `ts.net` name, which Safari trusts.
 
-The app keeps checking Duet's certificate. If the PC can't be reached, the offline screen
-lets you type a different address for the same PC.
+HTTPS certificates are a tailnet-wide setting that a tailnet admin turns on. When a certificate is issued, the
+machine name appears in public Certificate Transparency logs. On a shared tailnet, ask the admin before enabling it.
 
-A Google Play release would use the AAB build (`gradle bundleRelease`); that is not published.
+## Shared networks and several users
+
+- Being on the same Wi-Fi or tailnet gives no access by itself. Pairing with a code made in Duet is always required.
+- Several people each running Duet Matrix on their own PC: each PC has its own pairing, devices and certificate.
+- Several people using one PC: paired phones currently share the PC's chats. See docs/REMOTE-MULTIUSER.md.
 
 ## If it doesn't connect
 
 - The PC is on and Duet is running, with remote control on in Settings → Phone.
-- Tailscale is connected on both the phone and the PC (the Tailscale app shows beast).
-- Windows Firewall: Duet needs to be allowed on private networks. Tailscale connections
-  arrive on the Tailscale adapter.
-
-## Shared tailnet, and removing a phone
-
-- Other people on the same tailnet can reach the Duet sign-in page, but they can't read
-  chats or use your model unless they pair with a code you create in Duet. Only create a
-  pairing code when you are pairing your own phone, and don't share codes or pairing links/QR codes.
-- To remove a phone: Duet **Settings → Phone → Paired devices → Remove**. That phone's token
-  stops working immediately.
-- For stronger separation, Tailscale access rules (ACLs) in the admin console can limit which
-  devices may connect to this PC. That is optional; pairing is still required either way.
+- At home: the phone is on the same Wi-Fi, and Windows allowed Duet on private networks.
+- Away: outside access is on, the port is forwarded, and the address is right; or Tailscale is connected on both.

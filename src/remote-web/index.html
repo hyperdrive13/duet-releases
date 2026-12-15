@@ -40,13 +40,13 @@
       <button type="submit">Pair</button>
     </form>
     <p id="pairMsg" class="msg"></p>
-    <p id="iosHint" class="msg ios-hint hidden">On iPhone, <b>before pairing</b>: tap <b>Share</b> → <b>Add to Home Screen</b>, open Duet from that icon, and pair there (the home-screen app keeps its own sign-in, separate from Safari). For use away from home, open Duet by its Tailscale name (<b>https://…ts.net:8766</b>), which has a trusted certificate, so no warning appears. If you opened it by IP address, Safari may warn about Duet's own certificate: <b>Show Details → visit this website</b>.</p>
+    <p id="iosHint" class="msg ios-hint hidden">On iPhone, <b>before pairing</b>: tap <b>Share</b> → <b>Add to Home Screen</b>, open Duet from that icon, and pair there (the home-screen app keeps its own sign-in, separate from Safari). For use away from home, Duet's Tailscale name (<b>https://…ts.net:8766</b>) has a trusted certificate when Tailscale HTTPS is on, so no warning appears. By IP address, or by the PC's outside address, Safari may warn about Duet's own certificate: tap <b>Show Details → visit this website</b>. The connection is still encrypted.</p>
   </main>
 
   <main id="offlineView" class="pair hidden">
     <img src="icon.svg" alt="" class="logo" />
     <h1>Can't reach your PC</h1>
-    <p id="offlineMsg">Duet on your PC isn't answering. Check that the PC is on, Duet is running, and this phone is on the same Wi-Fi or connected to Tailscale.</p>
+    <p id="offlineMsg">Duet on your PC isn't answering. Check that the PC is on, Duet is running, and this phone is on the same Wi-Fi or can reach the PC from outside (outside address or Tailscale).</p>
     <form><button id="retryBtn" type="button">Try again</button></form>
   </main>
 
@@ -60,6 +60,7 @@
       <div class="drawer-head"><b id="pcName">Duet</b><small id="pcModels"></small></div>
       <button id="drawerNew" class="new">＋ New chat</button>
       <nav id="chatList"></nav>
+      <button id="pcsBtn" class="forget hidden">My PCs and settings</button>
       <button id="forgetBtn" class="forget">Unpair this phone</button>
     </aside>
     <div id="scrim" class="scrim hidden"></div>

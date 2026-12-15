@@ -88,7 +88,7 @@ function lanAddresses() {
  * internet out: only this PC, the local network (private and link-local ranges) and the Tailscale network are let in.
  * Anything else (a public address reaching a forwarded or exposed port) is dropped before TLS starts.
  */
-function clientAllowed(addr) {
+function clientAllowed(addr, outside = false) {
   let ip = String(addr || '').toLowerCase();
   if (!ip) return false;
   const zone = ip.indexOf('%'); if (zone > 0) ip = ip.slice(0, zone);
@@ -99,13 +99,14 @@ function clientAllowed(addr) {
     if (a === 172 && b >= 16 && b <= 31) return true;             // private
     if (a === 192 && b === 168) return true;                      // private
     if (a === 169 && b === 254) return true;                      // link-local
-    return isTailscaleAddress(ip);                                // 100.64.0.0/10
+    if (isTailscaleAddress(ip)) return true;                      // 100.64.0.0/10
+    return !!outside && net.isIPv4(ip);                           // the internet, only with outside access on
   }
   if (net.isIPv6(ip)) {
     if (ip === '::1') return true;                                 // this PC
     if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;                // unique local (includes Tailscale's fd7a:115c:a1e0::/48)
     if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;                // link-local
-    return false;
+    return !!outside;
   }
   return false;
 }
@@ -156,6 +157,65 @@ class Remote {
     this.tsFp = ''; this.tsNote = ''; this.tsCtx = null; this.selfCtx = null; this.tsTimer = null;
     this.tsRun = opts.tailscaleRun || runTailscale; // tests pass a fake
     this.tsEnabled = opts.tailscale !== false;
+    // Outside access (the internet, through the router's port forward). Off unless the owner turns it on.
+    this.outside = !!opts.outside;
+    this.outsideHost = String(opts.outsideHost || '').trim();
+    this.mapper = opts.mapper || require('./portmap');
+    this.mapping = null; this.mapTimer = null; this.mappingBusy = false;
+    // Failed pairing codes and bad device tokens, per client address, for lockout.
+    this.bad = new Map();
+  }
+
+  setOutside(on, host) {
+    this.outsideHost = String(host ?? this.outsideHost).trim();
+    on = !!on;
+    if (on === this.outside) return;
+    this.outside = on;
+    if (!this.server) return;
+    if (on) this.openOutside().catch(() => {});
+    else this.closeOutside().catch(() => {});
+  }
+
+  async openOutside() {
+    if (this.mappingBusy || !this.server) return;
+    this.mappingBusy = true;
+    try {
+      const m = await this.mapper.mapPort(this.port);
+      if (!this.outside || !this.server) { if (m.ok) await this.mapper.unmapPort(m); return; }
+      this.mapping = m;
+      this.log(m.ok ? `remote: outside access, router opened port ${m.externalPort} (${m.method})` : `remote: outside access, no automatic port mapping: ${m.note}`);
+    } finally { this.mappingBusy = false; }
+    clearTimeout(this.mapTimer);
+    const every = this.mapping?.ok ? Math.max(60, Math.floor((this.mapping.lifetime || 3600) / 2)) * 1000 : 10 * 60000;
+    this.mapTimer = setTimeout(() => { this.mapping = null; this.openOutside().catch(() => {}); }, every);
+    this.mapTimer.unref?.();
+  }
+
+  async closeOutside() {
+    clearTimeout(this.mapTimer); this.mapTimer = null;
+    const m = this.mapping; this.mapping = null;
+    if (m?.ok) { await this.mapper.unmapPort(m); this.log('remote: outside access off, router port mapping removed'); }
+  }
+
+  // ---------- lockout ----------
+  clientKey(req) {
+    let ip = String(req.socket?.remoteAddress || '').toLowerCase();
+    if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+    return ip;
+  }
+  lockedOut(req) {
+    const b = this.bad.get(this.clientKey(req));
+    return !!(b && b.until > this.now());
+  }
+  noteBad(req) {
+    const k = this.clientKey(req);
+    const t = this.now();
+    let b = this.bad.get(k);
+    if (!b || t - b.first > 10 * 60000) b = { n: 0, first: t, until: 0, strikes: b?.strikes || 0 };
+    b.n++;
+    if (b.n >= 20) { b.strikes++; b.until = t + Math.min(60, 5 * 2 ** (b.strikes - 1)) * 60000; b.n = 0; b.first = t; }
+    this.bad.set(k, b);
+    if (this.bad.size > 5000) for (const [kk, v] of this.bad) if (v.until < t && t - v.first > 10 * 60000) this.bad.delete(kk);
   }
 
   loadCert() {
@@ -185,9 +245,9 @@ class Remote {
     }, (req, res) => this.handle(req, res).catch((e) => this.send(res, 500, { error: e.message })));
     this.server.headersTimeout = 20000; this.server.requestTimeout = 60000;
     this.server.on('connection', (sock) => {
-      if (!clientAllowed(sock.remoteAddress)) {
+      if (!clientAllowed(sock.remoteAddress, this.outside)) {
         this.refused++;
-        this.log('remote: refused a connection from ' + sock.remoteAddress + ' (not this PC, the local network or Tailscale)');
+        this.log('remote: refused a connection from ' + sock.remoteAddress + ' (not this PC, the local network or Tailscale; outside access is off)');
         sock.destroy();
       }
     });
@@ -198,6 +258,7 @@ class Remote {
     } catch (e) { this.server = null; this.error = e.code === 'EADDRINUSE' ? `Port ${this.port} is in use; pick another in Settings → Phone.` : e.message; throw new Error(this.error); }
     if (this.discovery) this.startDiscovery();
     this.log(`remote: listening on ${this.port}`);
+    if (this.outside) this.openOutside().catch(() => {});
     if (this.tsEnabled) {
       this.refreshTailscale().catch(() => {});
       this.tsTimer = setInterval(() => this.refreshTailscale().catch(() => {}), 12 * 3600000); // pick up a renewed certificate
@@ -211,7 +272,7 @@ class Remote {
       const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       s.on('error', () => { try { s.close(); } catch { /* closed */ } if (this.udp === s) this.udp = null; });
       s.on('message', (msg, from) => {
-        if (String(msg).trim() !== DISCOVER || !clientAllowed(from.address)) return;
+        if (String(msg).trim() !== DISCOVER || !clientAllowed(from.address)) return; // LAN/Tailscale only, even with outside access on
         const reply = Buffer.from(JSON.stringify({ duet: 1, name: this.api.name || os.hostname(), port: this.port, fp: this.fp }));
         s.send(reply, from.port, from.address);
       });
@@ -224,6 +285,7 @@ class Remote {
     const s = this.server; this.server = null; this.code = null;
     try { this.udp?.close(); } catch { /* closed */ } this.udp = null;
     clearInterval(this.tsTimer); this.tsTimer = null;
+    await this.closeOutside();
     if (s) await new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
   }
 
@@ -243,6 +305,7 @@ class Remote {
     return {
       running: !!this.server, port: this.port, fingerprint: this.fp || '', addresses, devices: this.devices(), pairing: live, error: this.error,
       refused: this.refused,
+      outside: this.outsideInfo(),
       tailscale: {
         installed: !!this.ts.installed, running: !!this.ts.running, state: this.ts.state || '', name: this.ts.name || '', ip: tsIp,
         https: !!this.tsCtx, note: this.tsNote || '',
@@ -253,14 +316,34 @@ class Remote {
     };
   }
 
+  outsideInfo() {
+    const m = this.mapping;
+    const port = m?.ok ? m.externalPort : this.port;
+    const ip = m?.ok ? m.externalIp || '' : '';
+    const host = this.outsideHost || ip;
+    const lan = m?.localIp || lanAddresses().find((a) => !a.tailscale)?.address || '';
+    return {
+      enabled: this.outside,
+      mapped: !!m?.ok, method: m?.ok ? m.method : '', pending: this.outside && !m,
+      externalIp: ip, externalPort: port, host,
+      privateExternal: !!(ip && this.mapper.isPrivate(ip)),
+      url: this.outside && host ? 'https://' + host + ':' + port + '/' : '',
+      note: this.outside && m && !m.ok ? m.note : '',
+      manual: this.outside && m && !m.ok ? `On your router, forward external TCP port ${this.port} to ${lan || 'this PC'}:${this.port}. Then enter the PC's public IP address, or a free dynamic-DNS hostname that points to it, as the outside address.` : '',
+      fingerprint: this.fp || '',
+    };
+  }
+
   /** Pairing links (with a QR code each) a phone can open or scan: Tailscale name, Tailscale IP, then the LAN. */
   pairLinksFor(code, { tsName, tsIp, lan }) {
     const { qrSvg } = require('./qr');
-    const mk = (label, host) => { const url = 'https://' + host + ':' + this.port + '/#pair=' + code; let qr = ''; try { qr = qrSvg(url, 200); } catch { /* too long */ } return { label, url, qr }; };
+    const mk = (label, host) => { const hp = /:\d+$/.test(host) ? host : host + ':' + this.port; const url = 'https://' + hp + '/#pair=' + code; let qr = ''; try { qr = qrSvg(url, 200); } catch { /* too long */ } return { label, url, qr }; };
     const out = [];
     if (tsName) out.push(mk('Tailscale name (works from anywhere)', tsName));
     if (tsIp) out.push(mk('Tailscale IP (works from anywhere)', tsIp));
     for (const ip of lan.slice(0, 2)) out.push(mk('Same Wi-Fi', ip));
+    const o = this.outsideInfo();
+    if (o.enabled && o.host) out.push(mk('From anywhere (outside address)', o.externalPort === this.port ? o.host : `${o.host}:${o.externalPort}`));
     return out;
   }
 
@@ -285,7 +368,7 @@ class Remote {
       } catch { return null; }
     };
     let c = load();
-    if (!c) {
+    if (!c && this.requestCert) {
       const r = await this.tsRun(['cert', '--cert-file', certFile, '--key-file', keyFile, st.name], 90000);
       c = load();
       if (!c) {
@@ -294,6 +377,13 @@ class Remote {
         this.tsCtx = null; this.tsFp = '';
         return;
       }
+    }
+    if (!c) {
+      // No cached certificate. Duet does not ask Tailscale to issue one (that would change Tailscale state);
+      // the ts.net name is served Duet's own certificate, which the Android app pins.
+      this.tsCtx = null; this.tsFp = '';
+      this.tsNote = "No Tailscale HTTPS certificate is cached; Duet's own certificate is used (the Android app pins it).";
+      return;
     }
     try {
       this.tsCtx = tls.createSecureContext({ key: c.key, cert: c.cert, minVersion: 'TLSv1.2' });
@@ -339,11 +429,16 @@ class Remote {
     if (req.method === 'OPTIONS') return this.send(res, 403, { error: 'Forbidden' });
     if (req.method === 'POST' && req.headers['x-duet'] !== '1') return this.send(res, 403, { error: 'Forbidden' });
 
+    if (p.startsWith('/api/') && this.lockedOut(req)) return this.send(res, 429, { error: 'Too many failed tries from this address. Try again later.' }, { 'retry-after': '300' });
     if (p === '/api/pair' && req.method === 'POST') return this.pairRequest(req, res);
     if (p === '/api/hello') return this.send(res, 200, { duet: 1, name: this.api.name || os.hostname(), fp: this.servedFp(req) });
 
     const dev = this.device(req);
-    if (!dev) return this.send(res, 401, { error: 'Not paired' });
+    if (!dev) {
+      // Only a wrong token counts against the lockout; a phone that is simply not paired yet sends none.
+      if (req.headers.authorization || /duet_device=/.test(String(req.headers.cookie || ''))) this.noteBad(req);
+      return this.send(res, 401, { error: 'Not paired' });
+    }
 
     if (p === '/api/status' && req.method === 'GET') return this.send(res, 200, { name: this.api.name || os.hostname(), version: this.api.version, device: dev.name, ...(await this.api.status()) });
     if (p === '/api/chats' && req.method === 'GET') return this.send(res, 200, await this.api.chats());
@@ -375,9 +470,9 @@ class Remote {
     try { b = await this.body(req); } catch { return this.send(res, 400, { error: 'Bad request' }); }
     const code = String(b.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const c = this.code;
-    if (!c || c.expires < t) { this.fails.push(t); return this.send(res, 403, { error: 'No pairing code is active. In Duet open Settings → Phone and press "Pair a phone".' }); }
+    if (!c || c.expires < t) { this.fails.push(t); this.noteBad(req); return this.send(res, 403, { error: 'No pairing code is active. In Duet open Settings → Phone and press "Pair a phone".' }); }
     if (!same(code, c.code)) {
-      this.fails.push(t);
+      this.fails.push(t); this.noteBad(req);
       if (++c.tries >= CODE_TRIES) this.code = null;
       return this.send(res, 403, { error: this.code ? 'Wrong code.' : 'Wrong code too many times. Make a new one in Duet.' });
     }
