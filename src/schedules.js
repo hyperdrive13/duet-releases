@@ -47,7 +47,10 @@ class Schedules {
   constructor(o) {
     this.file = o.file; this.runTask = o.runTask; this.post = o.post || null; this.onEvent = o.onEvent || (() => {}); this.now = o.now || Date.now;
     this.running = new Set();
-    try { this.items = JSON.parse(fs.readFileSync(this.file, 'utf8')); if (!Array.isArray(this.items)) this.items = []; } catch { this.items = []; }
+    // Damaged: jsonstore keeps the file aside as schedules.json.corrupt-<time> so the next save cannot overwrite it.
+    const { loadJson, keepDamaged } = require('./jsonstore');
+    this.items = loadJson(this.file, []);
+    if (!Array.isArray(this.items)) { if (fs.existsSync(this.file)) keepDamaged(this.file, 'not a list of schedules'); this.items = []; }
     // After a restart, anything due while Duet was closed runs once at the next tick (not once per missed slot).
     for (const s of this.items) if (!s.nextRun) s.nextRun = nextRun(s.when, this.now());
   }
