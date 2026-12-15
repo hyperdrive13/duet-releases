@@ -2260,7 +2260,7 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strata?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
 process.on('exit', (code) => { try { llama?.stopNow(); } catch { /* gone */ } if (code === 0) { try { watchdog?.markClean(); } catch { /* best effort */ } } });
 
 app.on('before-quit', (e) => {

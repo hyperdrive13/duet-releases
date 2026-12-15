@@ -227,6 +227,21 @@ class Strata {
     return this.starting;
   }
 
+  /** For app quit: asks Strata to stop the preset Duet started and waits for it, bounded (will-quit cannot await a promise). Hidden, like run(). */
+  stopNow() {
+    if (!this.preset && !this.starting) return false;
+    try {
+      const exe = this.exe();
+      const script = process.platform === 'win32' && isScript(exe);
+      const file = script ? (process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')) : exe;
+      const args = ['launch', '--stop'];
+      const argv = script ? ['/d', '/s', '/c', '"' + [q(exe), ...args.map(q)].join(' ') + '"'] : args;
+      // Waited for (bounded): Duet exits right after will-quit, and Windows ends processes in its job with it.
+      require('child_process').spawnSync(file, argv, { windowsHide: true, windowsVerbatimArguments: script, stdio: 'ignore', timeout: 15000, env: { ...process.env, PYTHONUTF8: '1', NO_COLOR: '1' } });
+      this.url = ''; this.preset = null;
+      return true;
+    } catch { return false; }
+  }
   /** Stops what Strata's launch serves (the model leaves the graphics card). */
   async stop() {
     const r = await this.run(['launch', '--stop'], { timeoutMs: 120000 });
