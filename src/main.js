@@ -379,7 +379,7 @@ async function evolveNow() {
 // Running as Administrator, visible at a glance: "Administrator: Duet" as the window title (Alt+Tab, taskbar
 // hover) and an amber shield on the taskbar button. The page shows its own badge too.
 function markAsAdmin(w) {
-  w.on('page-title-updated', (e) => { e.preventDefault(); w.setTitle('Administrator: Duet'); });
+  w.on('page-title-updated', (e) => { e.preventDefault(); w.setTitle('Administrator: Duet Matrix'); });
   const badge = require('electron').nativeImage.createFromBuffer(require('./admin-badge').adminBadgePng(32));
   const apply = () => { try { w.setOverlayIcon(badge, 'Running as Administrator'); } catch { /* not on Windows */ } };
   w.once('ready-to-show', apply);
@@ -393,7 +393,7 @@ function createWindow() {
     minWidth: 760,
     minHeight: 520,
     backgroundColor: '#262624',
-    title: isElevated() ? 'Administrator: Duet' : 'Duet',
+    title: isElevated() ? 'Administrator: Duet Matrix' : 'Duet Matrix',
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#1f1e1d', symbolColor: '#a6a39b', height: 40 },
     icon: path.join(__dirname, '..', 'build', 'icon.ico'),
