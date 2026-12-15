@@ -1076,8 +1076,41 @@ class LocalModel {
    * a second server would bind beside the first (the Ollama app listens on all addresses when exposed to the
    * network), and two servers each think the whole graphics card is theirs.
    */
-  async ensureServer() {
+  /** Engine switch: stops the engines Duet started for a different localKind, so two never hold the graphics card. */
+  async stopOtherEngines(kind) {
+    const L = this.llama;
+    if (kind !== 'llamacpp' && L) {
+      try {
+        if (L.starting) await L.starting.catch(() => {});   // a llama-server still loading is not running() yet
+        if ((L.proc && L.proc.exitCode == null) || L.running?.()) await L.stop();
+      } catch { /* already down */ }
+    }
+    const P = this.ps;
+    if (kind !== 'polystrata' && P) {
+      try { if (P.starting) await P.starting.catch(() => {}); if (P.ours?.()) P.stop(); } catch { /* already down */ }
+    }
+    const S = this.strata;
+    if (kind !== 'strata' && S) {
+      try { if (S.starting) await S.starting.catch(() => {}); if (S.preset) await S.stop(); } catch { /* already down */ }
+    }
+  }
+
+  /** Runs engine starts one at a time, so a switch while another engine is starting waits for it and then stops it. */
+  engineTurn(fn) {
+    const run = (this.ensureServerChain || Promise.resolve()).catch(() => {}).then(fn);
+    this.ensureServerChain = run.catch(() => {});
+    return run;
+  }
+
+  ensureServer() {
+    const run = this.engineTurn(() => this.ensureServerNow());
+    this.ensureServerChain = run.catch(() => {});
+    return run;
+  }
+
+  async ensureServerNow() {
     const c = this.cfg();
+    await this.stopOtherEngines(c.kind);
     if (c.kind === 'strata') { if (c.model) await this.strataEnsure(c.model); return this.status(); }
     let s = await this.status();
     if (c.kind === 'llamacpp') { if (c.model) await this.llama.ensure(c.model); return this.status(); }
@@ -1181,8 +1214,11 @@ class LocalModel {
    * Loads the model into memory and primes it with the system prompt (brain memories, tools), so the first
    * real message starts fast. Ollama keeps the prompt prefix cached while the model stays loaded.
    */
-  async load(system, { tools = null, toolChoice = null } = {}) {
+  load(system, opts) { return this.engineTurn(() => this.loadNow(system, opts)); }
+
+  async loadNow(system, { tools = null, toolChoice = null } = {}) {
     const c = this.cfg();
+    await this.stopOtherEngines(c.kind);
     if (!c.model) throw new LocalError('No local model selected.');
     if (c.kind === 'llamacpp') {
       // Start llama-server and read the system prompt once: it keeps that prefix cached for the first message.
@@ -1211,7 +1247,7 @@ class LocalModel {
       return { loaded: true, models: await this.loaded() };
     }
     if (c.kind !== 'ollama') return { loaded: true };
-    await this.ensureServer();
+    await this.ensureServerNow();
     // A big model can take longer than 5 minutes to load, so no time limit here either.
     const r = await longPost(`${c.url}/api/chat`, { model: c.model, stream: false, keep_alive: c.keepAlive, options: { num_ctx: c.ctx, num_predict: 1, ...c.hw },
       messages: [{ role: 'system', content: system || 'You are a helpful assistant.' }, { role: 'user', content: 'Reply with OK.' }] });
@@ -1224,8 +1260,11 @@ class LocalModel {
    * Speed test with the current hardware settings: reads the real system prompt (memories, tools) and writes
    * ~200 tokens. Returns prompt and generation speed plus how the model is split over GPU and RAM.
    */
-  async speedTest(system) {
+  speedTest(system) { return this.engineTurn(() => this.speedTestNow(system)); }
+
+  async speedTestNow(system) {
     const c = this.cfg();
+    await this.stopOtherEngines(c.kind);
     if (c.kind === 'llamacpp') {
       await this.llama.ensure(c.model);
       const t0 = Date.now();
@@ -1236,7 +1275,7 @@ class LocalModel {
       return { seconds: (Date.now() - t0) / 1000, generate: t.predicted_per_second, prompt: t.prompt_per_second, promptTokens: t.prompt_n, gpuGB: (m.vram || 0) / 1e9, totalGB: (m.size || 0) / 1e9 };
     }
     if (c.kind !== 'ollama') throw new LocalError('The speed test needs Ollama.');
-    await this.ensureServer();
+    await this.ensureServerNow();
     const t0 = Date.now();
     const r = await fetch(`${c.url}/api/generate`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1334,10 +1373,18 @@ class LocalModel {
     }
   }
 
-  async chatOnceRaw({ messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, thinkOff = false, maxTokens = 0, role = null, llamaRequest = null }) {
+  async chatOnceRaw(opts) {
+    // Only the engine start takes its turn; the answer itself runs alongside other requests.
+    const c = await this.engineTurn(() => this.chatEngineReady());
+    try { return await this.chatRequest(c, opts); }
+    finally { if (c?.kind === 'llamacpp') this.llama.end(); }
+  }
+
+  async chatEngineReady() {
     const c = this.cfg();
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
-    if (c.kind === 'ollama') await this.ensureServer();
+    await this.stopOtherEngines(c.kind);
+    if (c.kind === 'ollama') await this.ensureServerNow();
     if (c.kind === 'polystrata') await this.psEnsure();
     if (c.kind === 'strata') { c.url = await this.strataEnsure(c.model); c.served = this.strata.servedId || c.model; }
     if (c.kind === 'llamacpp') {
@@ -1345,8 +1392,7 @@ class LocalModel {
       c.url = this.llama.url;
       this.llama.begin();
     }
-    try { return await this.chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink, quick, thinkOff, maxTokens, role, llamaRequest }); }
-    finally { if (c.kind === 'llamacpp') this.llama.end(); }
+    return c;
   }
 
   async chatRequest(c, { messages, tools, toolChoice, onDelta, onThinking, onUsage, signal, noThink = false, quick = false, thinkOff = false, maxTokens = 0, role = null, llamaRequest = null }) {
