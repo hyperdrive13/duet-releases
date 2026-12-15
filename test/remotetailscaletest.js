@@ -136,6 +136,8 @@ function req(port, method, p, { body, token, servername } = {}) {
     const dirS = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-shared-'));
     const rs = new Remote({ dir: dirS, port: 0, api, discovery: false, tailscaleRun: fakeTs });
     await rs.start(); await rs.refreshTailscale();
+    const seenFrom = [];
+    rs.server.on('secureConnection', (s) => seenFrom.push(String(s.remoteAddress || '').replace(/^::ffff:/, '')));
     const ps = rs.info().port;
     const tsLocal = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && isTailscaleAddress(a.address));
     const viaTs = (method, p, o = {}) => new Promise((resolve, reject) => {
@@ -146,8 +148,9 @@ function req(port, method, p, { body, token, servername } = {}) {
       const data = o.body ? Buffer.from(JSON.stringify(o.body)) : null;
       if (data) { h['content-type'] = 'application/json'; h['content-length'] = data.length; }
       const q = https.request({ host: tsLocal.address, localAddress: tsLocal.address, port: ps, method, path: p, headers: h, rejectUnauthorized: false, servername: o.servername }, (res) => {
+        const remote = res.socket.remoteAddress; // the server address this client reached, a Tailscale address
         let s = ''; res.setEncoding('utf8'); res.on('data', (d) => { s += d; });
-        res.on('end', () => { let j = null; try { j = JSON.parse(s); } catch { /* */ } resolve({ status: res.statusCode, json: j, remote: res.socket.localAddress }); });
+        res.on('end', () => { let j = null; try { j = JSON.parse(s); } catch { /* */ } resolve({ status: res.statusCode, json: j, remote }); });
       });
       q.on('error', reject); if (data) q.write(data); q.end();
     });
@@ -155,7 +158,7 @@ function req(port, method, p, { body, token, servername } = {}) {
       console.log('skip  no Tailscale address on this machine; shared-tailnet checks run over loopback only');
     } else {
       const a = await viaTs('GET', '/api/status');
-      ok(isTailscaleAddress(a.remote) && a.status === 401, `a client on the Tailscale network (${a.remote}) with no token is refused (401)`);
+      ok(seenFrom.some((x) => isTailscaleAddress(x)) && a.status === 401, `a client on the Tailscale network (${a.remote}) with no token is refused (401)`);
       ok((await viaTs('GET', '/api/chats', { token: 'made-up' })).status === 401, 'a Tailscale client with a made-up token is refused');
       ok((await viaTs('GET', '/api/status', { headers: { 'tailscale-user-login': 'someone@example.com', 'x-forwarded-for': tsLocal.address } })).status === 401, 'Tailscale identity headers do not grant access');
       ok((await viaTs('POST', '/api/ask', { body: { text: 'hi' } })).status === 401, 'a Tailscale client cannot send a message before pairing');
