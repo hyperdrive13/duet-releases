@@ -6,6 +6,10 @@ network between your own devices. Nothing is opened to the public internet: Duet
 server only answers this PC, your local network and your Tailscale network, and a phone
 still has to be paired with a one-time code.
 
+Your tailnet is shared with other people's devices. Being on the tailnet gives no access
+to Duet by itself: every phone, on Tailscale or on Wi-Fi, must pair with a one-time code
+shown in Duet and then uses its own device token.
+
 ## 1. The PC (already done)
 
 Tailscale is installed on this PC and signed in. The PC shows up as **beast**:
@@ -71,3 +75,13 @@ A Google Play release would use the AAB build (`gradle bundleRelease`); that is 
 - Tailscale is connected on both the phone and the PC (the Tailscale app shows beast).
 - Windows Firewall: Duet needs to be allowed on private networks. Tailscale connections
   arrive on the Tailscale adapter.
+
+## Shared tailnet, and removing a phone
+
+- Other people on the same tailnet can reach the Duet sign-in page, but they can't read
+  chats or use your model unless they pair with a code you create in Duet. Only create a
+  pairing code when you are pairing your own phone, and don't share codes or pairing links/QR codes.
+- To remove a phone: Duet **Settings → Phone → Paired devices → Remove**. That phone's token
+  stops working immediately.
+- For stronger separation, Tailscale access rules (ACLs) in the admin console can limit which
+  devices may connect to this PC. That is optional; pairing is still required either way.

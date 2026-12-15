@@ -130,6 +130,50 @@ function req(port, method, p, { body, token, servername } = {}) {
   ok(fs.existsSync(path.join(W, 'sw.js')) && /serviceWorker/.test(fs.readFileSync(path.join(W, 'app.js'), 'utf8')), 'the offline service worker exists and is registered');
   ok(/<svg/.test(qrSvg('https://beast.tailf80524.ts.net:8766/#pair=ABCD2345')), 'QR codes render as SVG');
 
+
+  // ---- a shared tailnet: being on the Tailscale network (or arriving over the ts.net name) gives no access by itself ----
+  {
+    const dirS = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-shared-'));
+    const rs = new Remote({ dir: dirS, port: 0, api, discovery: false, tailscaleRun: fakeTs });
+    await rs.start(); await rs.refreshTailscale();
+    const ps = rs.info().port;
+    const tsLocal = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && isTailscaleAddress(a.address));
+    const viaTs = (method, p, o = {}) => new Promise((resolve, reject) => {
+      const h = { ...(o.headers || {}) };
+      if (method === 'POST') h['x-duet'] = '1';
+      if (o.token) h.authorization = `Bearer ${o.token}`;
+      if (o.cookie) h.cookie = o.cookie;
+      const data = o.body ? Buffer.from(JSON.stringify(o.body)) : null;
+      if (data) { h['content-type'] = 'application/json'; h['content-length'] = data.length; }
+      const q = https.request({ host: tsLocal.address, localAddress: tsLocal.address, port: ps, method, path: p, headers: h, rejectUnauthorized: false, servername: o.servername }, (res) => {
+        let s = ''; res.setEncoding('utf8'); res.on('data', (d) => { s += d; });
+        res.on('end', () => { let j = null; try { j = JSON.parse(s); } catch { /* */ } resolve({ status: res.statusCode, json: j, remote: res.socket.localAddress }); });
+      });
+      q.on('error', reject); if (data) q.write(data); q.end();
+    });
+    if (!tsLocal) {
+      console.log('skip  no Tailscale address on this machine; shared-tailnet checks run over loopback only');
+    } else {
+      const a = await viaTs('GET', '/api/status');
+      ok(isTailscaleAddress(a.remote) && a.status === 401, `a client on the Tailscale network (${a.remote}) with no token is refused (401)`);
+      ok((await viaTs('GET', '/api/chats', { token: 'made-up' })).status === 401, 'a Tailscale client with a made-up token is refused');
+      ok((await viaTs('GET', '/api/status', { headers: { 'tailscale-user-login': 'someone@example.com', 'x-forwarded-for': tsLocal.address } })).status === 401, 'Tailscale identity headers do not grant access');
+      ok((await viaTs('POST', '/api/ask', { body: { text: 'hi' } })).status === 401, 'a Tailscale client cannot send a message before pairing');
+      ok((await viaTs('POST', '/api/pair', { body: { code: 'ABCDEFGH' } })).status === 403, 'pairing from Tailscale still needs a code made in Duet');
+      const { code: c1 } = rs.pair();
+      const pr = await viaTs('POST', '/api/pair', { body: { code: c1, name: 'Tailscale phone' } });
+      ok(pr.status === 200 && pr.json.token, 'a Tailscale client pairs with the one-time code');
+      ok((await viaTs('GET', '/api/status', { token: pr.json.token })).status === 200, 'and then its own device token works');
+      ok((await viaTs('GET', '/api/status', { servername: name })).status === 401, 'arriving over the ts.net name with no token is refused too');
+      const id = rs.devices().find((d) => d.name === 'Tailscale phone').id;
+      ok(rs.revoke(id) && (await viaTs('GET', '/api/status', { token: pr.json.token })).status === 401, 'removing the device in Duet locks that Tailscale phone out');
+    }
+    // Same rule regardless of where the connection comes from (the check is per request, on the token).
+    ok((await req(ps, 'GET', '/api/status', { servername: name })).status === 401, 'no token, no access, even with the ts.net name');
+    await rs.stop();
+    fs.rmSync(dirS, { recursive: true, force: true });
+  }
+
   fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(dir2, { recursive: true, force: true });
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
