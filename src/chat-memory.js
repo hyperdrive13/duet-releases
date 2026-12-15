@@ -47,7 +47,9 @@ class ChatMemory {
     Object.assign(this, { brain, ask, getSettings, onSaved, log });
     this.file = path.join(dir, 'chat-memory-queue.json');
     this.queue = [];
-    try { this.queue = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* none waiting */ }
+    // Damaged: kept aside as chat-memory-queue.json.corrupt-<time>, so the next save cannot overwrite it.
+    this.queue = require('./jsonstore').loadJson(this.file, []);
+    if (!Array.isArray(this.queue)) { if (fs.existsSync(this.file)) require('./jsonstore').keepDamaged(this.file, 'not a list'); this.queue = []; }
     this.busy = false;
   }
   on() { return this.getSettings()?.chatDeleteToMemory !== false; }

@@ -138,7 +138,10 @@ class SkillRegistry {
     this.file = file; this.list = list; this.isOwner = isOwner; this.now = now;
     this.experiments = experiments; // store or () => store: experimental skills need a passed experiment (src/promotion.js)
     this.data = { reviews: {}, activations: [], counts: {} };
-    try { Object.assign(this.data, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* new */ }
+    // Damaged: kept aside as <file>.corrupt-<time>, so the next save cannot overwrite the skill reviews.
+    const reg = fs.existsSync(file) ? require('./jsonstore').loadJson(file, null) : null;
+    if (reg && typeof reg === 'object' && !Array.isArray(reg)) Object.assign(this.data, reg);
+    else if (fs.existsSync(file)) require('./jsonstore').keepDamaged(file, 'not a skill registry object');
     this.sumCache = new Map(); // dir → { key, sum } (by newest mtime, so unchanged skills are not re-hashed)
     this.shipped = new Map(); // skill id → checksum of the text Duet's own code installed at start-up
   }
