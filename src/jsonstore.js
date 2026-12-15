@@ -21,7 +21,8 @@ function keepDamaged(file, why) {
 function loadJson(file, fallback) {
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; }
-  try { return JSON.parse(text); } catch (e) { keepDamaged(file, e.message); return fallback; }
+  // A UTF-8 BOM (Notepad, Windows PowerShell 5.1) is not damage: without this the store was moved aside as corrupt.
+  try { return JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text); } catch (e) { keepDamaged(file, e.message); return fallback; }
 }
 
 module.exports = { loadJson, keepDamaged };
