@@ -96,7 +96,12 @@ class Governance {
     // Set by Duet: its settings (for the mode a Duet without one gets) and the project folders (the workspace scope).
     this.settings = () => ({});
     this.roots = () => [];
-    try { Object.assign(this.state, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { this.saveState(); }
+    // Damaged: kept aside as governance.json.corrupt-<time> before the defaults are written.
+    const { loadJson, keepDamaged } = require('./jsonstore');
+    const missing = !fs.existsSync(this.file);
+    let saved = missing ? null : loadJson(this.file, null);
+    if (saved !== null && (typeof saved !== 'object' || Array.isArray(saved))) { keepDamaged(this.file, 'not a governance object'); saved = null; }
+    if (saved) Object.assign(this.state, saved); else this.saveState();
     this.protectedPaths = [dir, ...protectedPaths].map((p) => path.resolve(p).toLowerCase());
     this.head = this.readHead();
   }
