@@ -1327,3 +1327,7 @@ button.ghost:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset
 .rm-row > label { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; margin: 0; }
 .rm-row > label input[type="checkbox"] { width: auto; margin: 0; }
 .rm-row .rm-port input { width: 7em; margin: 0; }
+.rm-qr { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin: 8px 0; }
+.rm-qr figure { margin: 0; text-align: center; max-width: 230px; }
+.rm-qr svg { border-radius: 8px; background: #fff; }
+.rm-qr figcaption { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }

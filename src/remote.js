@@ -21,6 +21,8 @@ const path = require('path');
 const https = require('https');
 const dgram = require('dgram');
 const crypto = require('crypto');
+const tls = require('tls');
+const net = require('net');
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I
 const CODE_MS = 5 * 60000;
@@ -64,22 +66,96 @@ const proofFor = (code, fp) => crypto.createHmac('sha256', String(code).toUpperC
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
+/** Tailscale's IPv4 range (CGNAT 100.64.0.0/10) and IPv6 range (fd7a:115c:a1e0::/48). */
+function isTailscaleAddress(ip) {
+  ip = String(ip || '').toLowerCase().replace(/^::ffff:/, '');
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip);
+  if (m) return +m[1] === 100 && +m[2] >= 64 && +m[2] <= 127;
+  return /^fd7a:115c:a1e0:/.test(ip);
+}
+
 function lanAddresses() {
   const out = [];
   for (const [ifname, list] of Object.entries(os.networkInterfaces())) {
-    for (const a of list || []) if (a.family === 'IPv4' && !a.internal && !/^169\.254\./.test(a.address)) out.push({ ifname, address: a.address });
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal && !/^169\.254\./.test(a.address)) out.push({ ifname, address: a.address, tailscale: isTailscaleAddress(a.address) });
   }
-  return out;
+  // Tailscale first when present: that is the address that works from anywhere.
+  return out.sort((a, b) => (b.tailscale ? 1 : 0) - (a.tailscale ? 1 : 0));
+}
+
+/**
+ * Who may talk to the phone server. The socket listens on every interface, so this check is what keeps the public
+ * internet out: only this PC, the local network (private and link-local ranges) and the Tailscale network are let in.
+ * Anything else (a public address reaching a forwarded or exposed port) is dropped before TLS starts.
+ */
+function clientAllowed(addr) {
+  let ip = String(addr || '').toLowerCase();
+  if (!ip) return false;
+  const zone = ip.indexOf('%'); if (zone > 0) ip = ip.slice(0, zone);
+  if (ip.startsWith('::ffff:') && net.isIPv4(ip.slice(7))) ip = ip.slice(7);
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 127 || a === 10) return true;                       // this PC, private
+    if (a === 172 && b >= 16 && b <= 31) return true;             // private
+    if (a === 192 && b === 168) return true;                      // private
+    if (a === 169 && b === 254) return true;                      // link-local
+    return isTailscaleAddress(ip);                                // 100.64.0.0/10
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === '::1') return true;                                 // this PC
+    if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;                // unique local (includes Tailscale's fd7a:115c:a1e0::/48)
+    if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;                // link-local
+    return false;
+  }
+  return false;
+}
+
+// ---------- Tailscale: the MagicDNS name and its free HTTPS certificate ----------
+function tailscaleExe() {
+  const cands = process.platform === 'win32'
+    ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'), 'tailscale.exe']
+    : process.platform === 'darwin' ? ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', 'tailscale'] : ['tailscale', '/usr/bin/tailscale'];
+  for (const c of cands) if (!path.isAbsolute(c) || fs.existsSync(c)) return c;
+  return null;
+}
+
+/** Runs the Tailscale CLI without a window. Resolves { code, out, err }. */
+function runTailscale(args, timeout = 20000) {
+  const { execFile } = require('child_process');
+  const exe = tailscaleExe();
+  if (!exe) return Promise.resolve({ code: -1, out: '', err: 'Tailscale is not installed' });
+  return new Promise((resolve) => {
+    execFile(exe, args, { windowsHide: true, timeout, encoding: 'utf8', maxBuffer: 4 << 20 }, (e, out, err) => {
+      resolve({ code: e ? (typeof e.code === 'number' ? e.code : -1) : 0, out: String(out || ''), err: String(err || (e && e.message) || '') });
+    });
+  });
+}
+
+/** Reads Tailscale status: { installed, running, state, name, ips }. */
+async function tailscaleStatus(run = runTailscale) {
+  const r = await run(['status', '--json'], 8000);
+  if (!r.out.trim().startsWith('{')) return { installed: !/not installed|ENOENT/i.test(r.err), running: false, state: '', name: '', ips: [], note: (r.err || r.out).trim().slice(0, 200) };
+  try {
+    const j = JSON.parse(r.out);
+    const name = String(j.Self?.DNSName || '').replace(/\.$/, '').toLowerCase();
+    return { installed: true, running: j.BackendState === 'Running', state: j.BackendState || '', name: /^[a-z0-9.-]+\.ts\.net$/.test(name) ? name : '', ips: j.Self?.TailscaleIPs || [] };
+  } catch { return { installed: true, running: false, state: '', name: '', ips: [], note: 'Could not read Tailscale status' }; }
 }
 
 class Remote {
-  constructor({ dir, port = 8766, api, log = () => {}, now = () => Date.now(), discovery = true, webDir = () => null }) {
+  constructor(opts) {
+    const { dir, port = 8766, api, log = () => {}, now = () => Date.now(), discovery = true, webDir = () => null } = opts;
     Object.assign(this, { dir, port: Number(port) || 8766, api, log, now, discovery, webDir });
     fs.mkdirSync(dir, { recursive: true });
     this.certFile = path.join(dir, 'remote-cert.json');
     this.devFile = path.join(dir, 'remote-devices.json');
     this.code = null; this.server = null; this.udp = null; this.error = '';
     this.fails = [];
+    this.refused = 0;
+    this.ts = { installed: false, running: false, state: '', name: '', ips: [] };
+    this.tsFp = ''; this.tsNote = ''; this.tsCtx = null; this.selfCtx = null; this.tsTimer = null;
+    this.tsRun = opts.tailscaleRun || runTailscale; // tests pass a fake
+    this.tsEnabled = opts.tailscale !== false;
   }
 
   loadCert() {
@@ -95,8 +171,26 @@ class Remote {
   async start() {
     if (this.server) return this.info();
     const { key, cert } = this.loadCert();
-    this.server = https.createServer({ key, cert, minVersion: 'TLSv1.2' }, (req, res) => this.handle(req, res).catch((e) => this.send(res, 500, { error: e.message })));
+    this.selfCtx = tls.createSecureContext({ key, cert, minVersion: 'TLSv1.2' });
+    // A phone that asks for the MagicDNS name (*.ts.net) gets Tailscale's publicly trusted certificate when we have
+    // one, so Safari on iPhone trusts it with nothing installed. Every other client (LAN IP, Tailscale IP) gets
+    // Duet's own certificate, which the Android app pins.
+    this.server = https.createServer({
+      key, cert, minVersion: 'TLSv1.2',
+      SNICallback: (servername, cb) => {
+        const n = String(servername || '').toLowerCase();
+        if (this.tsCtx && n.endsWith('.ts.net') && (!this.ts.name || n === this.ts.name)) return cb(null, this.tsCtx);
+        cb(null, this.selfCtx);
+      },
+    }, (req, res) => this.handle(req, res).catch((e) => this.send(res, 500, { error: e.message })));
     this.server.headersTimeout = 20000; this.server.requestTimeout = 60000;
+    this.server.on('connection', (sock) => {
+      if (!clientAllowed(sock.remoteAddress)) {
+        this.refused++;
+        this.log('remote: refused a connection from ' + sock.remoteAddress + ' (not this PC, the local network or Tailscale)');
+        sock.destroy();
+      }
+    });
     try {
       await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(this.port, '0.0.0.0', resolve); });
       this.port = this.server.address().port;
@@ -104,6 +198,11 @@ class Remote {
     } catch (e) { this.server = null; this.error = e.code === 'EADDRINUSE' ? `Port ${this.port} is in use; pick another in Settings → Phone.` : e.message; throw new Error(this.error); }
     if (this.discovery) this.startDiscovery();
     this.log(`remote: listening on ${this.port}`);
+    if (this.tsEnabled) {
+      this.refreshTailscale().catch(() => {});
+      this.tsTimer = setInterval(() => this.refreshTailscale().catch(() => {}), 12 * 3600000); // pick up a renewed certificate
+      this.tsTimer.unref?.();
+    }
     return this.info();
   }
 
@@ -112,7 +211,7 @@ class Remote {
       const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       s.on('error', () => { try { s.close(); } catch { /* closed */ } if (this.udp === s) this.udp = null; });
       s.on('message', (msg, from) => {
-        if (String(msg).trim() !== DISCOVER) return;
+        if (String(msg).trim() !== DISCOVER || !clientAllowed(from.address)) return;
         const reply = Buffer.from(JSON.stringify({ duet: 1, name: this.api.name || os.hostname(), port: this.port, fp: this.fp }));
         s.send(reply, from.port, from.address);
       });
@@ -124,6 +223,7 @@ class Remote {
   async stop() {
     const s = this.server; this.server = null; this.code = null;
     try { this.udp?.close(); } catch { /* closed */ } this.udp = null;
+    clearInterval(this.tsTimer); this.tsTimer = null;
     if (s) await new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
   }
 
@@ -138,7 +238,67 @@ class Remote {
   revoke(id) { const d = this.readDevices(); const next = d.filter((x) => x.id !== id); this.writeDevices(next); return d.length !== next.length; }
   info() {
     const live = this.code && this.code.expires > this.now() ? { code: this.code.code, expires: this.code.expires } : null;
-    return { running: !!this.server, port: this.port, fingerprint: this.fp || '', addresses: lanAddresses(), devices: this.devices(), pairing: live, error: this.error };
+    const addresses = lanAddresses();
+    const tsIp = addresses.find((a) => a.tailscale)?.address || (this.ts.ips || []).find((x) => net.isIPv4(x)) || '';
+    return {
+      running: !!this.server, port: this.port, fingerprint: this.fp || '', addresses, devices: this.devices(), pairing: live, error: this.error,
+      refused: this.refused,
+      tailscale: {
+        installed: !!this.ts.installed, running: !!this.ts.running, state: this.ts.state || '', name: this.ts.name || '', ip: tsIp,
+        https: !!this.tsCtx, note: this.tsNote || '',
+        url: this.ts.name ? `https://${this.ts.name}:${this.port}/` : '',
+        ipUrl: tsIp ? `https://${tsIp}:${this.port}/` : '',
+      },
+      pairLinks: live ? this.pairLinksFor(live.code, { tsName: this.ts.name, tsIp, lan: addresses.filter((x) => !x.tailscale).map((x) => x.address) }) : [],
+    };
+  }
+
+  /** Pairing links (with a QR code each) a phone can open or scan: Tailscale name, Tailscale IP, then the LAN. */
+  pairLinksFor(code, { tsName, tsIp, lan }) {
+    const { qrSvg } = require('./qr');
+    const mk = (label, host) => { const url = 'https://' + host + ':' + this.port + '/#pair=' + code; let qr = ''; try { qr = qrSvg(url, 200); } catch { /* too long */ } return { label, url, qr }; };
+    const out = [];
+    if (tsName) out.push(mk('Tailscale name (works from anywhere)', tsName));
+    if (tsIp) out.push(mk('Tailscale IP (works from anywhere)', tsIp));
+    for (const ip of lan.slice(0, 2)) out.push(mk('Same Wi-Fi', ip));
+    return out;
+  }
+
+  /**
+   * Finds this PC's MagicDNS name and, when HTTPS certificates are enabled for the tailnet, gets Tailscale's free
+   * certificate for it ("tailscale cert", run with no window). The certificate and key are cached in the remote
+   * folder and reused until they are within 7 days of expiry. Never signs in or changes Tailscale settings.
+   */
+  async refreshTailscale() {
+    const st = await tailscaleStatus(this.tsRun);
+    this.ts = st;
+    if (!st.running || !st.name) { this.tsCtx = null; this.tsFp = ''; this.tsNote = st.installed ? (st.running ? '' : 'Tailscale is ' + (st.state || 'not signed in') + '.') : 'Tailscale is not installed.'; return; }
+    const certFile = path.join(this.dir, 'tailscale-cert.pem');
+    const keyFile = path.join(this.dir, 'tailscale-key.pem');
+    const load = () => {
+      try {
+        const cert = fs.readFileSync(certFile, 'utf8'), key = fs.readFileSync(keyFile, 'utf8');
+        const x = new crypto.X509Certificate(cert);
+        if (!String(x.subjectAltName || '').includes(st.name)) return null;
+        if (new Date(x.validTo).getTime() - this.now() < 7 * 86400000) return null;
+        return { cert, key, fp: fingerprint(cert) };
+      } catch { return null; }
+    };
+    let c = load();
+    if (!c) {
+      const r = await this.tsRun(['cert', '--cert-file', certFile, '--key-file', keyFile, st.name], 90000);
+      c = load();
+      if (!c) {
+        const msg = (r.err || r.out || '').trim().split('\n').filter(Boolean).pop() || 'no certificate';
+        this.tsNote = 'No Tailscale HTTPS certificate: ' + msg.slice(0, 200);
+        this.tsCtx = null; this.tsFp = '';
+        return;
+      }
+    }
+    try {
+      this.tsCtx = tls.createSecureContext({ key: c.key, cert: c.cert, minVersion: 'TLSv1.2' });
+      this.tsFp = c.fp; this.tsNote = '';
+    } catch (e) { this.tsCtx = null; this.tsFp = ''; this.tsNote = e.message; }
   }
 
   // ---------- HTTP ----------
@@ -180,7 +340,7 @@ class Remote {
     if (req.method === 'POST' && req.headers['x-duet'] !== '1') return this.send(res, 403, { error: 'Forbidden' });
 
     if (p === '/api/pair' && req.method === 'POST') return this.pairRequest(req, res);
-    if (p === '/api/hello') return this.send(res, 200, { duet: 1, name: this.api.name || os.hostname(), fp: this.fp });
+    if (p === '/api/hello') return this.send(res, 200, { duet: 1, name: this.api.name || os.hostname(), fp: this.servedFp(req) });
 
     const dev = this.device(req);
     if (!dev) return this.send(res, 401, { error: 'Not paired' });
@@ -222,7 +382,9 @@ class Remote {
       return this.send(res, 403, { error: this.code ? 'Wrong code.' : 'Wrong code too many times. Make a new one in Duet.' });
     }
     // The app sends proof that the certificate it saw is the one Duet has; a browser can't, and pairs on the code alone.
-    if (b.proof != null && !same(String(b.proof).toLowerCase(), proofFor(c.code, this.fp))) {
+    // Either of Duet's certificates counts: its own, or Tailscale's for the MagicDNS name.
+    const proofOk = b.proof == null || [this.fp, this.tsFp].filter(Boolean).some((f) => same(String(b.proof).toLowerCase(), proofFor(c.code, f)));
+    if (!proofOk) {
       this.code = null;
       return this.send(res, 403, { error: 'The certificate your phone saw is not Duet\'s. Something on the network may be listening in. Pairing stopped.' });
     }
@@ -231,8 +393,17 @@ class Remote {
     const dev = { id: crypto.randomBytes(6).toString('hex'), name: String(b.name || 'Phone').replace(/[^\w .'()-]/g, '').slice(0, 40) || 'Phone', created: t, lastSeen: t, pinned: b.proof != null, hash: sha(token) };
     this.writeDevices([...this.readDevices(), dev]);
     this.log(`remote: paired ${dev.name}`);
-    return this.send(res, 200, { token, deviceId: dev.id, name: this.api.name || os.hostname(), fp: this.fp },
+    return this.send(res, 200, { token, deviceId: dev.id, name: this.api.name || os.hostname(), fp: this.servedFp(req) },
       { 'set-cookie': `duet_device=${token}; Path=/; Max-Age=315360000; Secure; HttpOnly; SameSite=Strict` });
+  }
+
+  /** Fingerprint of the certificate this connection was served: Duet's own, or Tailscale's for the ts.net name. */
+  servedFp(req) {
+    try {
+      const c = req.socket.getCertificate?.();
+      if (c && c.raw && this.tsFp) { const f = crypto.createHash('sha256').update(c.raw).digest('hex'); if (f === this.tsFp) return f; }
+    } catch { /* fall back */ }
+    return this.fp;
   }
 
   static(res, p, sec) {
@@ -249,4 +420,4 @@ class Remote {
   }
 }
 
-module.exports = { Remote, makeCert, fingerprint, proofFor, lanAddresses, DISCOVER };
+module.exports = { Remote, makeCert, fingerprint, proofFor, lanAddresses, DISCOVER, clientAllowed, isTailscaleAddress, tailscaleStatus };

@@ -43,15 +43,23 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: gradle assembleRelease bundleRelease --no-daemon --stacktrace
 
       - name: Name the APK
         run: cp app/build/outputs/apk/release/app-release.apk DuetRemote.apk
+
+      - name: Name the AAB (for Google Play)
+        run: cp app/build/outputs/bundle/release/app-release.aab DuetRemote.aab
 
       - uses: actions/upload-artifact@v4
         with:
           name: DuetRemote-apk
           path: android/DuetRemote.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuetRemote-aab
+          path: android/DuetRemote.aab
 
       # On main: the APK goes to the "Duet Remote (Android)" release, so the phone can download it from GitHub.
       # It is never marked latest, so it does not look like a Duet desktop release.

@@ -57,7 +57,9 @@ function mdFor(key, text) {
 const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const STANDALONE = window.navigator.standalone === true || !!window.matchMedia?.('(display-mode: standalone)').matches;
 const TOUCH = !!window.matchMedia?.('(pointer: coarse)').matches;
+function hideSplash() { const s = $('#splash'); if (s && !s.classList.contains('gone')) { s.classList.add('gone'); setTimeout(() => s.remove(), 300); } }
 function view(name) {
+  hideSplash();
   for (const v of ['pairView', 'offlineView', 'appView']) $(`#${v}`).classList.toggle('hidden', v !== name);
 }
 function showPair() { clearTimeout(state.timer); view('pairView'); $('#iosHint')?.classList.toggle('hidden', !(IS_IOS && !STANDALONE)); }
@@ -236,7 +238,21 @@ $('#pairForm').onsubmit = async (e) => {
   } catch (err) { $('#pairMsg').textContent = err.unpaired ? 'That code was not accepted.' : err.message; }
 };
 
+// A pairing link or QR code from Duet (Settings -> Phone) ends in #pair=CODE: fill the code in and drop it from the address.
+function takePairLink() {
+  const m = /^#pair=([A-Za-z0-9]{8,9})$/.exec(location.hash || '');
+  if (!m) return;
+  $('#pairCode').value = m[1].toUpperCase();
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+}
+
+// Keep the app shell for when the PC can't be reached (see sw.js). Needs a trusted certificate, as with the Tailscale name.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+
 async function start() {
+  takePairLink();
   try { await loadStatus(); } catch (e) {
     if (e.unpaired) return; // the pairing screen is up
     // Can't reach the PC (asleep, Duet closed, another network): say so, with a retry, instead of a blank screen.

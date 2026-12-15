@@ -15,6 +15,13 @@ function rmRender(i) {
     ? `Phone address: ${(i.addresses || []).map((a) => `<code>https://${esc(a.address)}:${i.port}</code> <small>${esc(a.ifname)}</small>`).join(' · ') || 'no network found'}`
       + `<br><small>Certificate fingerprint (the app checks it when it pairs): <code>${esc((i.fingerprint || '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim())}…</code></small>`
     : '';
+  const ts = i.tailscale || {};
+  const tsBox = $('#rmTailscale');
+  if (tsBox) {
+    tsBox.innerHTML = !i.running ? '' : ts.running && ts.name
+      ? `<b>From anywhere (Tailscale):</b> <code>${esc(ts.url)}</code>${ts.ip ? ` or <code>${esc(ts.ipUrl)}</code>` : ''}<br><small>${ts.https ? 'Tailscale HTTPS certificate ready: iPhone Safari trusts the ts.net address with no warning.' : `No Tailscale HTTPS certificate yet${ts.note ? ` (${esc(ts.note)})` : ''}. Turn on HTTPS Certificates in the Tailscale admin console; until then iPhone can use the address, but Safari warns about Duet's own certificate.`}</small>`
+      : `<small>Tailscale: ${esc(ts.installed ? (ts.note || 'not connected') : 'not installed')}. Install Tailscale on this PC and sign in to reach Duet from outside your Wi-Fi (see PHONE-SETUP.md).</small>`;
+  }
   $('#rmPair').disabled = !i.running;
   $('#rmPairNote').textContent = i.running ? '' : 'Turn remote control on first.';
   const c = i.pairing;
@@ -22,6 +29,16 @@ function rmRender(i) {
   if (c) {
     const left = Math.max(0, Math.round((c.expires - Date.now()) / 1000));
     $('#rmCode').innerHTML = `<div class="rm-big">${esc(c.code.slice(0, 4))} ${esc(c.code.slice(4))}</div><small>Type this code in the Duet Remote app (or the phone page). It works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} more.</small>`;
+  }
+  const qrBox = $('#rmQr');
+  if (qrBox) {
+    const links = c ? (i.pairLinks || []) : [];
+    qrBox.classList.toggle('hidden', !links.length);
+    const key = links.map((l) => l.url).join('|');
+    if (qrBox.dataset.key !== key) {
+      qrBox.dataset.key = key;
+      qrBox.innerHTML = links.map((l) => `<figure>${l.qr || ''}<figcaption><b>${esc(l.label)}</b><br><code>${esc(l.url)}</code></figcaption></figure>`).join('');
+    }
   }
   const d = i.devices || [];
   $('#rmDevices').innerHTML = d.length

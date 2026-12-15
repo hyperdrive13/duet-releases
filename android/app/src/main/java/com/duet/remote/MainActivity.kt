@@ -30,7 +30,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import javax.crypto.Mac
@@ -62,6 +64,58 @@ class MainActivity : Activity() {
         window.statusBarColor = panel
         window.navigationBarColor = panel
         if (prefs.getString("token", null) != null) showWeb() else showPair(null)
+        handleLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    // ---------------------------------------------------------------- pairing links and QR codes
+    private var pending: Link? = null
+    private data class Link(val host: String, val port: Int, val code: String)
+
+    /**
+     * A link or QR code from Duet (Settings → Phone): https://host:port/#pair=CODE, or duetremote://pair?host=…&port=…&code=…
+     * It only fills in the address and code. Pairing still happens when you press Pair, and the certificate is still checked.
+     */
+    private fun parseLink(raw: String?): Link? {
+        val t = raw?.trim() ?: return null
+        return try {
+            val u = URI(t)
+            val scheme = u.scheme?.lowercase() ?: return null
+            if (scheme == "duetremote") {
+                val q = (u.rawQuery ?: "").split('&').mapNotNull { kv -> val i = kv.indexOf('='); if (i <= 0) null else kv.substring(0, i) to java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8") }.toMap()
+                val h = q["host"]?.trim().orEmpty()
+                if (h.isEmpty()) null else Link(h, q["port"]?.toIntOrNull() ?: 8766, clean(q["code"]))
+            } else if (scheme == "https") {
+                val h = (u.host ?: return null).removePrefix("[").removeSuffix("]")
+                val code = Regex("pair=([A-Za-z0-9]+)").find(u.rawFragment ?: "")?.groupValues?.get(1) ?: ""
+                Link(h, if (u.port > 0) u.port else 8766, clean(code))
+            } else null
+        } catch (_: Exception) { null }
+    }
+
+    private fun clean(c: String?) = (c ?: "").uppercase().filter { it.isLetterOrDigit() }
+
+    private fun handleLink(intent: Intent?) {
+        val link = parseLink(intent?.dataString) ?: return
+        if (prefs.getString("token", null) != null && prefs.getString("host", "") == link.host) return // already paired with this PC
+        pending = link
+        if (prefs.getString("token", null) != null) forgetPc(null) else showPair(null)
+    }
+
+    /** "https://host:port/…", "host:port" or "host" typed or pasted into the address box. */
+    private fun parseAddress(raw: String, defaultPort: Int): Pair<String, Int> {
+        val t = raw.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').substringBefore('#')
+        if (t.startsWith("[")) { // [IPv6]:port
+            val h = t.substringAfter('[').substringBefore(']')
+            val p = t.substringAfter(']', "").removePrefix(":").toIntOrNull() ?: defaultPort
+            return h to p
+        }
+        if (t.count { it == ':' } == 1) return t.substringBefore(':') to (t.substringAfter(':').toIntOrNull() ?: defaultPort)
+        return t to defaultPort
     }
 
     // ---------------------------------------------------------------- pairing screen
@@ -84,11 +138,12 @@ class MainActivity : Activity() {
 
     private fun showPair(message: String?) {
         web?.destroy(); web = null
+        val pre = pending
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(36), dp(22), dp(22)); setBackgroundColor(bg) }
         val gap = { v: View -> col.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }) }
 
         gap(label("Duet Remote", 26f, fg, true))
-        gap(label("On your PC, open Duet → Settings → Phone, turn on remote control and press \"Pair a phone\". Your phone and the PC must be on the same Wi-Fi."))
+        gap(label("On your PC, open Duet → Settings → Phone, turn on remote control and press \"Pair a phone\". On the same Wi-Fi, tap Find. From anywhere, type your PC's Tailscale address (100.x.y.z or name.ts.net), or use a pairing link or QR code from Duet."))
 
         val status = label(message ?: "", 15f, if (message != null) Color.parseColor("#EF6B6B") else dim)
         val host = field("PC address, e.g. 192.168.1.20", prefs.getString("host", "") ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -108,6 +163,13 @@ class MainActivity : Activity() {
             }.start()
         })
         gap(found)
+        gap(button("Paste a pairing link or QR text", primary = false) {
+            val clip = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+            val txt = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            val link = parseLink(txt)
+            if (link == null) { status.text = "The clipboard has no Duet pairing link. Copy the link under the QR code in Duet → Settings → Phone."; status.setTextColor(Color.parseColor("#EF6B6B")) }
+            else { pending = link; showPair(null) }
+        })
         gap(host)
         gap(port)
         val code = field("Pairing code", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
@@ -117,8 +179,7 @@ class MainActivity : Activity() {
         val name = field("This phone's name", Build.MODEL ?: "Phone")
         gap(name)
         gap(button("Pair") {
-            val h = host.text.toString().trim().removePrefix("https://").substringBefore('/').substringBefore(':')
-            val p = port.text.toString().toIntOrNull() ?: 8766
+            val (h, p) = parseAddress(host.text.toString(), port.text.toString().toIntOrNull() ?: 8766)
             val c = code.text.toString().uppercase().filter { it.isLetterOrDigit() }
             if (h.isEmpty() || c.length != 8) { status.text = "Type the PC address and the 8-character code."; status.setTextColor(Color.parseColor("#EF6B6B")); return@button }
             status.text = "Pairing…"; status.setTextColor(dim)
@@ -128,6 +189,12 @@ class MainActivity : Activity() {
             }.start()
         })
         gap(status)
+        if (pre != null) {
+            host.setText(pre.host); port.setText(pre.port.toString())
+            if (pre.code.isNotEmpty()) code.setText(pre.code)
+            status.text = "Filled in from the pairing link. Check it and tap Pair."; status.setTextColor(dim)
+            pending = null
+        }
         setContentView(ScrollView(this).apply { setBackgroundColor(bg); isFillViewport = true; addView(col) })
     }
 
@@ -180,13 +247,13 @@ class MainActivity : Activity() {
         return try {
             val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf(recorder), null) }
             // The first request only learns the certificate; the code is sent once we can prove which certificate we saw.
-            val hello = URL("https://$host:$port/api/hello").openConnection() as HttpsURLConnection
+            val hello = URL("https://${urlHost(host)}:$port/api/hello").openConnection() as HttpsURLConnection
             hello.sslSocketFactory = ctx.socketFactory
             hello.setHostnameVerifier { _, _ -> true }
             hello.connectTimeout = 5000; hello.readTimeout = 5000
             hello.inputStream.use { it.readBytes() }
             val fp = seen ?: return "Duet did not show a certificate."
-            val c = URL("https://$host:$port/api/pair").openConnection() as HttpsURLConnection
+            val c = URL("https://${urlHost(host)}:$port/api/pair").openConnection() as HttpsURLConnection
             c.sslSocketFactory = ctx.socketFactory
             c.setHostnameVerifier { _, _ -> true }
             c.connectTimeout = 5000; c.readTimeout = 10000
@@ -209,7 +276,27 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- the Duet page
-    private fun base() = "https://${prefs.getString("host", "")}:${prefs.getInt("port", 8766)}"
+    /** IPv6 addresses need brackets in a URL. */
+    private fun urlHost(h: String) = if (h.contains(":") && !h.startsWith("[")) "[$h]" else h
+
+    private fun base() = "https://${urlHost(prefs.getString("host", "") ?: "")}:${prefs.getInt("port", 8766)}"
+
+    /** True when the chain is signed by a certificate authority Android trusts (e.g. Tailscale's Let's Encrypt certificate). */
+    private fun systemTrusted(chain: Array<X509Certificate>?): Boolean = try {
+        if (chain == null || chain.isEmpty()) false else {
+            val ks = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+            val anchors = ks.aliases().toList().mapNotNull { (ks.getCertificate(it) as? X509Certificate)?.subjectX500Principal?.name to ks.getCertificate(it) }
+            val top = chain.last()
+            anchors.any { (name, c) -> name == top.issuerX500Principal.name && runCatching { top.verify((c as X509Certificate).publicKey) }.isSuccess } ||
+                anchors.any { (_, c) -> (c as X509Certificate).subjectX500Principal == chain[0].issuerX500Principal && runCatching { chain[0].verify(c.publicKey) }.isSuccess }
+        }
+    } catch (_: Exception) { false }
+
+    private fun hostMatches(cert: X509Certificate?, host: String?): Boolean {
+        if (cert == null || host == null) return false
+        val names = try { cert.subjectAlternativeNames?.mapNotNull { it.getOrNull(1) as? String } ?: emptyList() } catch (_: Exception) { emptyList() }
+        return names.any { it.equals(host, ignoreCase = true) }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun showWeb() {
@@ -233,7 +320,14 @@ class MainActivity : Activity() {
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 val cert = error.certificate.x509Certificate
                 val host = Uri.parse(error.url).host
-                if (cert != null && host == prefs.getString("host", "") && sha256(cert.encoded) == pinned) handler.proceed()
+                // Duet's own certificate: must be the one recorded at pairing (pinned).
+                // Tailscale's public certificate for the ts.net name: accepted when Android trusts it and it names this host.
+                // It is renewed every few months, so it can't be pinned; its trust comes from the public authority.
+                val pinnedOk = cert != null && host == prefs.getString("host", "") && sha256(cert.encoded) == pinned
+                val tailscaleOk = host == prefs.getString("host", "") && host?.endsWith(".ts.net") == true &&
+                    error.primaryError != SslError.SSL_DATE_INVALID && error.primaryError != SslError.SSL_NOTYETVALID &&
+                    hostMatches(cert, host) && systemTrusted(error.certificate.x509Certificate?.let { arrayOf(it) })
+                if (pinnedOk || tailscaleOk) handler.proceed()
                 else { handler.cancel(); runOnUiThread { forgetPc("Duet's certificate is not the one this phone paired with. Pair again (if you reinstalled Duet or cleared its data, that is expected).") } }
             }
 
@@ -259,7 +353,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(48), dp(22), dp(22)); setBackgroundColor(bg) }
         val add = { v: View -> col.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }) }
         add(label("Can't reach ${prefs.getString("pcName", "Duet")}", 22f, fg, true))
-        add(label("Check that Duet is running with remote control on, and that this phone is on the same Wi-Fi (or VPN)."))
+        add(label("Check that Duet is running with remote control on, and that this phone is on the same Wi-Fi or connected to Tailscale. If your PC's address changed, type the new one below; the certificate check stays in place."))
         val status = label("")
         add(button("Try again") { showWeb() })
         add(button("Look for it on this Wi-Fi", primary = false) {
@@ -272,6 +366,12 @@ class MainActivity : Activity() {
                     else status.text = "Not found on this network."
                 }
             }.start()
+        })
+        val newHost = field("PC address, e.g. 100.x.y.z or name.ts.net", prefs.getString("host", "") ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        add(newHost)
+        add(button("Use this address", primary = false) {
+            val (h, p) = parseAddress(newHost.text.toString(), prefs.getInt("port", 8766))
+            if (h.isNotEmpty()) { prefs.edit().putString("host", h).putInt("port", p).apply(); showWeb() }
         })
         add(button("Pair with a different PC", primary = false) { forgetPc(null) })
         add(status)

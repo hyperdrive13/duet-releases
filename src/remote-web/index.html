@@ -7,6 +7,7 @@
   <title>Duet Remote</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <!-- iPhone / iPad: Share → Add to Home Screen opens it full screen like an app, with this icon and name. -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -14,9 +15,21 @@
   <meta name="apple-mobile-web-app-title" content="Duet" />
   <meta name="format-detection" content="telephone=no" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <!-- iPhone launch screens (shown while the home-screen app starts), matched by screen size. -->
+  <link rel="apple-touch-startup-image" href="splash/splash-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1125x2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
+  <link rel="apple-touch-startup-image" href="splash/splash-1320x2868.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" />
   <link rel="stylesheet" href="app.css" />
 </head>
 <body>
+  <!-- Splash: the logo on Duet's dark background until the first answer from the PC (removed by app.js). -->
+  <div id="splash" class="splash" aria-hidden="true"><img src="icon.svg" alt="" /><b>Duet</b></div>
   <main id="pairView" class="pair hidden">
     <img src="icon.svg" alt="" class="logo" />
     <h1>Duet Remote</h1>
@@ -27,13 +40,13 @@
       <button type="submit">Pair</button>
     </form>
     <p id="pairMsg" class="msg"></p>
-    <p id="iosHint" class="msg ios-hint hidden">On iPhone, <b>before pairing</b>: tap <b>Share</b> → <b>Add to Home Screen</b>, open Duet from that icon, and pair there (the home-screen app keeps its own sign-in, separate from Safari). Safari may warn about Duet's own certificate (it is made on your PC, not by a public authority): <b>Show Details → visit this website</b>. Tip: give your PC a fixed address on your router, so the icon keeps working.</p>
+    <p id="iosHint" class="msg ios-hint hidden">On iPhone, <b>before pairing</b>: tap <b>Share</b> → <b>Add to Home Screen</b>, open Duet from that icon, and pair there (the home-screen app keeps its own sign-in, separate from Safari). For use away from home, open Duet by its Tailscale name (<b>https://…ts.net:8766</b>), which has a trusted certificate, so no warning appears. If you opened it by IP address, Safari may warn about Duet's own certificate: <b>Show Details → visit this website</b>.</p>
   </main>
 
   <main id="offlineView" class="pair hidden">
     <img src="icon.svg" alt="" class="logo" />
     <h1>Can't reach your PC</h1>
-    <p id="offlineMsg">Duet on your PC isn't answering. Check that the PC is on, Duet is running, and this phone is on the same network.</p>
+    <p id="offlineMsg">Duet on your PC isn't answering. Check that the PC is on, Duet is running, and this phone is on the same Wi-Fi or connected to Tailscale.</p>
     <form><button id="retryBtn" type="button">Try again</button></form>
   </main>
 

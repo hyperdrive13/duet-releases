@@ -10,12 +10,12 @@ val releaseKey = rootProject.file("release.jks")
 
 android {
     namespace = "com.duet.remote"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.duet.remote"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 36
         versionCode = run
         versionName = "1.0.$run"
     }
