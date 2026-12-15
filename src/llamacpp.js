@@ -536,7 +536,7 @@ class LlamaCpp {
 
   async start(model, sig) {
     this.stopRequested = false;
-    const port = Number(this.s().llamaPort) || await freePort(8079);
+    const port = await chosenPort(this.s().llamaPort);
     const args = await this.args(model, port);
     const before = (await this.gpuUsedMiB()).used;
     if (this.stopRequested) throw new LlamaError('Stopped.', { hint: 'aborted' });
@@ -927,6 +927,13 @@ function splitArgs(s) {
   return (String(s || '').match(/"[^"]*"|\S+/g) || []).map((x) => x.replace(/^"|"$/g, ''));
 }
 function logTail(file, n) { try { return fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(-n).join('\n'); } catch { return ''; } }
+/** The port llama-server starts on: the user's llamaPort, unless it is 8080 or 8190-8195 (the original Duet's and
+ * other local engines' ports), in which case, as for 0, the first free port from 8079. */
+async function chosenPort(setting) {
+  const n = Number(setting) || 0;
+  if (n && !(n === 8080 || (n >= 8190 && n <= 8195))) return n;
+  return freePort(8079);
+}
 function freePort(start) {
   return new Promise((resolve) => {
     const tryPort = (p) => {
@@ -940,4 +947,4 @@ function freePort(start) {
   });
 }
 
-module.exports = { LlamaCpp, LlamaError, readGguf, ggufInfo, scanOllama, scanGgufDir, parseRepo, quantOf, splitArgs, download, freePort };
+module.exports = { LlamaCpp, LlamaError, readGguf, ggufInfo, scanOllama, scanGgufDir, parseRepo, quantOf, splitArgs, download, freePort, chosenPort };
