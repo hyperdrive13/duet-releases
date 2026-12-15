@@ -48,6 +48,6 @@ Not implemented: it touches the chat store, memory, the desktop UI and backups, 
 - When on, Duet accepts internet clients too, tries NAT-PMP then UPnP to forward its TCP port, renews the mapping,
   and removes it when turned off or on quit. If both fail, it shows manual port-forward instructions.
 - UDP discovery still answers only the local network and Tailscale.
-- Android pins Duet's own certificate on every address. iPhone Safari warns about Duet's own certificate when the
+- Android pins Duet's own certificate on every address. On a ts.net name, another certificate is accepted only if Android trusts its chain, it is valid, and it names that host. iPhone Safari warns about Duet's own certificate when the
   address is an IP or the outside address; the user can continue via Show Details. Safari does not pin it.
-- Not included: cloud relays, paid dynamic DNS, or automatic firewall changes.
+- Not included: cloud relays, paid dynamic DNS. Duet does add and remove one scoped Windows Firewall rule for its own program and phone port while outside access is on.

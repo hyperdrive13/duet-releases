@@ -29,8 +29,8 @@ By default the phone server only answers this PC, your home network and Tailscal
 5. Several PCs can be saved. Press Back from the chat page, or open **My PCs and settings** in the chat menu,
    to switch PCs, add addresses, or unpair a PC.
 
-Scanning a QR code with the phone's camera opens the link in the browser. To use it in the app, copy the
-link text shown under the QR code in Duet and paste it in the app. Opening a `duetremote://pair` link opens the app.
+In the app, tap **Scan QR code** and point the camera at a QR code in Duet → Settings → Phone.
+The app asks for the camera only when you scan. You can also copy the link under the QR code and paste it.
 
 ## 3. Away from home without Tailscale (outside access)
 
@@ -53,7 +53,7 @@ Limits and safety:
   5 minutes, 5 tries), and after 10 failed codes or bad tokens from one address, that address is locked out
   for 5 minutes, doubling with each further lockout up to 1 hour.
 - A paired phone can do what you can do in Duet's chat window, including the local model's tools. Pair only your own devices.
-- Windows Firewall must allow Duet on the network the connection arrives on.
+- Windows Firewall: when outside access is turned on, Duet adds one inbound rule for its own program and phone port, and removes it when outside access is turned off. If Windows refuses (administrator rights are needed), Duet shows the command to add the rule.
 
 ## 4. iPhone (Duet's web app on the home screen, no Apple fee)
 

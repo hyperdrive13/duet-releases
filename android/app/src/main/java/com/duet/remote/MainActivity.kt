@@ -2,6 +2,7 @@ package com.duet.remote
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -53,7 +54,7 @@ import javax.net.ssl.X509TrustManager
  * proves it to Duet (HMAC of the fingerprint, keyed with the one-time code), so a machine in the middle can't pair in
  * Duet's place. From then on only that certificate is accepted (pinned), on every address of that PC.
  */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private val bg = Color.parseColor("#14171B")
     private val panel = Color.parseColor("#1C2026")
     private val fg = Color.parseColor("#E6E8EB")
@@ -120,6 +121,27 @@ class MainActivity : Activity() {
         val i = pcs.indexOfFirst { it.id == pc.id }
         if (i >= 0) pcs[i] = pc else pcs.add(pc)
         savePcs(pcs)
+    }
+
+    // In-app QR scanner (zxing-android-embedded, no Google Play services). The camera permission is requested by the
+    // scanner only when the user taps "Scan QR code".
+    private val scanQr = registerForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
+        val text = result.contents
+        if (text != null) {
+            val link = parseLink(text)
+            if (link != null) { pending = link; showPair(null) }
+            else showPair("That QR code is not a Duet pairing code.")
+        } else if (loadPcs().isEmpty() || pending != null) showPair(null)
+    }
+
+    private fun startScan() {
+        try {
+            scanQr.launch(com.journeyapps.barcodescanner.ScanOptions()
+                .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                .setPrompt("Point the camera at the QR code in Duet → Settings → Phone")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false))
+        } catch (e: Exception) { showPair("Could not open the camera (" + e.javaClass.simpleName + "). Paste the pairing link instead.") }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -229,6 +251,7 @@ class MainActivity : Activity() {
             }.start()
         })
         col.gap(found)
+        col.gap(button("Scan QR code", primary = false) { startScan() })
         col.gap(button("Paste a pairing link or QR text", primary = false) {
             val clip = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
             val txt = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
@@ -362,11 +385,15 @@ class MainActivity : Activity() {
     private fun urlHost(h: String) = if (h.contains(":") && !h.startsWith("[")) "[$h]" else h
     private fun base(a: Addr) = "https://" + urlHost(a.host) + ":" + a.port
 
-    private class Seen { @Volatile var fp: String? = null }
+    private class Seen {
+        @Volatile var fp: String? = null
+        @Volatile var chain: Array<X509Certificate>? = null
+        @Volatile var authType: String = "RSA"
+    }
 
     private fun recorder(seen: Seen) = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) { seen.fp = sha256(chain[0].encoded) }
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) { seen.fp = sha256(chain[0].encoded); seen.chain = chain; seen.authType = authType }
         override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
     }
 
@@ -451,9 +478,9 @@ class MainActivity : Activity() {
                     val c = open(a, "/api/hello", seen)
                     c.connectTimeout = 3500; c.readTimeout = 3500
                     c.inputStream.use { it.readBytes() }
-                    // Duet's own certificate is pinned. A Tailscale ts.net name may serve Tailscale's certificate instead,
-                    // which changes when renewed; that case is checked in the web view, so accept it here and let the page decide.
-                    if (seen.fp == pc.fp || a.host.endsWith(".ts.net")) { hit = i; break } else mismatch = true
+                    // Duet's own certificate must be the pinned one. Only for a ts.net name, Tailscale's public certificate is
+                    // accepted instead, and only if the system trusts its chain, it is valid now, and it names this host.
+                    if (CertCheck.accept(seen.fp, pc.fp, a.host, seen.fp != pc.fp && publicCertOk(a.host, seen))) { hit = i; break } else mismatch = true
                 } catch (_: Exception) { /* try the next address */ }
             }
             runOnUiThread {
@@ -462,6 +489,20 @@ class MainActivity : Activity() {
                 else showOffline(pc, if (mismatch) "An address answered with a different certificate than the one saved for this PC, so it was not used." else null)
             }
         }.start()
+    }
+
+    /** A ts.net name served a certificate other than the pinned one: it must be publicly trusted, valid, and name the host. */
+    private fun publicCertOk(host: String, seen: Seen): Boolean {
+        val chain = seen.chain ?: return false
+        if (!host.endsWith(".ts.net")) return false
+        return try {
+            for (c in chain) c.checkValidity()
+            val tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+            tmf.init(null as java.security.KeyStore?)
+            val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull() ?: return false
+            tm.checkServerTrusted(chain, seen.authType)
+            hostMatches(chain[0], host)
+        } catch (_: Exception) { false }
     }
 
     /** True when the chain is signed by a certificate authority Android trusts (e.g. Tailscale's certificate). */

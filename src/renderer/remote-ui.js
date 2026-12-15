@@ -37,6 +37,10 @@ function rmRender(i) {
         : `Outside access is on. ${esc(o.note || '')} ${esc(o.manual || '')}`;
       if (o.url) t += `<br>From outside, phones use <code>${esc(o.url)}</code>`;
       else t += '<br>Enter the outside address above (your public IP, or a dynamic-DNS hostname) so Duet can show it and make a QR code for it.';
+      const fw = o.firewall || {};
+      if (fw.pending) t += '<br>Windows Firewall: adding the rule for this port…';
+      else if (fw.ok) t += '<br>Windows Firewall: rule "' + esc(fw.rule) + '" allows this port for Duet.';
+      else if (fw.note) t += '<br>Windows Firewall: the rule could not be added. ' + esc(fw.note) + ' ' + esc(fw.manual || '');
       if (o.privateExternal) t += '<br>The routers external address is private or shared (carrier-grade NAT or a second router), so a port forward on this router may not be reachable from the internet. Tailscale avoids this.';
       t += `<br><small>Duet's own certificate is used from outside; the Android app accepts only the certificate it pinned when pairing. iPhone Safari will warn about it: tap Show Details → visit this website. Pairing codes and device tokens are protected by a lockout after repeated failures.</small>`;
     }

@@ -51,7 +51,7 @@ function req(port, method, p, { body, token, cookie, headers = {} } = {}) {
     stop: async (id) => { stopped.push(id); return true; },
     powerOn: async () => { powered++; return true; },
   };
-  const r = new Remote({ dir, port: 0, api, now: () => t, discovery: false, tailscale: false });
+  const r = new Remote({ firewall: null, dir, port: 0, api, now: () => t, discovery: false, tailscale: false });
   await r.start();
   const port = r.info().port;
   ok(r.info().running && port > 0, 'it starts on a port');
@@ -118,13 +118,13 @@ function req(port, method, p, { body, token, cookie, headers = {} } = {}) {
 
   // ---- the certificate survives a restart, so the phone's pin still matches ----
   await r.stop();
-  const r2 = new Remote({ dir, port: 0, api, discovery: false, tailscale: false });
+  const r2 = new Remote({ firewall: null, dir, port: 0, api, discovery: false, tailscale: false });
   await r2.start();
   ok(r2.info().fingerprint === fp, 'same certificate after a restart');
   await r2.stop();
 
   // ---- discovery ----
-  const r3 = new Remote({ dir, port: 18866, api, discovery: true, tailscale: false });
+  const r3 = new Remote({ firewall: null, dir, port: 18866, api, discovery: true, tailscale: false });
   await r3.start();
   const found = await new Promise((resolve) => {
     const s = dgram.createSocket('udp4');

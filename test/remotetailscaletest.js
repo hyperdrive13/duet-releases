@@ -59,7 +59,7 @@ function req(port, method, p, { body, token, servername } = {}) {
     }
     return { code: 1, out: '', err: 'unexpected' };
   };
-  const r = new Remote({ dir, port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
+  const r = new Remote({ firewall: null, dir, port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
   r.requestCert = true; // the opt-in path; by default Duet never runs 'tailscale cert'
   await r.start();
   await r.refreshTailscale();
@@ -70,7 +70,7 @@ function req(port, method, p, { body, token, servername } = {}) {
   ok(calls.some((c) => c.startsWith('cert --cert-file')), 'the certificate is requested with "tailscale cert"');
   {
     const before = calls.length;
-    const rd = new Remote({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-nocert-')), port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
+    const rd = new Remote({ firewall: null, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-nocert-')), port: 0, api, discovery: false, tailscaleRun: fakeTs, mapper: noMap });
     await rd.refreshTailscale();
     ok(!calls.slice(before).some((c) => c.startsWith('cert')) && !rd.info().tailscale.https, 'by default Duet does not run tailscale cert (no change to Tailscale) and uses its own certificate');
   }
@@ -109,7 +109,7 @@ function req(port, method, p, { body, token, servername } = {}) {
   const noCert = async (args) => args[0] === 'status'
     ? { code: 0, out: JSON.stringify({ BackendState: 'Running', Self: { DNSName: name + '.', TailscaleIPs: ['100.100.1.2'] } }), err: '' }
     : { code: 1, out: '', err: '500 Internal Server Error: your Tailscale account does not support getting TLS certs' };
-  const r2 = new Remote({ dir: dir2, port: 0, api, discovery: false, tailscaleRun: noCert });
+  const r2 = new Remote({ firewall: null, dir: dir2, port: 0, api, discovery: false, tailscaleRun: noCert });
   await r2.start();
   await r2.refreshTailscale();
   const i2 = r2.info();
@@ -120,7 +120,7 @@ function req(port, method, p, { body, token, servername } = {}) {
   // ---- cached certificate is reused, tailscale cert not called again ----
   let certCalls = 0;
   const counting = async (a) => { if (a[0] === 'cert') certCalls++; return fakeTs(a); };
-  const r3 = new Remote({ dir, port: 0, api, discovery: false, tailscaleRun: counting });
+  const r3 = new Remote({ firewall: null, dir, port: 0, api, discovery: false, tailscaleRun: counting });
   await r3.start(); await r3.refreshTailscale();
   ok(certCalls === 0 && r3.info().tailscale.https, 'a cached certificate that is still valid is reused');
   await r3.stop();
@@ -142,7 +142,7 @@ function req(port, method, p, { body, token, servername } = {}) {
   // ---- a shared tailnet: being on the Tailscale network (or arriving over the ts.net name) gives no access by itself ----
   {
     const dirS = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-remote-shared-'));
-    const rs = new Remote({ dir: dirS, port: 0, api, discovery: false, tailscaleRun: fakeTs });
+    const rs = new Remote({ firewall: null, dir: dirS, port: 0, api, discovery: false, tailscaleRun: fakeTs });
     await rs.start(); await rs.refreshTailscale();
     const seenFrom = [];
     rs.server.on('secureConnection', (s) => seenFrom.push(String(s.remoteAddress || '').replace(/^::ffff:/, '')));

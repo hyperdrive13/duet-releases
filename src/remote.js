@@ -162,6 +162,10 @@ class Remote {
     this.outsideHost = String(opts.outsideHost || '').trim();
     this.mapper = opts.mapper || require('./portmap');
     this.mapping = null; this.mapTimer = null; this.mappingBusy = false;
+    // Windows Firewall rule for the phone port, added only while outside access is on (tests pass a fake).
+    this.firewall = opts.firewall === undefined ? require('./firewall') : opts.firewall;
+    this.firewallProgram = opts.firewallProgram || process.execPath;
+    this.fw = null; this.fwPort = null;
     // Failed pairing codes and bad device tokens, per client address, for lockout.
     this.bad = new Map();
   }
@@ -171,13 +175,32 @@ class Remote {
     on = !!on;
     if (on === this.outside) return;
     this.outside = on;
+    if (!on) { this.closeFirewall().catch(() => {}); }
     if (!this.server) return;
     if (on) this.openOutside().catch(() => {});
     else this.closeOutside().catch(() => {});
   }
 
+  async openFirewall() {
+    if (!this.firewall || !this.server || !this.outside) return;
+    const port = this.port;
+    const r = await this.firewall.addRule(port, this.firewallProgram);
+    if (!this.outside || !this.server) { if (r.ok) await this.firewall.removeRule(port); return; }
+    this.fw = r; this.fwPort = port;
+    this.log(r.ok ? 'remote: outside access, firewall rule in place for port ' + port : 'remote: outside access, firewall rule not added: ' + r.note);
+  }
+
+  async closeFirewall() {
+    const port = this.fwPort ?? this.port;
+    this.fw = null; this.fwPort = null;
+    if (!this.firewall) return;
+    const r = await this.firewall.removeRule(port);
+    if (!r.ok) this.log('remote: could not remove the firewall rule for port ' + port + ': ' + r.note);
+  }
+
   async openOutside() {
     if (this.mappingBusy || !this.server) return;
+    this.openFirewall().catch(() => {});
     this.mappingBusy = true;
     try {
       const m = await this.mapper.mapPort(this.port);
@@ -195,6 +218,7 @@ class Remote {
     clearTimeout(this.mapTimer); this.mapTimer = null;
     const m = this.mapping; this.mapping = null;
     if (m?.ok) { await this.mapper.unmapPort(m); this.log('remote: outside access off, router port mapping removed'); }
+    await this.closeFirewall();
   }
 
   // ---------- lockout ----------
@@ -331,6 +355,11 @@ class Remote {
       note: this.outside && m && !m.ok ? m.note : '',
       manual: this.outside && m && !m.ok ? `On your router, forward external TCP port ${this.port} to ${lan || 'this PC'}:${this.port}. Then enter the PC's public IP address, or a free dynamic-DNS hostname that points to it, as the outside address.` : '',
       fingerprint: this.fp || '',
+      firewall: this.outside ? {
+        ok: !!this.fw?.ok, pending: !this.fw, rule: this.firewall ? this.firewall.ruleName(this.port) : '',
+        note: this.fw && !this.fw.ok ? this.fw.note : '',
+        manual: this.fw && !this.fw.ok ? 'Allow Duet Matrix through Windows Firewall for TCP port ' + this.port + ': open Windows Security → Firewall & network protection → Allow an app through firewall, or run as Administrator: netsh advfirewall firewall add rule name="Duet Matrix phone access (' + this.port + ')" dir=in action=allow protocol=TCP localport=' + this.port : '',
+      } : { ok: false, pending: false, rule: '', note: '', manual: '' },
     };
   }
 

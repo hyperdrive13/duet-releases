@@ -45,7 +45,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-outside-'));
     mapPort: async (port) => { calls.push('map ' + port); return { ok: true, method: 'UPnP', externalPort: port, externalIp: '203.0.113.50', lifetime: 3600, localIp: '192.168.1.20' }; },
     unmapPort: async (m) => { calls.push('unmap ' + m.externalPort); },
   };
-  const r = new Remote({ dir: tmp(), port: 0, api, discovery: false, tailscaleRun: noTs, mapper: fakeMapper });
+  const r = new Remote({ firewall: null, dir: tmp(), port: 0, api, discovery: false, tailscaleRun: noTs, mapper: fakeMapper });
   await r.start();
   ok(!r.info().outside.enabled && calls.length === 0, 'outside access is off by default and the router is not asked');
   r.setOutside(true, '');
@@ -78,7 +78,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-outside-'));
 
   // ---- router refuses: manual instructions ----
   const refusing = { isPrivate: portmap.isPrivate, mapPort: async () => ({ ok: false, localIp: '192.168.1.20', note: 'The router did not accept an automatic port mapping (NAT-PMP and UPnP).' }), unmapPort: async () => {} };
-  const r2 = new Remote({ dir: tmp(), port: 0, api, discovery: false, tailscaleRun: noTs, mapper: refusing, outside: true });
+  const r2 = new Remote({ firewall: null, dir: tmp(), port: 0, api, discovery: false, tailscaleRun: noTs, mapper: refusing, outside: true });
   await r2.start();
   await new Promise((res) => setTimeout(res, 50));
   const o2 = r2.info().outside;
