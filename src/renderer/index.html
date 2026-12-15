@@ -78,7 +78,7 @@
       <div class="chat-filter hidden" id="chatFilter"></div>
       <div class="chat-tabs" id="chatTabs" role="tablist" aria-label="Chat lists">
         <button type="button" class="chat-tab on" role="tab" data-tab="chats" aria-selected="true" title="Your chats">Chats</button>
-        <button type="button" class="chat-tab" role="tab" data-tab="self" aria-selected="false" title="Duet's own background Self-evolution runs and reviews, kept out of your chats">Self-evolution <i class="chat-tab-n" id="chatTabSelfN"></i></button>
+        <button type="button" class="chat-tab" role="tab" data-tab="self" aria-selected="false" title="What your model runs by itself: Self-evolution runs and reviews, and its objectives. Kept out of your chats.">Self-evolution <i class="chat-tab-n" id="chatTabSelfN"></i></button>
       </div>
       <div class="section-label cf-label"><span id="chatListLabel">Chats</span><span class="cf-actions"><button type="button" class="ghost-link hidden" id="chatDelShown">Delete shown</button><button type="button" class="ghost-link" id="newFolder" title="New folder for a project. Drag chats onto it, or right-click a chat.">+ Folder</button></span></div>
       <nav class="chat-list" id="chatList"></nav>
@@ -115,7 +115,7 @@
         </div>
         <div class="activity" id="activity" aria-live="polite"></div>
         <div class="admin-badge hidden" id="adminBadge" title="Duet is running as Administrator: commands the local model runs have full Administrator rights.">
-          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.3 2.6 3.2v4.1c0 3.3 2.3 6.1 5.4 7.4 3.1-1.3 5.4-4.1 5.4-7.4V3.2z" fill="currentColor"/></svg><span>Administrator</span>
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.3 2.6 3.2v4.1c0 3.3 2.3 6.1 5.4 7.4 3.1-1.3 5.4-4.1 5.4-7.4V3.2z" fill="currentColor"/></svg><span>Admin</span>
         </div>
       </header>
 
@@ -944,7 +944,7 @@
           <label><input type="radio" name="localTools" value="ask" /> <span><b>Ask before each command</b><small>Same tools, but you approve every command in the chat before it runs.</small></span></label>
           <label><input type="radio" name="localTools" value="off" /> <span><b>No tools</b><small>The local model only chats.</small></span></label>
         </div>
-        <p class="pane-note">Administrator rights: open Duet with the <b>Duet (Administrator)</b> shortcut on your desktop. Windows asks you to approve it, and in that window the local model's commands run elevated.</p>
+        <p class="pane-note" id="adminNote">Administrator rights: open Duet with the <b>Duet (Administrator)</b> shortcut on your desktop, or set Duet Matrix.exe to always run as administrator (Properties → Compatibility). Windows asks you to approve it, and then the local model's commands run elevated.</p>
       </section>
     </div>
   </dialog>

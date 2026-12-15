@@ -283,11 +283,19 @@ function runTeachers() {
     const name = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' }[m];
     return {
       id: m, name,
+      // A review takes minutes: 30 at most (Codex once ran 90 min until the watchdog's cap). The error keeps the
+      // CLI's own last line, so "Claude CLI failed." says why.
       ask: async (prompt) => {
+        const limit = AbortSignal.timeout(30 * 60000);
         try {
-          return (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace, signal: bg.signal,
+          return (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace, signal: AbortSignal.any([bg.signal, limit]),
             addDirs: [brain.dir, evolution.sourceDir].filter(Boolean), timeoutMs: 15 * 60000, fullAccess: s[`${m}FullAccess`] !== false })).text;
-        } catch (e) { if (e.hint === 'capacity') { try { capacity.mark(m, e.message, e.detail); } catch { /* best effort */ } } throw e; }
+        } catch (e) {
+          if (e.hint === 'capacity') { try { capacity.mark(m, e.message, e.detail); } catch { /* best effort */ } }
+          if (limit.aborted && !bg.signal.aborted) throw new Error(`${name} took longer than 30 min, so the review stopped it.`);
+          const why = String(e.detail || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('{')).pop();
+          throw new Error(why && !e.message.includes(why) ? `${e.message} (${why.slice(0, 160)})` : e.message);
+        }
       },
     };
   }).filter(Boolean);
