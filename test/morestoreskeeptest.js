@@ -11,6 +11,7 @@ const cases = [
   ['evolution.json', (d) => { const e = new (require(S + 'evolve.js').Evolution)({ dir: d, getSettings: () => ({}), saveSettings: () => {} }); e.save(); }, '{"rules":[{"text":"keepme"}]}'],
   ['handoffs.json', (d) => { const h = new (require(S + 'handoff.js').Handoff)({ dataDir: d, getSettings: () => ({}), brainDir: d, emit: () => {} }); h.log.push({ x: 1 }); fs.writeFileSync(h.logFile, JSON.stringify(h.log)); }, '[{"note":"keepme"}]'],
   ['chat-memory-queue.json', (d) => { const c = new (require(S + 'chat-memory.js').ChatMemory)({ dir: d, brain: {}, ask: async () => '', getSettings: () => ({}) }); c.save(); }, '[{"text":"keepme"}]'],
+  ['skill-registry.json', (d) => { const r = new (require(S + 'skillreg.js').SkillRegistry)({ file: path.join(d, 'skill-registry.json'), list: () => [] }); r.save(); }, '{"reviews":{"keepme":{"ok":true}},"activations":[],"counts":{}}'],
   ['patches.json', (d) => { const l = new (require(S + 'live-ui.js').LiveUI)({ dir: d, getWin: () => null, getSettings: () => ({}), onChange: () => {} }); l.save(); }, '{"keepme":{"css":"x"}}'],
 ];
 for (const [name, run, good] of cases) {
