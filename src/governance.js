@@ -28,6 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { canonical, within } = require('./toolpath');
 
 const KINDS = ['read', 'write', 'exec', 'network', 'self', 'forge', 'agents', 'memory', 'ui'];
 const TOOL_KIND = {
@@ -36,7 +37,7 @@ const TOOL_KIND = {
   run_command: 'exec', job: 'exec',
   web_search: 'network', fetch_url: 'network',
   duet_self_update: 'self', duet_evolve: 'self',
-  create_agent: 'agents', run_agent: 'agents', spawn_agent: 'agents', list_agents: 'read',
+  create_agent: 'agents', run_agent: 'agents', spawn_agent: 'agents', run_team: 'agents', list_agents: 'read',
   duet_ui: 'ui', artifact: 'ui', plan: 'memory',
   curiosity: 'memory', experiment: 'exec', skill: 'read',
 };
@@ -112,30 +113,33 @@ class Governance {
 
   // ---- what a call is ----
   kindOf(tool, provider, args = {}) { return kindOf(tool, provider, args); }
-  isProtected(p) {
+  // Paths compare in one canonical form (toolpath.js): the same resolution the tools use, so "~/…", device prefixes,
+  // admin shares, short names, junctions, trailing dots and data streams can't slip past.
+  canonList(list) { return (this._canon ||= new Map()).get(list) || (this._canon.set(list, list.map((q) => canonical(q))), this._canon.get(list)); }
+  isProtected(p, workspace) {
     if (!p) return false;
-    const r = path.resolve(String(p)).toLowerCase();
-    return this.protectedPaths.some((q) => r === q || r.startsWith(q + path.sep));
+    const r = canonical(String(p), workspace);
+    return this.canonList(this.protectedPaths).some((q) => within(r, q));
   }
   /** Paths a call would write (best effort for shell commands: any protected path named in the command). */
   touchesProtected(tool, args = {}, workspace) {
-    if (tool === 'write_file' || tool === 'edit_file') return this.isProtected(path.resolve(workspace || '.', String(args.path || args.file || '')));
+    if (tool === 'write_file' || tool === 'edit_file') return this.isProtected(String(args.path || args.file || ''), workspace || '.');
     if (tool === 'run_command' || tool === 'job') return this.protectedPaths.some((q) => shellNames(args.command, q));
     if (tool === 'galaxy' && args.action === 'use') return this.touchesProtected(String(args.tool || ''), args.args || {}, workspace);
     return false;
   }
 
   /** A path inside a secret folder (the model may not read it). */
-  isSecretPath(p) {
+  isSecretPath(p, workspace) {
     if (!p || !this.secretPaths.length) return false;
-    const r = path.resolve(String(p)).toLowerCase();
-    return this.secretPaths.some((q) => r === q || r.startsWith(q + path.sep));
+    const r = canonical(String(p), workspace);
+    return this.canonList(this.secretPaths).some((q) => within(r, q));
   }
 
   /** Secret paths (the evaluator's held-out tests and history): the model may not even read them. Best effort for shell commands. */
   touchesSecret(tool, args = {}, workspace) {
     if (!this.secretPaths.length) return false;
-    const inSecret = (p) => { const r = path.resolve(workspace || '.', String(p || '')).toLowerCase(); return this.secretPaths.some((q) => r === q || r.startsWith(q + path.sep)); };
+    const inSecret = (p) => this.isSecretPath(String(p || '') || '.', workspace || '.');
     if (['read_file', 'list_dir', 'write_file', 'edit_file', 'search_files', 'grep'].includes(tool)) return inSecret(args.path || args.file || args.dir || args.root);
     if (tool === 'run_command' || tool === 'job') return this.secretPaths.some((q) => shellNames(args.command, q));
     if (tool === 'galaxy' && args.action === 'use') return this.touchesSecret(String(args.tool || ''), args.args || {}, workspace);

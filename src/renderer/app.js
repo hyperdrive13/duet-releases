@@ -83,8 +83,13 @@ const FILE_PATH_RE = /^(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w .@()+-]+[\\/
 const FILE_EXT_RE = /\.(?:js|mjs|cjs|jsx|ts|tsx|json|jsonc|md|mdx|txt|log|html?|css|scss|less|py|pyw|ipynb|rs|go|java|kt|kts|c|h|cc|cpp|hpp|cs|fs|vb|rb|php|swift|m|mm|lua|r|sql|sh|bash|zsh|ps1|psm1|psd1|bat|cmd|ini|cfg|conf|toml|ya?ml|xml|csv|tsv|gitignore|dockerfile|gradle|lock|svg|vue|svelte|astro|dart|ex|exs|erl|hs|ml|clj|scala|pl|zig|nim|v|sv|vhd|proto|graphql|gql|tf|asm|s|gguf|bin|pdf|png|jpe?g|gif|webp|ico)(?::\d+)?$/i;
 const NOT_FILES = /^(node|vue|next|nuxt|three|express|react|angular|ember|backbone|d3|chart|socket|alpine|solid|preact|p5|anime|moment|day|lodash|underscore|jquery|deno|bun)\.js$|^console\.\w+$/i;
 const isFilePath = (t) => FILE_PATH_RE.test(t) && !NOT_FILES.test(t) && (/[\\/]/.test(t) || FILE_EXT_RE.test(t));
+// Model output may carry text a web page planted in it: no styles (they could hide the Allow/Decline buttons or leak
+// data through url()), no forms or buttons, and no id/name (an injected id="send" would take over $('#send')).
+const MD_PURIFY = { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option', 'link', 'meta', 'base'], FORBID_ATTR: ['style', 'id', 'name', 'form', 'formaction'], SANITIZE_NAMED_PROPS: true };
 function renderMarkdown(el, text, streaming = false) {
-  el.innerHTML = DOMPurify.sanitize(marked.parse(stripMemoryBlocks(text)), { ADD_ATTR: ['target'] });
+  el.innerHTML = DOMPurify.sanitize(marked.parse(stripMemoryBlocks(text)), MD_PURIFY);
+  // Markdown task lists ("- [x]") are the only inputs kept, and they can't be changed.
+  el.querySelectorAll('input').forEach((i) => { if (i.type !== 'checkbox') i.remove(); else i.disabled = true; });
   el.querySelectorAll('a[href]').forEach((a) => a.setAttribute('target', '_blank'));
   // File paths in inline code open in the Code panel (code-ui.js) when clicked.
   el.querySelectorAll(':not(pre) > code').forEach((c) => { if (isFilePath(c.textContent)) { c.classList.add('cx-link'); c.title = 'Open in the Code panel'; } });
@@ -234,13 +239,30 @@ function searchTerms(q) {
   String(q || '').toLowerCase().replace(/"([^"]+)"|(\S+)/g, (_m, ph, w) => { const t = (ph || w || '').trim(); if (t) out.push(t); return ''; });
   return out;
 }
-// The filter chips: when it was last active, which model took part, pinned only, hide Duet's own self-evolution chats.
-const CF_DEFAULT = { when: 'any', who: 'all', pinned: false, hideSelf: false };
+// The filter chips: when it was last active, which model took part, pinned only.
+const CF_DEFAULT = { when: 'any', who: 'all', pinned: false };
 const cfState = () => ({ ...CF_DEFAULT, ...(state.chatFilter || state.settings?.chatFilter || {}) });
-const cfActive = (f = cfState()) => f.when !== 'any' || f.who !== 'all' || f.pinned || f.hideSelf;
+const cfActive = (f = cfState()) => f.when !== 'any' || f.who !== 'all' || f.pinned;
+
+// Sidebar tabs: your chats, and Duet's own background Self-evolution runs and reviews (they'd fill your list otherwise).
+const isSelfChat = (c) => !!(c && (c.evolution || c.evolutionReview || /^Self-evolution:/.test(c.title || '')));
+const chatTab = () => (state.chatTab === 'self' ? 'self' : 'chats');
+function setChatTab(tab, { render = true } = {}) {
+  state.chatTab = tab === 'self' ? 'self' : 'chats';
+  try { localStorage.setItem('duet.chatTab', state.chatTab); } catch { /* ignore */ }
+  for (const b of document.querySelectorAll('#chatTabs .chat-tab')) {
+    const on = b.dataset.tab === state.chatTab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+  if (render) renderSidebar();
+}
+try { state.chatTab = localStorage.getItem('duet.chatTab') === 'self' ? 'self' : 'chats'; } catch { state.chatTab = 'chats'; }
+$('#chatTabs')?.addEventListener('click', (e) => { const b = e.target.closest('.chat-tab'); if (b) setChatTab(b.dataset.tab); });
 function chatPasses(c, f) {
+  // Searching looks in both tabs (a hit in the other tab still shows); otherwise each tab shows only its own chats.
+  if (!(state.search || '').trim() && isSelfChat(c) !== (chatTab() === 'self')) return false;
   if (f.pinned && !c.pinned) return false;
-  if (f.hideSelf && (c.evolution || c.evolutionReview || /^Self-evolution:/.test(c.title || ''))) return false;
   if (f.when !== 'any') {
     const age = Date.now() - (c.updatedAt || c.createdAt || 0), day = 864e5;
     if (f.when === 'today' && new Date(c.updatedAt || c.createdAt).toDateString() !== new Date().toDateString()) return false;
@@ -416,15 +438,17 @@ function renderSidebar() {
     item.draggable = true;
     item.ondragstart = (e) => { e.dataTransfer.setData('duet/chat', c.id); e.dataTransfer.effectAllowed = 'move'; };
     item.oncontextmenu = (e) => { e.preventDefault(); fdMoveMenu(c, e.clientX, e.clientY); };
-    const fid = c.folderId && fdFolders().some((x) => x.id === c.folderId) ? c.folderId : '';
+    const fid = chatTab() !== 'self' && c.folderId && fdFolders().some((x) => x.id === c.folderId) ? c.folderId : '';
     (groups[fid] ||= []).push(item);
   }
   const filtered = q || cfActive(f);
-  // Folders first (each with its chats), then the chats in no folder.
-  for (const fo of fdFolders()) {
+  const selfTab = chatTab() === 'self';
+  const tabChats = state.chats.filter((c) => isSelfChat(c) === selfTab);
+  // Folders first (each with its chats), then the chats in no folder. The Self-evolution tab has no folders.
+  for (const fo of selfTab ? [] : fdFolders()) {
     const items = groups[fo.id] || [];
     if (filtered && !items.length) continue;
-    frag.appendChild(fdHeader(fo, items.length, (state.chats.filter((c) => c.folderId === fo.id)).length));
+    frag.appendChild(fdHeader(fo, items.length, (tabChats.filter((c) => c.folderId === fo.id)).length));
     if (!fo.collapsed || filtered) {
       const box = document.createElement('div');
       box.className = 'fd-chats';
@@ -433,7 +457,7 @@ function renderSidebar() {
       frag.appendChild(box);
     }
   }
-  if (fdFolders().length && (groups[''] || []).length) {
+  if (!selfTab && fdFolders().length && (groups[''] || []).length) {
     const lab = document.createElement('div');
     lab.className = 'fd-loose';
     lab.textContent = 'Not in a folder';
@@ -441,10 +465,27 @@ function renderSidebar() {
     frag.appendChild(lab);
   }
   (groups[''] || []).forEach((it) => frag.appendChild(it));
+  if (selfTab && !shown && !filtered) frag.appendChild(Object.assign(document.createElement('small'), { className: 'fd-empty', textContent: 'No Self-evolution runs yet. When Duet improves itself in the background (Evolution panel), its runs and reviews show up here instead of in your chats.' }));
   list.appendChild(frag);
-  $('#chatListLabel').textContent = filtered ? (shown ? `${shown} of ${state.chats.length} chats` : 'No chats match') : 'Chats';
-  $('#chatDelShown').classList.toggle('hidden', !filtered || !shown);
-  $('#chatDelShown').textContent = `Delete ${shown} shown`;
+  const noun = selfTab ? 'runs' : 'chats';
+  // A search covers both tabs, so it counts against all chats.
+  const pool = q ? state.chats.length : tabChats.length;
+  $('#chatListLabel').textContent = filtered ? (shown ? `${shown} of ${pool} ${q ? 'chats' : noun}` : `No ${q ? 'chats' : noun} match`) : selfTab ? 'Self-evolution runs' : 'Chats';
+  $('#newFolder').classList.toggle('hidden', selfTab);
+  const selfAll = state.chats.filter(isSelfChat);
+  const selfN = $('#chatTabSelfN');
+  if (selfN) {
+    selfN.textContent = selfAll.length ? String(selfAll.length) : '';
+    const running = selfAll.some((c) => state.busy.has(c.id));
+    selfN.classList.toggle('busy', running);
+    selfN.title = running ? 'A Self-evolution run is working now' : '';
+  }
+  // The Self-evolution tab can always be cleared out in one go (Duet's own runs; their key points go to memory first).
+  $('#chatDelShown').classList.toggle('hidden', !(filtered || selfTab) || !shown);
+  // Chats that are answering right now are skipped by the delete, so they aren't counted either.
+  const deletable = state.shownChats.filter((id) => !state.busy.has(id)).length;
+  $('#chatDelShown').textContent = selfTab && !filtered ? `Delete all ${deletable}` : `Delete ${deletable} shown`;
+  if (!deletable) $('#chatDelShown').classList.add('hidden');
   $('#chatFilterBtn').classList.toggle('on', cfActive(f));
   renderChatFilter();
 }
@@ -554,7 +595,7 @@ function renderChatFilter() {
   const chip = (k, v, label) => `<button type="button" class="cf-chip${f[k] === v ? ' on' : ''}" data-k="${k}" data-v="${v}">${label}</button>`;
   box.innerHTML = `<div class="cf-row">${CF_WHEN.map(([v, l]) => chip('when', v, l)).join('')}</div>`
     + `<div class="cf-row">${CF_WHO.filter(([v]) => v === 'all' || v === 'collaborate' || !on || on.includes(v)).map(([v, l]) => chip('who', v, NAMES[v] && v !== 'local' ? NAMES[v] : l)).join('')}</div>`
-    + `<div class="cf-row">${toggle('pinned', 'Pinned only')}${toggle('hideSelf', 'Hide self-evolution')}`
+    + `<div class="cf-row">${toggle('pinned', 'Pinned only')}`
     + `${cfActive(f) ? '<button type="button" class="cf-chip cf-clear" data-clear="1">Clear</button>' : ''}</div>`;
   function toggle(k, label) { return `<button type="button" class="cf-chip${f[k] ? ' on' : ''}" data-k="${k}" data-toggle="1">${label}</button>`; }
 }
@@ -627,6 +668,9 @@ function renderTitle() { $('#chatTitle').textContent = currentChat()?.title || '
 function selectChat(id) {
   state.currentId = id;
   state.newChatFolder = null;
+  // Opening a chat from elsewhere (Evolution panel, a link, a toast) shows the tab that holds it.
+  const c = state.chats.find((x) => x.id === id);
+  if (c && isSelfChat(c) !== (chatTab() === 'self')) setChatTab(isSelfChat(c) ? 'self' : 'chats', { render: false });
   renderAll();
   $('#input').focus();
 }
@@ -757,9 +801,10 @@ function renderTools(entry, el) {
     }
     const a = t.args || {};
     const what = t.claude ? a.what : t.name === 'run_command' ? a.command : t.name === 'web_search' ? a.query : t.name === 'fetch_url' ? a.url
-      : t.name === 'create_agent' ? `${a.name}: ${a.role || ''}` : t.name === 'run_agent' ? `${a.name}: ${a.task || ''}` : t.name === 'spawn_agent' ? `${a.role || ''}: ${a.task || ''}` : t.name === 'list_agents' ? '' : a.path;
+      : t.name === 'create_agent' ? `${a.name}: ${a.role || ''}` : t.name === 'run_agent' ? `${a.name}: ${a.task || ''}` : t.name === 'spawn_agent' ? `${a.role || ''}${a.engine && a.engine !== 'local' ? ` on ${a.engine}` : ''}: ${a.task || ''}`
+      : t.name === 'run_team' ? `${a.pattern || 'parallel'} · ${(Array.isArray(a.members) ? a.members : [a.members]).filter(Boolean).join(', ')}: ${a.task || ''}` : t.name === 'list_agents' ? '' : a.path;
     const verb = { run_command: 'Ran', read_file: 'Read', write_file: 'Wrote', list_dir: 'Listed', web_search: 'Searched', fetch_url: 'Opened',
-      create_agent: 'Created agent', run_agent: 'Asked agent', spawn_agent: 'Started a helper', list_agents: 'Listed its agents' }[t.name] || t.name;
+      create_agent: 'Created agent', run_agent: 'Asked agent', spawn_agent: 'Started a helper', run_team: 'Ran a team', list_agents: 'Listed its agents' }[t.name] || t.name;
     // Unchanged rows stay as they are: rebuilding every row on each event lost scroll position and selections in
     // open output, and could swallow an Allow / Decline click made just as another tool reported.
     const sig = `${t.status}|${t.exitCode}|${(t.output || '').length}|${t.always || ''}|${t.agent || ''}|${what || ''}|${t.name === 'write_file' ? String(a.content || '').length : ''}`;
@@ -1162,6 +1207,7 @@ async function onSendClick() {
     state.newChatFolder = null;
     state.chats.unshift(chat);
     state.currentId = chat.id;
+    setChatTab('chats', { render: false });
     renderAll();
   }
   input.value = '';
@@ -1184,7 +1230,7 @@ async function onSendClick() {
       chat.turns.push(res.turn);
       renderThread();
     }
-    state.busy.set(chat.id, res.turnId);
+    if (state.chats.some((c) => c.id === chat.id)) state.busy.set(chat.id, res.turnId); // not for a chat deleted meanwhile
     renderSidebar();
     renderTitle();
     updateComposer();
@@ -1198,9 +1244,9 @@ async function onSendClick() {
 }
 $('#send').onclick = onSendClick;
 
-$('#newChat').onclick = () => { state.currentId = null; state.newChatFolder = null; renderAll(); input.focus(); };
+$('#newChat').onclick = () => { state.currentId = null; state.newChatFolder = null; setChatTab('chats', { render: false }); renderAll(); input.focus(); };
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); $('#newChat').click(); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'n' && !inEditorOrTerminal(e)) { e.preventDefault(); $('#newChat').click(); } // Ctrl+N in a shell is the shell's
 });
 
 // ---------- settings & CLI status ----------
@@ -1312,7 +1358,9 @@ async function boot() {
   renderParts();
   setMode(state.settings.defaultMode || 'collaborate');
   setRounds(Number.isFinite(state.settings.defaultRounds) ? state.settings.defaultRounds : 2);
-  const recent = [...state.chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  // Start on the tab you left, and open your newest chat (not a background Self-evolution run).
+  setChatTab(state.chatTab, { render: false });
+  const recent = [...state.chats].filter((c) => !isSelfChat(c)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
   state.currentId = recent?.id || null;
   renderAll();
   if (typeof draftRestore === 'function') draftRestore(); // drafts kept across a window reload (attach-ui.js)

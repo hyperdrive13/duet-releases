@@ -12,12 +12,13 @@ const isScript = (exe) => /\.(cmd|bat)$/i.test(exe);
 const quoter = (exe) => (a) => (isScript(exe) && /[\s&()^|<>"]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a);
 
 function codexError(text) {
+  // A missing session first: its message quotes the thread id, which must not read as a limit.
+  if (/(session|thread|rollout|conversation).{0,40}(not found|no such|missing|unknown)|no (saved )?session/i.test(text)) {
+    return new CliError('ChatGPT session not found.', { hint: 'session-missing', detail: text });
+  }
   if (CAPACITY.test(text)) return new CliError('ChatGPT has hit a usage or rate limit.', { hint: 'capacity', detail: text });
   if (/not (logged|signed) in|login|unauthori[sz]ed|401|auth/i.test(text)) {
     return new CliError('The Codex CLI is not signed in.', { hint: 'Open a terminal, run `codex login`, sign in with ChatGPT, then send your message again.', detail: text });
-  }
-  if (/(session|thread|rollout|conversation).{0,40}(not found|no such|missing|unknown)|no (saved )?session/i.test(text)) {
-    return new CliError('ChatGPT session not found.', { hint: 'session-missing', detail: text });
   }
   return new CliError(`ChatGPT (Codex) failed: ${String(text).split('\n').filter(Boolean).pop()?.slice(0, 200) || 'no output'}`, { detail: text });
 }
@@ -127,7 +128,7 @@ function runCodex({ exe, prompt, sessionId, model, effort, cwd, extraArgs = [], 
     const finish = (fn) => { if (!finished) { finished = true; dog.clear(); fn(); } };
     const kill = () => killTree(child);
     const dog = watchdog('ChatGPT (Codex)', timeoutMs, (err) => { kill(); finish(() => reject(err)); });
-    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); });
+    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); }); if (signal?.aborted) { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); } // stopped before it started
 
     const handle = (line) => {
       const s = line.trim();
@@ -199,6 +200,7 @@ function runGrok({ exe, prompt, sessionId, model, cwd, timeoutMs, onDelta, signa
       if (sid) write({ method: 'session/cancel', params: { sessionId: sid } });
       finish(() => reject(new CliError('Stopped.', { hint: 'aborted' })));
     });
+    if (signal?.aborted) finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); // stopped before it started
 
     const onMessage = (m) => {
       if (m.id != null && !m.method && pending.has(m.id)) {

@@ -214,6 +214,13 @@ html.cyber .st-modal .st-go { color: #02060a; background: linear-gradient(90deg,
 .st-badge { font: 600 9.5px var(--ui); letter-spacing: .12em; padding: 2px 6px; color: var(--muted); border: 1px solid var(--border-strong); white-space: nowrap; }
 .st-badge.live { color: #39ff9c; border-color: #39ff9c; box-shadow: 0 0 8px rgba(57, 255, 156, .35); }
 .st-badge.bad { color: var(--neon-2); border-color: var(--neon-2); }
+.st-item-h .st-badge + .st-badge { margin-left: 6px; }
+.st-badge.eng-claude { color: #f0a35e; border-color: #f0a35e; }
+.st-badge.eng-gemini { color: #5fd3f3; border-color: #5fd3f3; }
+.st-badge.eng-chatgpt { color: #7ee2a8; border-color: #7ee2a8; }
+.st-badge.eng-grok { color: #c9c9d6; border-color: #c9c9d6; }
+.st-runtask { flex: 1; min-width: 0; padding: 5px 8px; font: 12px var(--ui); color: var(--text); background: var(--screen); border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.st-out { margin: 6px 0 0; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 11.5px/1.45 var(--mono, Consolas, monospace); color: var(--text-2); background: var(--screen); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; }
 .st-err { margin: 0; font-size: 11.5px; color: var(--danger); overflow-wrap: anywhere; }
 .st-empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
 .st-log { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 11.5px; }

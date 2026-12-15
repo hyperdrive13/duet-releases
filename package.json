@@ -1,7 +1,7 @@
 {
   "name": "duet-chat",
   "productName": "Duet Matrix",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Duet Matrix: one desktop app for Claude, Gemini, ChatGPT, Grok and your own local models, with full agent tools, memory and self-evolution.",
   "author": "Duet",
   "main": "src/main.js",
@@ -11,7 +11,8 @@
   "scripts": {
     "test": "node scripts/run-tests.js",
     "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 --config build/electron-builder.json --publish never"
+    "dist": "electron-builder --win nsis --x64 --config build/electron-builder.json --publish never",
+    "dist:linux": "electron-builder --linux AppImage deb --x64 --config build/electron-builder.json -c.npmRebuild=true --publish never"
   },
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",

@@ -11,7 +11,8 @@ const isSecret = (k) => SECRET.test(k) && !NOT_SECRET.test(k);
 const NAMES = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'the local model', user: 'you' };
 
 function makeTools(d) {
-  // d: { liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, providers, version }
+  // d: { liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, providers, version,
+  //      brain (the agent store), crewAsk(member, prompt, { by }) → text (runs one agent on its engine) }
   const num = (v, def) => (v == null || v === '' ? def : Number(v));
   const projectOf = (chatId) => { const c = chatId && d.findChat(chatId); return (c && d.chatProjectDir(c)) || d.store.settings.projectDir || d.store.workspace; };
   return {
@@ -126,6 +127,63 @@ function makeTools(d) {
         const r = await d.router.run({ kind: String(a.kind || 'general'), risk: a.risk, maxTokens: num(a.max_tokens, 600), messages: [{ role: 'user', content: prompt }] });
         const head = `[${r.via || 'none'}${r.escalated ? `, escalated from the helper: ${r.escalated.reason}` : ''}; ${r.route.reasons.join('; ')}; ${r.ms} ms]`;
         return r.ok ? `${head}\n${r.output}` : { output: `${head}\n${r.error || 'no answer'}`, exitCode: 1 };
+      },
+    },
+    agent: {
+      help: 'The crew: agents every model can create and run. Actions: list; get --name; create --name --role "…" --instructions "…" [--engine local|claude|gemini|chatgpt|grok] [--tools a,b]; ' +
+        'delete --name; run --name --task "…"; team --pattern parallel|pipeline|debate|supervisor --members "a,b,claude,gemini:reviewer" --task "…" [--judge x] [--rounds n].',
+      run: async (a, ctx) => {
+        const crew = require('./crew');
+        if (!d.brain) return { output: 'The agent store is not loaded.', exitCode: 1 };
+        const act = a.action || 'list';
+        const line = (x) => `${x.name} [${x.engine || 'local'}] ${x.role || ''}${x.createdBy && x.createdBy !== 'local' ? ` (made by ${NAMES[x.createdBy] || x.createdBy})` : ''} · runs: ${x.runs || 0}`;
+        if (act === 'list') { const l = d.brain.listAgents(); return l.length ? l.map(line).join('\n') : 'No agents yet. Create one: duetctl agent create --name researcher --role "…" --instructions "…" --engine claude'; }
+        if (act === 'get') { const x = a.name && d.brain.getAgent(String(a.name)); return x ? JSON.stringify(x, null, 1) : { output: `No agent named "${a.name}".`, exitCode: 1 }; }
+        if (act === 'create') {
+          if (ctx.agent) return { output: 'Agents cannot create agents.', exitCode: 1 };
+          const tools = a.tools == null ? undefined : (Array.isArray(a.tools) ? a.tools : String(a.tools).split(',')).map((t) => t.trim()).filter(Boolean);
+          // A new agent defaults to the caller's own engine; updating an existing one keeps its engine unless --engine is given.
+          const exists = !!d.brain.getAgent(String(a.name || ''));
+          const engine = a.engine || (exists ? undefined : (ctx.model !== 'user' ? ctx.model : 'local'));
+          const x = d.brain.saveAgent({ name: String(a.name || ''), role: a.role, instructions: a.instructions, tools, engine, createdBy: ctx.model });
+          d.emit({ type: 'agents-changed' });
+          return `Saved agent "${x.name}" (engine: ${x.engine}). Run it: duetctl agent run --name ${x.name} --task "…"`;
+        }
+        if (act === 'delete') {
+          if (!a.name || !d.brain.getAgent(String(a.name))) return { output: `No agent named "${a.name}".`, exitCode: 1 };
+          d.brain.deleteAgent(String(a.name)); d.emit({ type: 'agents-changed' });
+          return `Deleted agent "${a.name}".`;
+        }
+        if (act === 'run' || act === 'team') {
+          if (ctx.agent) return { output: 'Agents cannot start agents: report back to whoever started you instead.', exitCode: 1 };
+          if (!d.crewAsk) return { output: 'Agent runs are not available.', exitCode: 1 };
+          const task = String(a.task || '').trim();
+          if (!task) return { output: 'Give --task.', exitCode: 2 };
+          const get = (n) => d.brain.getAgent(n);
+          // Quitting Duet stops the run (its CLIs don't outlive Duet).
+          const bg = d.bgSignal ? d.bgSignal() : null;
+          const signal = bg?.signal || null;
+          try {
+            if (act === 'run') {
+              const m = a.name ? crew.resolveMember(String(a.name), get) : null;
+              if (!m) return { output: `No agent named "${a.name}" (and it is not an engine name).`, exitCode: 1 };
+              const text = await d.crewAsk(m, crew.memberPrompt(m, task), { by: ctx.model, signal });
+              if (!m.adhoc) d.brain.noteAgentRun(m.name, text);
+              d.emit({ type: 'agents-changed' });
+              return `Report from agent ${m.name} (${crew.ENGINE_NAMES[m.engine]}):\n${text}`;
+            }
+            const refs = (Array.isArray(a.members) ? a.members : String(a.members || '').split(',')).map((s) => String(s).trim()).filter(Boolean).slice(0, 6);
+            const members = refs.map((r) => crew.resolveMember(r, get));
+            const bad = refs.filter((_r, i) => !members[i]);
+            if (!refs.length || bad.length) return { output: bad.length ? `Unknown members: ${bad.join(', ')}.` : 'Give --members.', exitCode: 2 };
+            const judge = a.judge ? crew.resolveMember(String(a.judge), get) : null;
+            const r = await crew.runTeam({ pattern: a.pattern, members, task, judge, rounds: num(a.rounds, 1), signal, ask: (m, p) => d.crewAsk(m, p, { by: ctx.model, signal }) });
+            for (const m of members) if (!m.adhoc && r.steps.some((s) => s.member === m.name && !s.error)) d.brain.noteAgentRun(m.name, r.final);
+            d.emit({ type: 'agents-changed' });
+            return crew.teamReport(r);
+          } finally { bg?.done(); }
+        }
+        return { output: 'Actions: list, get, create, delete, run, team.', exitCode: 2 };
       },
     },
     evolve: {

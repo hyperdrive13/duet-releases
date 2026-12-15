@@ -18,7 +18,7 @@ if (-not (Test-Path $file)) { [Console]::Error.WriteLine('Duet is not running (n
 $c = Get-Content $file -Raw | ConvertFrom-Json
 $a = @($args)
 if ($a.Count -eq 0) { $a = @('help') }
-$body = @{ tool = [string]$a[0]; args = @{} ; model = $(if ($env:DUET_MODEL) { $env:DUET_MODEL } else { 'user' }); chat = $env:DUET_CHAT }
+$body = @{ tool = [string]$a[0]; args = @{} ; model = $(if ($env:DUET_MODEL) { $env:DUET_MODEL } else { 'user' }); chat = $env:DUET_CHAT; agent = $env:DUET_AGENT }
 $i = 1
 if ($a.Count -gt 1 -and -not ([string]$a[1]).StartsWith('--')) { $body.args.action = [string]$a[1]; $i = 2 }
 while ($i -lt $a.Count) {
@@ -36,7 +36,7 @@ while ($i -lt $a.Count) {
 }
 $json = $body | ConvertTo-Json -Depth 20 -Compress
 try {
-  $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($c.port)/tool" -Method Post -Headers @{ 'x-duet-token' = $c.token } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 900
+  $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($c.port)/tool" -Method Post -Headers @{ 'x-duet-token' = $c.token } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 3600
 } catch { [Console]::Error.WriteLine("Duet did not answer: $($_.Exception.Message)"); exit 2 }
 [Console]::Out.WriteLine([string]$r.output)
 if ($r.exitCode) { exit [int]$r.exitCode }
@@ -51,9 +51,55 @@ const SH = [
   '',
 ].join('\n');
 
+// Linux and macOS: the same duetctl in Python 3 (on every mainstream distro; no PowerShell there). Same arguments,
+// @file and @- values, --json, and DUET_MODEL / DUET_CHAT / DUET_AGENT.
+const PY = String.raw`#!/usr/bin/env python3
+# duetctl: control Duet from any terminal (Claude, Gemini, ChatGPT, Grok, the local model, or you).
+# Usage: duetctl <tool> [action] [--key value ...]   A value starting with @ is read from that file; @- from stdin.
+#        duetctl help   lists every tool and its options.
+import json, os, sys, urllib.request
+cfg_home = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+f = os.environ.get('DUET_CTL_FILE') or os.path.join(cfg_home, 'Duet Matrix', 'duet-ctl.json')
+if not os.path.exists(f):
+    sys.stderr.write('Duet is not running (no control file).\n'); sys.exit(2)
+c = json.load(open(f, encoding='utf-8'))
+a = sys.argv[1:] or ['help']
+body = {'tool': a[0], 'args': {}, 'model': os.environ.get('DUET_MODEL') or 'user', 'chat': os.environ.get('DUET_CHAT'), 'agent': os.environ.get('DUET_AGENT')}
+i = 1
+if len(a) > 1 and not a[1].startswith('--'):
+    body['args']['action'] = a[1]; i = 2
+while i < len(a):
+    k = a[i]
+    if not k.startswith('--'):
+        sys.stderr.write("Unexpected '%s': options are --key value.\n" % k); sys.exit(2)
+    k = k[2:]
+    if '=' in k:
+        k, v = k.split('=', 1); i += 1
+    elif i + 1 < len(a) and not a[i + 1].startswith('--'):
+        v = a[i + 1]; i += 2
+    else:
+        v = 'true'; i += 1
+    if v == '@-':
+        v = sys.stdin.read()
+    elif v.startswith('@') and os.path.isfile(v[1:]):
+        v = open(v[1:], encoding='utf-8').read()
+    if k == 'json':
+        body['args'].update(json.loads(v))
+    else:
+        body['args'][k] = v
+req = urllib.request.Request('http://127.0.0.1:%d/tool' % c['port'], data=json.dumps(body).encode('utf-8'), method='POST',
+                             headers={'x-duet-token': c['token'], 'content-type': 'application/json; charset=utf-8'})
+try:
+    r = json.loads(urllib.request.urlopen(req, timeout=3600).read().decode('utf-8'))
+except Exception as e:
+    sys.stderr.write('Duet did not answer: %s\n' % e); sys.exit(2)
+sys.stdout.write(str(r.get('output', '')) + '\n')
+sys.exit(int(r.get('exitCode') or 0))
+`;
+
 class Ctl {
-  constructor({ dataDir, tools, log = () => {} }) {
-    Object.assign(this, { dataDir, tools, log });
+  constructor({ dataDir, tools, log = () => {}, platform = process.platform }) {
+    Object.assign(this, { dataDir, tools, log, platform });
     this.file = path.join(dataDir, 'duet-ctl.json');
     this.binDir = path.join(dataDir, 'bin');
     this.token = crypto.randomBytes(24).toString('hex');
@@ -62,12 +108,23 @@ class Ctl {
   /** Writes duetctl into userData\bin and puts it on PATH for everything Duet starts (CLIs, terminals, commands). */
   install() {
     fs.mkdirSync(this.binDir, { recursive: true });
-    const put = (f, text) => { const p = path.join(this.binDir, f); try { if (fs.readFileSync(p, 'utf8') === text) return; } catch { /* new */ } fs.writeFileSync(p, text, 'utf8'); };
-    put('duetctl.ps1', '﻿' + PS1.replace(/\n/g, '\r\n'));
-    put('duetctl.cmd', CMD);
-    put('duetctl', SH);
-    const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'Path';
-    if (!String(process.env[key] || '').toLowerCase().includes(this.binDir.toLowerCase())) process.env[key] = `${this.binDir};${process.env[key] || ''}`;
+    const put = (f, text, mode) => {
+      const p = path.join(this.binDir, f);
+      try { if (fs.readFileSync(p, 'utf8') === text) { if (mode) fs.chmodSync(p, mode); return; } } catch { /* new */ }
+      fs.writeFileSync(p, text, 'utf8');
+      if (mode) fs.chmodSync(p, mode);
+    };
+    if (this.platform === 'win32') {
+      put('duetctl.ps1', '﻿' + PS1.replace(/\n/g, '\r\n'));
+      put('duetctl.cmd', CMD);
+      put('duetctl', SH);
+    } else {
+      put('duetctl', PY, 0o755);
+    }
+    const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || (this.platform === 'win32' ? 'Path' : 'PATH');
+    const sep = this.platform === 'win32' ? ';' : ':';
+    const has = String(process.env[key] || '').split(sep).some((d) => (this.platform === 'win32' ? d.toLowerCase() === this.binDir.toLowerCase() : d === this.binDir));
+    if (!has) process.env[key] = `${this.binDir}${sep}${process.env[key] || ''}`;
     process.env.DUET_CTL_FILE = this.file;
   }
 
@@ -98,7 +155,7 @@ class Ctl {
     req.on('end', async () => {
       let j;
       try { j = JSON.parse(body.replace(/^﻿/, '')); } catch { return this.send(res, 400, { output: 'Bad JSON.', exitCode: 2 }); }
-      const r = await this.call(String(j.tool || 'help'), j.args || {}, { model: String(j.model || 'user'), chatId: j.chat || null });
+      const r = await this.call(String(j.tool || 'help'), j.args || {}, { model: String(j.model || 'user'), chatId: j.chat || null, agent: j.agent ? String(j.agent).slice(0, 80) : null });
       this.send(res, 200, r);
     });
   }
@@ -120,4 +177,4 @@ class Ctl {
   }
 }
 
-module.exports = { Ctl, PS1 };
+module.exports = { Ctl, PS1, PY };

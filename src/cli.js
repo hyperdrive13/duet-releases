@@ -11,11 +11,21 @@ const HOME = process.env.USERPROFILE || process.env.HOME || '';
 const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const ROAMING = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 
-const FALLBACKS = {
+const IS_WIN = process.platform === 'win32';
+// Linux and macOS: the usual places a CLI's installer or `npm i -g` puts it.
+const unixBins = () => [path.join(HOME, '.local', 'bin'), path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.bun', 'bin'), path.join(HOME, '.volta', 'bin'),
+  '/usr/local/bin', '/usr/bin', '/opt/homebrew/bin', '/snap/bin'];
+const unixFallbacks = (name, extra = []) => [...extra, ...unixBins().map((d) => path.join(d, name))];
+const FALLBACKS = IS_WIN ? {
   claude: [path.join(HOME, '.local', 'bin', 'claude.exe'), path.join(ROAMING, 'npm', 'claude.cmd')],
   agy: [path.join(LOCAL, 'agy', 'bin', 'agy.exe')],
   codex: [path.join(ROAMING, 'npm', 'codex.cmd'), path.join(HOME, '.local', 'bin', 'codex.exe')],
   grok: [path.join(HOME, '.grok', 'bin', 'grok.exe'), path.join(HOME, '.local', 'bin', 'grok.exe'), path.join(LOCAL, 'grok', 'bin', 'grok.exe'), path.join(ROAMING, 'npm', 'grok.cmd')],
+} : {
+  claude: unixFallbacks('claude', [path.join(HOME, '.claude', 'local', 'claude')]),
+  agy: unixFallbacks('agy', [path.join(HOME, '.agy', 'bin', 'agy'), path.join(HOME, '.local', 'share', 'agy', 'bin', 'agy')]),
+  codex: unixFallbacks('codex'),
+  grok: unixFallbacks('grok', [path.join(HOME, '.grok', 'bin', 'grok')]),
 };
 
 // Variables a parent Claude Code session (or Electron itself) may leak into children. Leaving them in makes
@@ -26,9 +36,10 @@ function cleanEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!LEAKY_ENV.test(k)) env[k] = v;
   // Make sure freshly installed CLIs are on PATH even if this process started before they were installed.
-  const extra = [path.join(HOME, '.local', 'bin'), path.join(LOCAL, 'agy', 'bin'), path.join(ROAMING, 'npm'), path.join(HOME, '.grok', 'bin')];
-  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path';
-  env[key] = [env[key] || '', ...extra].join(';');
+  const extra = IS_WIN ? [path.join(HOME, '.local', 'bin'), path.join(LOCAL, 'agy', 'bin'), path.join(ROAMING, 'npm'), path.join(HOME, '.grok', 'bin')]
+    : [...unixBins(), path.join(HOME, '.grok', 'bin'), path.join(HOME, '.agy', 'bin')];
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || (IS_WIN ? 'Path' : 'PATH');
+  env[key] = [env[key] || '', ...extra].filter(Boolean).join(path.delimiter);
   return env;
 }
 
@@ -41,8 +52,15 @@ function resolveExe(name, configured) {
   if (hit0 && Date.now() - hit0.at < (hit0.path ? 600e3 : 30e3) && (!hit0.path || fs.existsSync(hit0.path))) return hit0.path;
   let found = null;
   try {
-    const out = execFileSync('where.exe', [name], { env: cleanEnv(), windowsHide: true, encoding: 'utf8', timeout: 5000 });
-    found = out.split(/\r?\n/).map((s) => s.trim()).find((s) => /\.(exe|cmd|bat)$/i.test(s)) || null;
+    if (IS_WIN) {
+      const out = execFileSync('where.exe', [name], { env: cleanEnv(), windowsHide: true, encoding: 'utf8', timeout: 5000 });
+      found = out.split(/\r?\n/).map((s) => s.trim()).find((s) => /\.(exe|cmd|bat)$/i.test(s)) || null;
+    } else {
+      // No `which` needed: walk PATH (with the extra install folders) for an executable file.
+      const env = cleanEnv();
+      const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+      found = dirs.map((d) => path.join(d, name)).find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } }) || null;
+    }
   } catch { /* not on PATH */ }
   found ||= (FALLBACKS[name] || []).find((p) => fs.existsSync(p)) || null;
   exeCache.set(name, { path: found, at: Date.now() });
@@ -116,9 +134,13 @@ function watchdog(name, idleMs, onFire) {
 }
 
 // Usage-limit / rate-limit messages from either CLI. These trigger the hand-off to the local model.
-const CAPACITY = /usage limit|limit reached|rate.?limit|too many requests|429|overloaded|out of (extra )?usage|5-hour limit|weekly limit|session limit|credit balance|quota|resource.?exhausted|capacity/i;
+const CAPACITY = /usage limit|limit reached|rate.?limit|too many requests|(?<![\w-])429(?![\w-])|overloaded|out of (extra )?usage|5-hour limit|weekly limit|session limit|credit balance|quota|resource.?exhausted|capacity/i;
 
 function friendlyClaudeError(text) {
+  // A missing session first: its message quotes the session id, which must not read as a limit.
+  if (/no conversation found|session.*not found/i.test(text)) {
+    return new CliError('Claude session not found.', { detail: text, hint: 'session-missing' });
+  }
   if (CAPACITY.test(text)) {
     return new CliError('Claude has hit a usage or rate limit.', { hint: 'capacity', detail: text });
   }
@@ -161,7 +183,7 @@ function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs
     const kill = () => killTree(child);
     const dog = watchdog('Claude', timeoutMs, (err) => { kill(); finish(() => reject(err)); });
     if (idle) Object.assign(idle, { hold: dog.hold, release: dog.release });
-    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); });
+    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); }); if (signal?.aborted) { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); } // stopped before it started
     // What Claude is doing while no text shows yet: thinking, or a tool step (reading, writing a file, ...).
     let phase = null;
     const setPhase = (p) => { if (p !== phase) { phase = p; try { onPhase?.(p); } catch { /* display only */ } } };
@@ -304,7 +326,7 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
     const finish = (fn) => { if (!finished) { finished = true; dog.clear(); cleanup(); fn(); } };
     const kill = () => { try { term.kill(); } catch { /* already gone */ } };
     const dog = watchdog('Gemini', timeoutMs, (err) => { kill(); err.detail = stripAnsi(raw).slice(-2000); finish(() => reject(err)); });
-    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); });
+    signal?.addEventListener('abort', () => { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); }); if (signal?.aborted) { kill(); finish(() => reject(new CliError('Stopped.', { hint: 'aborted' }))); } // stopped before it started
 
     const handle = (line) => {
       const s = stripAnsi(line).trim();
@@ -353,7 +375,7 @@ function runAgy({ exe, prompt, sessionId, model, cwd, addDirs = [], timeoutMs, o
         // The error, not the streamed answer: drop agy's JSON event lines (they carry the reply and conversation ids).
         const errText = `${msg}\n${tail.split(/\r?\n/).filter((l) => !l.trim().startsWith('{')).join('\n')}`;
         const notFound = /conversation[^\n]{0,60}(not found|invalid|unknown)|(not found|invalid|unknown)[^\n]{0,40}conversation/i.test(errText);
-        if (CAPACITY.test(errText)) {
+        if (!notFound && CAPACITY.test(errText)) {
           return reject(new CliError('Gemini has hit a usage or rate limit.', { detail: tail, hint: 'capacity' }));
         }
         reject(new CliError(`Gemini (agy) failed: ${msg}`, { detail: tail, hint: notFound ? 'session-missing' : undefined }));

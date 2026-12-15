@@ -53,9 +53,11 @@ function pickDefault(ids, prefer = []) {
 async function runApi({ base, key, model, messages, name = 'The service', timeoutMs = 600000, onDelta, signal }) {
   if (!key) throw new CliError(`No API key for ${name}.`, { hint: 'Add one in Settings → Models.' });
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new Error('timeout')), timeoutMs);
+  // An idle limit, not a total one: a long answer that keeps streaming is never cut off; silence for timeoutMs is.
+  let timer = setTimeout(() => ctl.abort(new Error('timeout')), timeoutMs);
+  const bump = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(new Error('timeout')), timeoutMs); };
   const onAbort = () => ctl.abort(new Error('stopped'));
-  signal?.addEventListener('abort', onAbort, { once: true });
+  signal?.addEventListener('abort', onAbort, { once: true }); if (signal?.aborted) onAbort(); // stopped before it started
   try {
     let r;
     try {
@@ -67,7 +69,7 @@ async function runApi({ base, key, model, messages, name = 'The service', timeou
       });
     } catch (err) {
       if (signal?.aborted) throw new CliError('Stopped.', { hint: 'aborted' });
-      if (ctl.signal.aborted) throw new CliError(`${name} timed out after ${Math.round(timeoutMs / 60000)} min.`);
+      if (ctl.signal.aborted) throw new CliError(`${name} went quiet for ${Math.round(timeoutMs / 60000)} min and was stopped.`);
       throw new CliError(`Could not reach ${name}.`, { hint: 'Check your internet connection.', detail: err.message });
     }
     if (!r.ok) throw apiError(r.status, await r.text(), name);
@@ -88,6 +90,7 @@ async function runApi({ base, key, model, messages, name = 'The service', timeou
     };
     try {
       for await (const chunk of r.body) {
+        bump();
         buf += decoder.decode(chunk, { stream: true });
         let i;
         while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
@@ -96,7 +99,7 @@ async function runApi({ base, key, model, messages, name = 'The service', timeou
     } catch (err) {
       if (err instanceof CliError) throw err;
       if (signal?.aborted) throw new CliError('Stopped.', { hint: 'aborted' });
-      if (ctl.signal.aborted) throw new CliError(`${name} timed out after ${Math.round(timeoutMs / 60000)} min.`);
+      if (ctl.signal.aborted) throw new CliError(`${name} went quiet for ${Math.round(timeoutMs / 60000)} min and was stopped.`);
       throw new CliError(`${name} stopped mid-reply.`, { detail: err.message });
     }
     if (!text.trim()) throw new CliError(`${name} sent an empty reply.`);

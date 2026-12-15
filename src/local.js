@@ -133,11 +133,13 @@ function findOllama() {
 const TOOL_DEFS = [
   {
     name: 'run_command',
-    description: 'Run a PowerShell command on the user\'s Windows PC and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs. For code search, prefer search_files (native fs.walk, no PowerShell quirks).',
+    description: process.platform === 'win32'
+      ? 'Run a PowerShell command on the user\'s Windows PC and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs. For code search, prefer search_files (native fs.walk, no PowerShell quirks).'
+      : `Run a bash command on the user's ${process.platform === 'darwin' ? 'Mac' : 'Linux PC'} and return its output and exit code. Use for anything on the machine: files, programs, git, builds, network, system info, installs. For code search, prefer search_files.`,
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'PowerShell command or script to run' },
+        command: { type: 'string', description: process.platform === 'win32' ? 'PowerShell command or script to run' : 'bash command or script to run' },
         cwd: { type: 'string', description: 'Working directory (optional; defaults to the workspace)' },
         timeout_sec: { type: 'number', description: 'Timeout in seconds (default 120; 0 = no timeout; up to 86400). For builds, flashing or anything long, prefer the job tool so you can keep working while it runs.' },
       },
@@ -233,6 +235,8 @@ function textToolPrompt(defs = TOOL_DEFS) {
  */
 function parseTextToolCalls(text, known = null) {
   const calls = [];
+  // Thinking is not acting: calls written inside <think> are never run.
+  text = String(text || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
   const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
   let m;
   while ((m = re.exec(text))) {
@@ -270,8 +274,11 @@ function parseTextToolCalls(text, known = null) {
     if (calls.length) return calls;
   }
   // name(key="value", n=42), name{json}, call:default_api:name{json} and call: default:name{key: value}
+  // Not inside code: an answer that shows `write_file(path="x")` as an example in backticks or a fenced block is prose.
+  const blank = (x) => x.replace(/[^\n]/g, ' ');
+  const prose = s.replace(/```[\s\S]*?(```|$)/g, blank).replace(/`[^`\n]*`/g, blank);
   const call = new RegExp(`(?<![\\w.-])(?:call:\\s*(?:default(?:_api)?:)?)?(${alt})\\s*([({])`, 'g');
-  while ((m = call.exec(s))) {
+  while ((m = call.exec(prose))) {
     const start = m.index + m[0].length;
     const got = m[2] === '(' ? parseCallArgs(s, start) : jsonObjectAt(s, start - 1);
     if (!got) continue;
@@ -367,21 +374,36 @@ const cleanModelText = (t) => String(t || '')
 
 const clipOut = (s, max = 16000) => (s.length <= max ? s : s.slice(0, 4000) + `\n…[${s.length - max} chars omitted]…\n` + s.slice(-(max - 4000)));
 
-function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput }) {
+// Linux and macOS: run_command runs in bash. On Linux setsid (util-linux) gives it its own process group, so a stop or
+// timeout ends everything it started (kill -pgid); without setsid (macOS) only bash itself is ended.
+const IS_WIN = process.platform === 'win32';
+const HAS_SETSID = !IS_WIN && ['/usr/bin/setsid', '/bin/setsid'].some((p) => { try { return require('fs').existsSync(p); } catch { return false; } });
+function killShell(child) {
+  if (IS_WIN) { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); return; }
+  try { if (HAS_SETSID) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+}
+
+function runPowerShell(command, { cwd, timeoutSec = 120, signal, onOutput, env: extraEnv = null }) {
   return new Promise((resolve) => {
     const t = Number(timeoutSec) === 0 ? 0 : Math.max(1, Math.min(86400, Number(timeoutSec) || 120)); // 0 = no timeout
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-      `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true });
+    const env = extraEnv ? { ...process.env, ...extraEnv } : undefined;
+    const child = IS_WIN
+      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`], { cwd, windowsHide: true, env })
+      : spawn(HAS_SETSID ? 'setsid' : '/bin/bash', HAS_SETSID ? ['/bin/bash', '-lc', command] : ['-lc', command], { cwd, windowsHide: true, env: { ...process.env, ...(extraEnv || {}), LANG: process.env.LANG || 'C.UTF-8' } });
     let out = '';
-    const onData = (d) => { const t = d.toString(); out += t; onOutput?.(t); if (out.length > 400000) out = out.slice(-200000); };
+    // Decoded as UTF-8 across chunk boundaries: a character split between two chunks is not garbled.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    const onData = (t) => { out += t; onOutput?.(t); if (out.length > 400000) out = out.slice(-200000); };
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
     let timedOut = false;
-    const timer = t ? setTimeout(() => { timedOut = true; spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); }, t * 1000) : null;
-    const abort = () => spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    const timer = t ? setTimeout(() => { timedOut = true; killShell(child); }, t * 1000) : null;
+    const abort = () => killShell(child);
     signal?.addEventListener('abort', abort);
     if (signal?.aborted) abort(); // already stopped: an abort event won't fire again
-    child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, output: `Failed to start PowerShell: ${e.message}` }); });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ exitCode: -1, output: `Failed to start ${IS_WIN ? 'PowerShell' : 'bash'}: ${e.message}` }); });
     // Finish when PowerShell exits. A process it started in the background (a dev server, Start-Process -NoNewWindow)
     // inherits the output pipes and would keep 'close' from firing until it ends, holding the turn (Gate D: 30+ minutes).
     // After exit, a short grace period collects the last output, then the pipes are let go; the background process runs on.
@@ -517,13 +539,30 @@ async function searchDuckDuckGo(query, max) {
   return results;
 }
 
-async function fetchUrl(url, offset = 0) {
-  const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/json,text/plain,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+const FETCH_MAX_BYTES = 5 * 2 ** 20;
+async function fetchUrl(url, offset = 0, signal = null) {
+  // The answer's stop ends the download too; and at most 5 MB is read (a huge page can't stall Duet).
+  const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000);
+  const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/json,text/plain,*/*' }, redirect: 'follow', signal: sig });
   const type = r.headers.get('content-type') || '';
   if (!/text|json|xml|javascript/.test(type)) {
+    try { await r.body?.cancel(); } catch { /* already closed */ }
     return `${r.status} ${r.statusText} · ${type || 'unknown type'} · ${r.headers.get('content-length') || '?'} bytes. This is a binary file; download it with run_command (Invoke-WebRequest -OutFile) if you need it.`;
   }
-  const body = await r.text();
+  let body = '', capped = false;
+  if (r.body?.getReader) {
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.length;
+      body += dec.decode(value, { stream: true });
+      if (n >= FETCH_MAX_BYTES) { capped = true; try { await reader.cancel(); } catch { /* closed */ } break; }
+    }
+    body += dec.decode();
+  } else body = await r.text();
+  if (capped) body += '\n[… page cut at 5 MB]';
   const text = /html/.test(type) ? htmlToText(body) : body;
   const start = Math.max(0, Number(offset) || 0);
   const chunk = text.slice(start, start + 24000);
@@ -573,8 +612,9 @@ function ps7Hints(command, output = '') {
   return (parseError ? '\n[PowerShell 5.1 could not parse the command, so none of it ran.]' : '') + '\n' + hints.map((h) => `Hint: ${h}`).join('\n');
 }
 
-async function executeTool(name, args, { workspace, signal, onOutput, protect = null }) {
-  const abs = (p) => (p ? path.resolve(workspace, String(p).replace(/^~(?=$|[\\/])/, os.homedir())) : workspace);
+async function executeTool(name, args, { workspace, signal, onOutput, protect = null, agent = null }) {
+  // The same resolution the governance checks use (toolpath.js), so what is checked is what is touched.
+  const abs = (p) => (p ? require('./toolpath').resolveToolPath(workspace, p) : workspace);
   try {
     // If args._raw is a string, the model's JSON was truncated/corrupted — reject before any tool runs.
     if (typeof args._raw === 'string') {
@@ -583,8 +623,8 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     if (name === 'run_command') {
       const cwd = args.cwd ? abs(args.cwd) : workspace;
       const cmd = String(args.command || '');
-      const r = await runPowerShell(cmd, { cwd, timeoutSec: args.timeout_sec, signal, onOutput });
-      let output = (r.output || '(no output)') + ps7Hints(cmd, r.output);
+      const r = await runPowerShell(cmd, { cwd, timeoutSec: args.timeout_sec, signal, onOutput, env: agent ? { DUET_MODEL: 'local', DUET_AGENT: agent } : { DUET_MODEL: 'local' } });
+      let output = (r.output || '(no output)') + (IS_WIN ? ps7Hints(cmd, r.output) : '');
       if (r.exitCode !== 0) {
         // (a) File path errors: suggest similar files in the target directory
         const pathMatch = /Cannot find path '([^']+)'/u.exec(output);
@@ -607,6 +647,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       return { exitCode: r.exitCode, output };
     }
     if (name === 'read_file') {
+      if (readGuard && readGuard(abs(args.path))) return { output: `Refused: ${abs(args.path)} can't be read by the model.`, exitCode: -1 };
       let text;
       try {
         text = fs.readFileSync(abs(args.path), 'utf8');
@@ -659,6 +700,9 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
       let newT = fix(args.new_text);
       // Line-range mode: replace lines start_line..end_line (1-based, inclusive) with new_text.
       if (args.start_line != null && args.end_line != null) {
+        if (!Number.isInteger(Number(args.start_line)) || !Number.isInteger(Number(args.end_line))) {
+          return { output: `start_line and end_line must be whole numbers (got ${JSON.stringify(args.start_line)} and ${JSON.stringify(args.end_line)}). Nothing changed.`, exitCode: 1 };
+        }
         const lines = text.split(/\r?\n/);
         const s = Math.max(1, Math.min(lines.length + 1, Number(args.start_line)));
         const e = Math.max(0, Math.min(lines.length, Number(args.end_line)));
@@ -708,7 +752,7 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
         const oldT2 = oldT.replace(/\\+/g, (m) => '\\'.repeat(Math.ceil(m.length / 2)));
         if (oldT2 !== oldT && text.includes(oldT2)) {
           oldT = oldT2;
-          count = 1;
+          count = text.split(oldT2).length - 1; // still has to be unique (checked below)
         }
       }
       if (!count) {
@@ -732,10 +776,11 @@ async function executeTool(name, args, { workspace, signal, onOutput, protect = 
     }
     if (name === 'fetch_url') {
       if (!/^https?:\/\//i.test(String(args.url || ''))) return { output: 'Only http(s) URLs can be fetched.', exitCode: -1 };
-      return { output: await fetchUrl(String(args.url), args.offset) };
+      return { output: await fetchUrl(String(args.url), args.offset, signal) };
     }
     if (name === 'list_dir') {
       const p = abs(args.path);
+      if (readGuard && readGuard(p)) return { output: `Refused: ${p} can't be read by the model.`, exitCode: -1 };
       let items;
       try {
         items = fs.readdirSync(p, { withFileTypes: true }).slice(0, 500);
@@ -1364,10 +1409,16 @@ class LocalModel {
         if (ev.choices?.[0]?.finish_reason) finish = ev.choices[0].finish_reason;
         if (d.reasoning_content || d.reasoning) onThinking?.(d.reasoning_content || d.reasoning);
         if (d.content) { content += d.content; onDelta?.(d.content); }
+        // A server error sent mid-stream is an error, not an empty reply.
+        if (ev.error) throw Object.assign(new Error(`The local model server reported an error: ${ev.error.message || JSON.stringify(ev.error).slice(0, 300)}`), { detail: JSON.stringify(ev.error).slice(0, 2000) });
         for (const tc of d.tool_calls || []) {
-          const t = oaTools[tc.index ?? 0] ||= { id: tc.id || `call_${(tc.index ?? 0) + 1}`, name: '', args: '' };
+          // Pieces belong to the call with their index; a server that sends no index but a new id starts a new call.
+          let idx = tc.index;
+          if (idx == null) { const keys = Object.keys(oaTools).map(Number); const last = keys.length ? Math.max(...keys) : -1; idx = last < 0 ? 0 : (tc.id && oaTools[last]?.id && tc.id !== oaTools[last].id ? last + 1 : last); }
+          const t = oaTools[idx] ||= { id: tc.id || `call_${idx + 1}`, name: '', args: '' };
           if (tc.id) t.id = tc.id;
-          if (tc.function?.name) t.name += tc.function.name;
+          // The name comes whole (some servers repeat it in every piece): set it, don't append it.
+          if (tc.function?.name) t.name = t.name && t.name !== tc.function.name && !tc.function.name.startsWith(t.name) ? t.name + tc.function.name : tc.function.name;
           if (tc.function?.arguments) t.args += tc.function.arguments;
         }
         // llama.cpp reports exact timings (reading and writing speed), sometimes in a chunk of their own.
@@ -1469,10 +1520,19 @@ class LocalModel {
       for (const m of results.slice(-2)) if (size() > budget && typeof m.content === 'string' && m.content.length > 6000) m.content = m.content.slice(0, 3000) + '\n[… trimmed to fit the context; read a smaller part]';
       // Never out of context: the oldest messages go whole (a tool call together with its results), keeping the
       // system prompt and the newest four, until it fits. A note says something was dropped.
+      // The user's current task (the newest real user message) is never dropped, and a call goes together with its
+      // results, so no tool result is ever left without the call it answers.
       let dropped = 0;
+      const isResult = (m) => m.role === 'tool' || (m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<tool_response>'));
+      const isTask = (m) => m.role === 'user' && typeof m.content === 'string' && !isResult(m) && !m.content.startsWith('[Duet: ');
+      let task = null;
+      for (let i = messages.length - 1; i > 0; i--) if (isTask(messages[i])) { task = messages[i]; break; }
       while (size() > budget && messages.length > 6) {
-        messages.splice(1, 1); dropped++;
-        while (messages.length > 6 && messages[1].role === 'tool') { messages.splice(1, 1); dropped++; }
+        let i = 1;
+        while (i < messages.length && (messages[i] === task || (messages[i].role === 'user' && String(messages[i].content || '').startsWith('[Duet: ')))) i++;
+        if (i >= messages.length - 4) break; // only the newest few are left
+        messages.splice(i, 1); dropped++;
+        while (messages.length > 6 && i < messages.length - 4 && messages[i] && messages[i] !== task && isResult(messages[i])) { messages.splice(i, 1); dropped++; }
       }
       // Still too big with only the newest few left: their long texts are cut down, the newest message last (its
       // start and end stay).
@@ -1488,9 +1548,9 @@ class LocalModel {
     // A call that changes things (writes, edits, commands, UI patches...) resets the count for every other call, so
     // "run the tests, fix, run the tests again" or "check, wait, check again" is never blocked.
     const seen = new Map(); // call key -> { n, output }
-    let failStreak = 0, continues = 0, overflows = 0, stuck = false, emptyRetried = false, thinkOff = false;
+    let failStreak = 0, continues = 0, overflows = 0, stuck = false, emptyRetried = false, thinkOff = false, lastContTail = '';
     const NO_GUARD = new Set(['read_messages', 'list_registry', 'list_agents']);
-    const READ_ONLY = new Set(['read_file', 'list_dir', 'web_search', 'fetch_url', 'search_memory', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
+    const READ_ONLY = new Set(['read_file', 'list_dir', 'search_files', 'web_search', 'fetch_url', 'search_memory', 'search_episodes', 'memory_history', 'read_messages', 'list_registry', 'list_agents']);
     const changes = (call) => !READ_ONLY.has(call.name) && !(call.name === 'duet_ui' && ['list', 'read', 'eval'].includes(call.args?.action)) && !(call.name === 'artifact' && call.args?.action !== 'save');
     const guard = (call) => {
       if (NO_GUARD.has(call.name)) return null;
@@ -1520,7 +1580,11 @@ class LocalModel {
       usage.evalMs += r.usage.evalMs || 0; usage.promptMs += r.usage.promptMs || 0;
       // Never out of tokens: a reply cut off by the length limit carries on where it stopped, as many times as it
       // takes (it stops when a continuation adds nothing). Its parts read as one answer.
-      if (r.finish === 'length' && !r.toolCalls.length && this.getSettings().localAutoContinue !== false && String(r.content || '').trim() && continues < (Number(this.getSettings().localMaxContinues) || 1000)) {
+      // A model stuck repeating itself stops carrying on: a continuation that ends the same as the one before.
+      const contTail = String(r.content || '').trim().slice(-400);
+      const repeating = contTail.length >= 200 && contTail === lastContTail;
+      if (r.finish === 'length' && !repeating && !r.toolCalls.length && this.getSettings().localAutoContinue !== false && String(r.content || '').trim() && continues < (Number(this.getSettings().localMaxContinues) || 1000)) {
+        lastContTail = contTail;
         continues++;
         messages.push({ role: 'assistant', content: r.content }, { role: 'user', content: '[Duet: your reply reached the length limit. Continue exactly where it stopped, mid-sentence if need be. Do not repeat or summarise anything already written.]' });
         step--; continue;
@@ -1630,7 +1694,8 @@ function coreProvider(getProtect = () => null) {
   return {
     id: 'core',
     defs: (scope, ctx = {}) => TOOL_DEFS.filter((t) => !ctx.allow || ctx.allow.includes(t.name)),
-    run: (name, args, ctx = {}) => executeTool(name, args, { workspace: ctx.workspace, signal: ctx.signal, protect: getProtect() || null, onOutput: ctx.onOutput }),
+    // Workers' commands carry DUET_AGENT, so duetctl knows an agent is calling (agents can't start agents).
+    run: (name, args, ctx = {}) => executeTool(name, args, { workspace: ctx.workspace, signal: ctx.signal, protect: getProtect() || null, onOutput: ctx.onOutput, agent: ctx.scope === 'agent' ? (ctx.agentName || 'worker') : null }),
   };
 }
 

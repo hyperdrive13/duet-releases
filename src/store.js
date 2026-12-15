@@ -294,18 +294,38 @@ class Store {
   }
 
   // Damaged (a power cut mid-save, say): jsonstore keeps it aside instead of saving over it, so it can be recovered.
-  read(file, fallback) { return loadJson(file, fallback); }
+  // The chats fall back to their last-good copy (chats.json.bak) when the file itself is damaged.
+  read(file, fallback) {
+    const damaged = Symbol('damaged');
+    const existed = fs.existsSync(file);
+    const r = loadJson(file, damaged);
+    if (r !== damaged) return r;
+    if (existed && file === this.chatsFile && fs.existsSync(file + '.bak')) {
+      const bak = loadJson(file + '.bak', damaged);
+      if (bak !== damaged) { console.error(`${file} was damaged; restored the last good copy (${file}.bak)`); return bak; }
+    }
+    return fallback;
+  }
 
   write(file, data) {
     if (this.frozen) return; // a backup is being restored: the old data must not be written over it
     if (file === this.settingsFile) data = sealSettings(data, safe(), this.sealOpen !== false);
     const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
-    // Antivirus or the indexer can hold the file for a moment on Windows: try the swap a few times.
+    // Chats are written compact (they can be many MB; settings stay readable). The data reaches the disk (fsync)
+    // before the swap, so a power cut can't leave a renamed but empty file.
+    const text = JSON.stringify(data, null, file === this.chatsFile ? 0 : 1);
+    const fd = fs.openSync(tmp, 'w');
+    try { fs.writeSync(fd, text, null, 'utf8'); try { fs.fsyncSync(fd); } catch { /* not supported here */ } } finally { fs.closeSync(fd); }
+    // A last-good copy of the chats, at most every 10 minutes, for recovery if the file is ever damaged.
+    if (file === this.chatsFile && Date.now() - (this.lastBak || 0) > 600000) {
+      try { if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak'); this.lastBak = Date.now(); } catch { /* best effort */ }
+    }
+    // Antivirus or the indexer can hold the file for a moment on Windows: try the swap a few times. The wait sleeps
+    // (Atomics.wait) instead of spinning the CPU.
     for (let i = 0; ; i++) {
       try { fs.renameSync(tmp, file); return; } catch (e) {
         if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
-        const until = Date.now() + 60 * (i + 1); while (Date.now() < until) { /* short wait */ }
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60 * (i + 1)); } catch { const until = Date.now() + 60 * (i + 1); while (Date.now() < until) { /* short wait */ } }
       }
     }
   }

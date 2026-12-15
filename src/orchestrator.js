@@ -46,6 +46,7 @@ const stepsSetting = (v, def) => (v === '' || v == null || Number.isNaN(Number(v
 const SUB_AGENT_STEPS = 25;
 // Read-only tools every worker keeps on top of its own list: shared memory search and its mailbox.
 const WORKER_EXTRAS = ['search_memory', 'search_episodes', 'memory_history', 'send_message', 'read_messages', 'list_registry'];
+const OS_NAME = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'Mac' : 'Linux';
 const localName = (brain) => brain?.state?.localIdentity?.name || 'Local';
 
 /**
@@ -71,21 +72,34 @@ function agentsSection(brain) {
     'Your agents are your crew in Duet\'s Station, where the user watches them work: every agent you create gets its own pod, and it lights up while you delegate to it. ' +
     'When you delegate, build a crew rather than throwaway helpers: for a kind of work that will come up again (research, building, testing, reviewing, docs), ' +
     'create_agent once with a clear role, focused instructions and only the tools it needs, then hand it tasks with run_agent; use spawn_agent only for one-offs. ' +
-    'Give independent parts to different agents so they work in parallel, then check and combine their reports yourself.' +
+    'Give independent parts to different agents so they work in parallel, then check and combine their reports yourself. ' +
+    'Each agent has an engine: "local" runs on you with Duet\'s tools; "claude", "gemini", "chatgpt" or "grok" runs on that cloud model through the user\'s subscription, with its own tools ' +
+    '(use a cloud engine for work that needs a stronger model, and keep routine work local). run_team runs several agents on one task in a pattern: ' +
+    'parallel (all at once, then merged), pipeline (each builds on the previous one), debate (they critique each other, a judge decides) or supervisor (a lead splits the work and checks it).' +
     // No run counts here: they would change the system prompt after every agent run (list_agents shows them).
-    (agents.length ? '\nAgents you have created:\n' + agents.map((a) => `- ${a.name}: ${a.role || a.instructions.slice(0, 100)}`).join('\n') : '\nYou have not created any agents yet.');
+    (agents.length ? '\nAgents you have created:\n' + agents.map((a) => `- ${a.name}${a.engine && a.engine !== 'local' ? ` [${a.engine}]` : ''}: ${a.role || a.instructions.slice(0, 100)}`).join('\n') : '\nYou have not created any agents yet.');
 }
 
+const ENGINE_PARAM = { type: 'string', enum: ['local', 'claude', 'gemini', 'chatgpt', 'grok'], description: 'The model it runs on: local (you, with Duet\'s tools; default) or a cloud model through the user\'s subscription' };
 const AGENT_TOOL_DEFS = [
-  { name: 'create_agent', description: 'Create or update a reusable agent (a specialist that runs on this PC with tools).',
+  { name: 'create_agent', description: 'Create or update a reusable agent (a specialist with its own instructions, tools and engine).',
     parameters: { type: 'object', properties: { name: { type: 'string' }, role: { type: 'string', description: 'One line: what this agent is for' },
       instructions: { type: 'string', description: 'How the agent should work: its approach, standards and output format' },
-      tools: { type: 'array', items: { type: 'string', enum: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] }, description: 'Tools it may use (default: all)' } },
+      tools: { type: 'array', items: { type: 'string', enum: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] }, description: 'Tools it may use (default: all; local engine only, cloud models bring their own)' },
+      engine: ENGINE_PARAM },
     required: ['name', 'instructions'] } },
   { name: 'run_agent', description: 'Give one of your saved agents a task and get its report back.',
     parameters: { type: 'object', properties: { name: { type: 'string' }, task: { type: 'string' } }, required: ['name', 'task'] } },
   { name: 'spawn_agent', description: 'Start a one-off helper agent with a role for a single task, and get its report back.',
-    parameters: { type: 'object', properties: { role: { type: 'string' }, task: { type: 'string' } }, required: ['role', 'task'] } },
+    parameters: { type: 'object', properties: { role: { type: 'string' }, task: { type: 'string' }, engine: ENGINE_PARAM }, required: ['role', 'task'] } },
+  { name: 'run_team', description: 'Run several agents on one task in a multi-agent pattern and get the combined result.',
+    parameters: { type: 'object', properties: {
+      pattern: { type: 'string', enum: ['parallel', 'pipeline', 'debate', 'supervisor'], description: 'parallel: all at once, merged; pipeline: in order, each builds on the last; debate: they critique each other, the judge decides; supervisor: the judge (lead) splits the task, members do the parts, the lead checks them' },
+      members: { type: 'array', items: { type: 'string' }, description: 'Saved agent names, engine names ("claude" = a helper on Claude), or "engine:role" ("gemini:security reviewer")' },
+      task: { type: 'string' },
+      judge: { type: 'string', description: 'Optional: the agent (name, engine or engine:role) that judges, merges or leads' },
+      rounds: { type: 'number', description: 'Debate rounds (1-3, default 1)' } },
+    required: ['pattern', 'members', 'task'] } },
   { name: 'list_agents', description: 'List the agents you have created.', parameters: { type: 'object', properties: {} } },
 ];
 
@@ -201,7 +215,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
   try { skills = useBrain && brain ? sharedOf(brain).skills.entries().filter((x) => x.state === 'approved' && !x.hostBound) : []; } catch { skills = []; }
   const skillList = skills.slice(0, 60).map((x) => `- ${x.manifest.name}: ${String(x.manifest.description).replace(/\s+/g, ' ').slice(0, 110)}`).join('\n');
   return [
-    `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
+    `You are the local model (${modelLabel(cfg.model)}) running on the user's own ${OS_NAME} PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
     brain?.strand ? brain.strand.creatorSection() : '',
     identityLine(brain),
     toolsLine,
@@ -855,19 +869,139 @@ class TurnRunner {
       if (this.brain?.strand && ['search_memory', 'search_episodes', 'memory_history', 'send_message', 'read_messages', 'list_registry'].includes(name)) return await this.brain.strand.runTool(name, args, localName(this.brain));
       if (name === 'list_agents') {
         const list = this.brain.listAgents();
-        return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}`).join('\n') : 'No agents yet.' };
+        return { output: list.length ? list.map((a) => `${a.name}: ${a.role} | engine: ${a.engine || 'local'} | tools: ${a.tools.join(', ')} | runs: ${a.runs || 0}${a.createdBy && a.createdBy !== 'local' ? ` | made by ${a.createdBy}` : ''}`).join('\n') : 'No agents yet.' };
       }
       if (name === 'create_agent') {
-        const a = this.brain.saveAgent(args);
+        const a = this.brain.saveAgent({ ...args, createdBy: 'local' });
         this.emit({ type: 'agents-changed' });
-        return { output: `Saved agent "${a.name}" (${a.tools.join(', ')}).` };
+        return { output: `Saved agent "${a.name}" (engine: ${a.engine}; ${a.engine === 'local' ? a.tools.join(', ') : 'its own tools'}).` };
       }
-      const def = name === 'run_agent' ? this.brain.getAgent(args.name) : { name: 'helper', role: args.role, instructions: args.role, tools: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] };
+      if (name === 'run_team') return await this.runTeamTool(args, entry);
+      const def = name === 'run_agent' ? this.brain.getAgent(args.name) : { name: 'helper', role: args.role, instructions: args.role, engine: args.engine, tools: ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'] };
       if (!def) return { output: `No agent named "${args.name}". Create it first with create_agent.`, exitCode: -1 };
-      return await this.runSubAgent(def, String(args.task || ''), entry);
+      return await this.runMember(def, String(args.task || ''), entry);
     } catch (e) {
       return { output: `Agent error: ${e.message}`, exitCode: -1 };
     }
+  }
+
+  /** Runs one agent on its engine: the local model (runSubAgent) or a cloud model (runCloudAgent). */
+  runMember(def, task, entry) {
+    return require('./crew').normEngine(def.engine) === 'local' ? this.runSubAgent(def, task, entry) : this.runCloudAgent(def, task, entry);
+  }
+
+  /**
+   * One agent run on a cloud model: a fresh one-shot session of its subscription app (Claude Code, agy, Codex, Grok
+   * Build), with its own tools and the same permissions as in a chat; or its API when that model is set to use a key.
+   * No worker lease: it doesn't use this PC's model, and its app enforces its own limits.
+   */
+  async runCloudAgent(def, task, entry) {
+    const crew = require('./crew');
+    const engine = crew.normEngine(def.engine);
+    const who = NAME[engine] || engine;
+    const label = def.name === 'helper' ? `helper (${String(def.role || '').slice(0, 40)}) on ${who}` : def.name;
+    if (!providers.enabledModels(this.settings).includes(engine)) return { output: `Agent ${label} runs on ${who}, which is switched off in Settings → Models. Switch it on, or give the agent the local engine.`, exitCode: -1 };
+    const cap = this.capacity?.check(engine);
+    if (cap?.over) return { output: `Agent ${label} not started: ${who} is at its usage limit (${cap.reason}). Try the local engine or another model.`, exitCode: -1 };
+    const strand = this.useBrain ? this.brain?.strand : null;
+    if (strand) { try { strand.setAgent(label, { role: def.role || 'agent', status: 'working', task: task.slice(0, 160), parent: localName(this.brain), engine }); } catch { /* registry busy */ } }
+    const act = this.activity(`Agent ${label} is working on ${who}`, { model: engine, chatId: this.chat.id });
+    const sh = this.brain ? sharedOf(this.brain) : null;
+    const t0 = Date.now();
+    try {
+      const prompt = crew.cloudAgentPreamble(def, { owner: `${localName(this.brain)} (the user's local model) and the user` }) + (strand ? strand.registryTable(label) : '') + (def._brief ? task : crew.memberPrompt(def, task));
+      const timeoutMs = (Number(this.settings.workerMinutes) || Number(this.settings.timeoutMin) || 20) * 60000;
+      let r;
+      if (providers.viaOf(engine, this.settings) === 'api') {
+        const key = this.apiKey(engine);
+        if (!key) throw new Error(`no API key for ${who} (Settings → Models)`);
+        const modelName = await this.apiModelName(engine, providers.byId[engine], key);
+        r = await runApi({ base: providers.apiBase(engine), key, model: modelName, name: who, timeoutMs, signal: this.abort.signal,
+          messages: [{ role: 'system', content: `You are ${who}, working as an agent inside Duet. You have no tools here: answer from what you know and what the brief contains.` }, { role: 'user', content: prompt }] });
+        r.usage ||= { modelName };
+      } else {
+        const exe = this.exes?.[engine];
+        if (!exe) throw new Error(`${who}'s app was not found on this PC (Settings → Models)`);
+        const opts = {
+          exe, model: providers.modelSetting(engine, this.settings), effort: engine === 'chatgpt' ? this.settings.chatgptEffort || '' : '',
+          cwd: this.settings.projectDir || this.workspace,
+          addDirs: [this.settings.projectDir, this.useBrain ? this.brain.dir : null].filter(Boolean),
+          timeoutMs, fullAccess: engine === 'gemini' && this.settings.geminiFullAccess !== false,
+          env: { DUET_MODEL: engine, DUET_CHAT: this.chat.id, DUET_AGENT: label }, signal: this.abort.signal,
+        };
+        const mode = this.settings[`${engine}FullAccess`] !== false ? 'full' : claudePerm.modeOf(this.settings);
+        const idle = {}; // runClaude fills in hold/release: its idle watchdog pauses while the user decides
+        const perm = engine === 'claude' ? await claudePerm.bridge.session(mode, ({ tool, input, id }) => this.askInChat('claude', claudePerm.describe(tool, input), id, entry, idle)) : null;
+        if (perm) Object.assign(opts, { extraArgs: perm.args, idle });
+        if (engine === 'chatgpt') opts.extraArgs = claudePerm.codexArgs(mode, opts.addDirs);
+        if (engine === 'grok') {
+          const dirs = [opts.cwd, ...opts.addDirs];
+          let n = 0;
+          Object.assign(opts, { alwaysApprove: mode === 'full', onPermission: async (params) => {
+            const verdict = claudePerm.grokDecision(mode, params, dirs);
+            if (verdict !== 'ask') return verdict;
+            const q = claudePerm.grokRequest(params);
+            return this.askInChat('grok', { name: q.name, what: q.what, command: q.command }, `grok-agent-${Date.now()}-${n++}`, entry, null);
+          } });
+        }
+        try { r = await CLI_RUNNERS[engine]({ ...opts, prompt, sessionId: null }); } finally { perm?.end(); }
+        r.usage ||= this.bareUsage(engine, opts);
+      }
+      this.recordUsage(engine, entry, r.usage);
+      const text = String(r.text || '').trim();
+      // Team steps (_brief) and ad-hoc helpers don't count: runTeamTool counts one run per saved member at the end.
+      if (def.name !== 'helper' && !def.adhoc && !def._brief && this.brain?.getAgent?.(def.name)) { this.brain.noteAgentRun(def.name, text); this.emit({ type: 'agents-changed' }); }
+      if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: text.slice(0, 300) }); } catch { /* registry busy */ } }
+      try { sh?.strategies.record('workers', `cloud:${engine}`, { ok: !!text, ms: Date.now() - t0 }); } catch { /* stats only */ }
+      return { output: `Report from agent ${label} (${who}; unverified: check what matters before relying on it):\n${text || '(no report)'}` };
+    } catch (e) {
+      if (strand) { try { strand.setAgent(label, { status: 'failed', lastResult: e.message }); } catch { /* registry busy */ } }
+      try { sh?.strategies.record('workers', `cloud:${engine}`, { ok: false, ms: Date.now() - t0 }); } catch { /* stats only */ }
+      if (this.abort.signal.aborted) throw e;
+      if (e.hint === 'capacity') this.capacity?.mark(engine, e.message, e.detail);
+      return { output: `Agent ${label} on ${who} failed: ${e.message}`, exitCode: -1 };
+    } finally { act.end(); }
+  }
+
+  /** run_team: several agents on one task in a multi-agent pattern (crew.js). */
+  async runTeamTool(args, entry) {
+    const crew = require('./crew');
+    const get = (n) => this.brain?.getAgent?.(n) || null;
+    const refs = Array.isArray(args.members) ? args.members : String(args.members || '').split(',');
+    const members = [], unknown = [];
+    for (const ref of refs.map((x) => (typeof x === 'string' ? x.trim() : x)).filter(Boolean).slice(0, 6)) {
+      const m = crew.resolveMember(ref, get);
+      if (m) members.push(m); else unknown.push(String(ref));
+    }
+    if (unknown.length) return { output: `Unknown team members: ${unknown.join(', ')}. Use saved agent names (list_agents), an engine (local, claude, gemini, chatgpt, grok) or "engine:role".`, exitCode: -1 };
+    const judge = args.judge ? crew.resolveMember(args.judge, get) : null;
+    if (args.judge && !judge) return { output: `Unknown judge "${args.judge}".`, exitCode: -1 };
+    // Local members share this PC's model: they take turns (one at a time), so a team never waits out the worker-slot
+    // timeout or runs into the per-answer worker limit (a team is one agents call, bounded by its members and rounds).
+    let localQueue = Promise.resolve();
+    const ask = async (m, prompt) => {
+      // The member brief is already built by crew.js: a local member gets it as its task with no extra instructions.
+      const def = { ...m, instructions: '', role: m.role, _brief: true };
+      let r;
+      if (crew.normEngine(m.engine) === 'local') {
+        const prev = localQueue;
+        let release;
+        localQueue = new Promise((res) => { release = res; });
+        await prev;
+        try { r = await this.runMember(def, prompt, entry); } finally { release(); }
+      } else r = await this.runMember(def, prompt, entry);
+      if (r.exitCode === -1) throw new Error(r.output);
+      return String(r.output || '').replace(/^Report from (?:agent|worker) [^\n]*\n/, '');
+    };
+    const r = await crew.runTeam({ pattern: args.pattern, members, task: String(args.task || ''), judge, rounds: args.rounds, signal: this.abort.signal, ask,
+      onStep: (s) => this.send('phase', { entryId: entry?.id, phase: `team: ${s.member} ${s.error ? 'failed' : 'done'} (${s.phase})` }) });
+    // One run per saved member that took part (not one per round or stage).
+    for (const m of members) {
+      if (m.adhoc || !this.brain?.getAgent?.(m.name) || !r.steps.some((s) => s.member === m.name && !s.error)) continue;
+      try { this.brain.noteAgentRun(m.name, r.final); } catch { /* stats only */ }
+    }
+    this.emit({ type: 'agents-changed' });
+    return { output: crew.teamReport(r) };
   }
 
   /** One agent run: the same local model with the agent's own instructions and tools. Agents can't spawn agents. */
@@ -884,7 +1018,8 @@ class TurnRunner {
     let tools = require('./workers').Workers.narrow(def.tools?.length ? def.tools : null, parentTools);
     if (tools.includes('write_file') && !tools.includes('edit_file') && parentTools.includes('edit_file')) tools = [...tools, 'edit_file'];
     if (!tools.length) return { output: `Worker not started: none of the tools it needs (${(def.tools || []).join(', ')}) are available to this answer.`, exitCode: -1 };
-    const lease = workers ? await workers.acquire({ label, role: def.role || def.name, task, turnId: this.turn.id, parent: localName(this.brain), tools, budget, signal: this.abort.signal }) : null;
+    // Team steps (_brief) don't count against the per-answer worker limit: runTeamTool bounds them itself.
+    const lease = workers ? await workers.acquire({ label, role: def.role || def.name, task, turnId: def._brief ? null : this.turn.id, parent: localName(this.brain), tools, budget, signal: this.abort.signal }) : null;
     if (lease?.refused) return { output: `Worker not started: ${lease.reason}.`, exitCode: -1 };
     const strategy = def.name === 'helper' ? 'spawn_agent' : `run_agent:${def.name}`;
     const t0 = Date.now();
@@ -893,7 +1028,7 @@ class TurnRunner {
     if (strand) { try { strand.setAgent(label, { role: def.role || 'agent', status: 'working', task: task.slice(0, 160), parent: localName(this.brain) }); } catch { /* registry busy */ } }
     try {
       const system = [
-        `You are "${label}", an agent created by ${localName(this.brain)} (the user's local model) inside Duet, running on the user's Windows PC.`,
+        `You are "${label}", an agent created by ${localName(this.brain)} (the user's local model) inside Duet, running on the user's ${OS_NAME} PC.`,
         strand ? strand.creatorSection() : '',
         def.role ? `Your role: ${def.role}` : '',
         def.instructions || '',
@@ -907,7 +1042,7 @@ class TurnRunner {
       const r = await this.local.runAgent({ ...this.localRunOptions(entry, { agentName: label }), ...(lease ? { signal: lease.signal } : {}), system, prompt, maxSteps: steps,
         toolset: this.toolbox().for('agent', { chatId: this.chat.id, entry, agentName: label, allow: tools, alsoAllow: WORKER_EXTRAS, ...this.askCtx(entry) }) });
       this.recordUsage('local', entry, { modelName: r.modelName, input: r.usage.input, output: r.usage.output });
-      if (def.name !== 'helper') { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
+      if (def.name !== 'helper' && !def.adhoc && !def._brief) { this.brain.noteAgentRun(def.name, r.text); this.emit({ type: 'agents-changed' }); }
       if (strand) { try { strand.setAgent(label, { status: 'done', lastResult: String(r.text || '').slice(0, 300) }); } catch { /* registry busy */ } }
       const timedOut = lease && workers.get(lease.id)?.state === 'timed-out';
       lease?.end({ ok: !!r.text, report: r.text, steps: r.steps ?? null });
@@ -1164,14 +1299,17 @@ class TurnRunner {
         const topics = [...new Set(String(this.turn.prompt || '').toLowerCase().match(/[a-z][a-z0-9-]{4,}/g) || [])].filter((w) => !/^(about|after|again|there|their|these|those|which|would|could|should|please|thanks|where|while|what|when|with|from|have|this|that|your)$/.test(w)).slice(0, 3);
         if (reply) sharedOf(this.brain).identity.observeReply(reply, { tools, topics, model: this.local.cfg().model });
       } catch { /* identity unavailable */ }
-      if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
-      else if (this.settings.localReflect !== false && this.brain.noteReflect(Number(this.settings.localReflectEvery) || 5)) this.reflect().catch((e) => console.error('reflection failed', e));
-      // The strand's loop pass (distill skills, fold, commit), in the background on the background profile.
-      const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
-      if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
-      const galaxy = sharedOf(this.brain).galaxy;
-      galaxy.noteAnswer();
-      if (galaxy.growDue()) this.galaxyGrow().catch((e) => console.error('galaxy growth failed', e));
+      // After-turn bookkeeping never fails the turn: the answer is already saved and shown.
+      try {
+        if (this.brain.noteLocalReply({ usedTools, toolsEnabled: this.local.cfg().tools !== 'off' })) this.chooseName().catch((e) => console.error('naming failed', e));
+        else if (this.settings.localReflect !== false && this.brain.noteReflect(Number(this.settings.localReflectEvery) || 5)) this.reflect().catch((e) => console.error('reflection failed', e));
+        // The strand's loop pass (distill skills, fold, commit), in the background on the background profile.
+        const every = Math.max(1, Number(this.settings.memoryLoopEvery) || 3);
+        if (this.brain.strand && this.settings.memoryLoop !== false && (this.brain.state.reflectCount || 0) % every === 0) this.strandPass().catch((e) => console.error('strand pass failed', e));
+        const galaxy = sharedOf(this.brain).galaxy;
+        galaxy.noteAnswer();
+        if (galaxy.growDue()) this.galaxyGrow().catch((e) => console.error('galaxy growth failed', e));
+      } catch (e) { console.error('after-turn bookkeeping failed', e); }
     }
   }
 

@@ -274,21 +274,99 @@ function runTeachers() {
   const providers = require('./providers');
   const runners = { claude: [runClaude, 'claude', 'claudePath'], gemini: [runAgy, 'agy', 'agyPath'], chatgpt: [runCodex, 'codex', 'codexPath'], grok: [runGrok, 'grok', 'grokPath'] };
   const s = store.settings;
-  const askers = providers.enabledModels(s).filter((m) => runners[m] && providers.viaOf?.(m, s) !== 'api').map((m) => {
+  const bg = backgroundSignal(); // quitting Duet stops the teachers' CLIs
+  // A model at its usage limit sits this review out; one that hits its limit now is marked, like in a chat.
+  const askers = providers.enabledModels(s).filter((m) => runners[m] && providers.viaOf?.(m, s) !== 'api' && !capacity.check(m).over).map((m) => {
     const [run, bin, key] = runners[m];
     const exe = resolveExe(bin, s[key]);
     if (!exe) return null;
     const name = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' }[m];
     return {
       id: m, name,
-      ask: async (prompt) => (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace,
-        addDirs: [brain.dir, evolution.sourceDir].filter(Boolean), timeoutMs: 15 * 60000, fullAccess: s[`${m}FullAccess`] !== false })).text,
+      ask: async (prompt) => {
+        try {
+          return (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace, signal: bg.signal,
+            addDirs: [brain.dir, evolution.sourceDir].filter(Boolean), timeoutMs: 15 * 60000, fullAccess: s[`${m}FullAccess`] !== false })).text;
+        } catch (e) { if (e.hint === 'capacity') { try { capacity.mark(m, e.message, e.detail); } catch { /* best effort */ } } throw e; }
+      },
     };
   }).filter(Boolean);
   teachersRunning = evolution.teachers(askers)
     .then((r) => { emit({ type: 'evolve-changed', teachers: r.teachers }); return r; })
-    .finally(() => { teachersRunning = null; });
+    .catch((e) => { console.error('teachers review failed', e.message); return { teachers: [], error: e.message }; })
+    .finally(() => { bg.done(); teachersRunning = null; });
   return teachersRunning;
+}
+
+/**
+ * Runs one crew agent outside a chat turn (duetctl agent run/team, called by any model or you): a cloud engine as a
+ * one-shot session of its subscription app with its own tools, the same way the teachers review runs; the local
+ * engine as a plain answer (in a chat, the local model's run_agent gives local agents Duet's tools).
+ */
+// Background model runs outside a chat turn (crew runs from duetctl or the Station, the teachers review): each gets
+// a stop signal from here, so quitting Duet (or Stop in the Station) ends them instead of leaving CLIs running.
+const backgroundRuns = new Set();
+function backgroundSignal() {
+  const ac = new AbortController();
+  backgroundRuns.add(ac);
+  return { signal: ac.signal, done: () => backgroundRuns.delete(ac), abort: () => ac.abort() };
+}
+function stopBackgroundRuns() { for (const ac of backgroundRuns) { try { ac.abort(); } catch { /* gone */ } } backgroundRuns.clear(); }
+
+async function crewAsk(member, prompt, { by = 'user', signal = null } = {}) {
+  const crew = require('./crew');
+  const providers = require('./providers');
+  const claudePerm = require('./claude-perm');
+  const s = store.settings;
+  const engine = crew.normEngine(member.engine);
+  const who = crew.ENGINE_NAMES[engine];
+  if (signal?.aborted) throw new Error('Stopped.');
+  const brief = crew.cloudAgentPreamble(member, { owner: by === 'user' ? 'the user' : `${({ claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok', local: 'the local model' })[by] || by} and the user` }) + prompt;
+  if (engine === 'local') {
+    if (!local?.configured()) throw new Error('The local model is not loaded.');
+    // The main model (not the small CPU helper), and told plainly it has no tools on this path.
+    const r = await local.chatOnce({ messages: [{ role: 'system', content: `You are "${member.name}", an agent in the user's Duet crew${member.role ? `: ${member.role}` : ''}. You have no tools in this run: answer the brief directly and completely from what you know, and say what you would need to check.` }, { role: 'user', content: brief }], tools: null, role: 'background', pinMain: true, signal });
+    return require('./local').cleanModelText(r.content);
+  }
+  if (!providers.enabledModels(s).includes(engine)) throw new Error(`${who} is switched off (Settings → Models).`);
+  const cap = capacity?.check?.(engine);
+  if (cap?.over) throw new Error(`${who} is at its usage limit right now (${cap.reason}).`);
+  const record = (u) => { try { usage.record({ model: engine, chatId: null, mode: 'agent', kind: 'agent', usage: u }); emit({ type: 'usage-changed' }); } catch { /* best effort */ } };
+  try {
+    if (providers.viaOf(engine, s) === 'api') {
+      const key = keys.get(engine);
+      const model = providers.modelSetting(engine, s);
+      if (!key || !model) throw new Error(`${who} uses an API key here; pick its model and key in Settings → Models.`);
+      const { runApi } = require('./api-model');
+      const r = await runApi({ base: providers.apiBase(engine), key, model, name: who, timeoutMs: 14 * 60000, signal, messages: [{ role: 'user', content: brief }] });
+      record(r.usage || { modelName: model });
+      return String(r.text || '').trim();
+    }
+    const { runCodex, runGrok } = require('./cli-more');
+    const runners = { claude: [runClaude, 'claude', 'claudePath'], gemini: [runAgy, 'agy', 'agyPath'], chatgpt: [runCodex, 'codex', 'codexPath'], grok: [runGrok, 'grok', 'grokPath'] };
+    const [run, bin, keyName] = runners[engine];
+    const exe = resolveExe(bin, s[keyName]);
+    if (!exe) throw new Error(`${who}'s app was not found on this PC.`);
+    // The same permissions as in a chat (Settings → Models → Permissions). Nobody can answer an "ask" here, so it
+    // runs as "edit" (file edits allowed, anything riskier declined).
+    let mode = s[`${engine}FullAccess`] !== false ? 'full' : claudePerm.modeOf(s);
+    if (mode === 'ask') mode = 'edit';
+    const cwd = s.projectDir || store.workspace;
+    const addDirs = [s.projectDir, brain.dir].filter(Boolean);
+    const opts = { exe, prompt: brief, model: providers.modelSetting(engine, s) || undefined, cwd, addDirs, timeoutMs: 14 * 60000, signal,
+      fullAccess: engine === 'gemini' && s.geminiFullAccess !== false, env: { DUET_MODEL: engine, DUET_AGENT: member.name } };
+    const perm = engine === 'claude' ? await claudePerm.bridge.session(mode, async () => false) : null;
+    if (perm) opts.extraArgs = perm.args;
+    if (engine === 'chatgpt') opts.extraArgs = claudePerm.codexArgs(mode, addDirs);
+    if (engine === 'grok') Object.assign(opts, { alwaysApprove: mode === 'full', onPermission: async (params) => { const v = claudePerm.grokDecision(mode, params, [cwd, ...addDirs]); return v === 'ask' ? false : v; } });
+    let r;
+    try { r = await run(opts); } finally { perm?.end(); }
+    record(r.usage || { modelName: providers.modelSetting(engine, s) || null });
+    return String(r.text || '').trim();
+  } catch (e) {
+    if (e.hint === 'capacity') { try { capacity.mark(engine, e.message, e.detail); } catch { /* best effort */ } }
+    throw e;
+  }
 }
 
 /** Evolution panel → "Evolve now": one evolution pass outside a turn. */
@@ -338,7 +416,17 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => { const z = Number(store.settings.zoom) || 1; if (z !== 1) win.webContents.setZoomFactor(z); });
   win.loadFile(path.join(rendererDir(), 'index.html'));
   // Links in answers open in the default browser, never inside the app.
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // A page opened from an artifact (its own code can call window.open without a click) asks first, so an artifact
+  // can't send data to a site or open tabs on its own.
+  win.webContents.setWindowOpenHandler(({ url, frame }) => {
+    if (!/^https?:/i.test(url)) return { action: 'deny' };
+    const fromFrame = frame && win && frame !== win.webContents.mainFrame;
+    if (!fromFrame) { shell.openExternal(url); return { action: 'deny' }; }
+    dialog.showMessageBox(win, { type: 'question', buttons: ['Open', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Open a web page?',
+      message: 'An artifact wants to open a web page in your browser.', detail: url.slice(0, 500) })
+      .then((r) => { if (r.response === 0) shell.openExternal(url); }).catch(() => {});
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   // An artifact frame can only show artifact pages; web links in it open in the browser.
   win.webContents.on('will-frame-navigate', (e) => {
@@ -647,7 +735,8 @@ function registerIpc() {
     store.saveChats();
     return { projectDir: c.projectDir };
   });
-  ipcMain.handle('chats:openFolder', (_e, dir) => (dir && require('fs').existsSync(dir) ? shell.openPath(dir) : 'missing'));
+  // Folders only: openPath on a file would run it (.exe, .bat, .lnk).
+  ipcMain.handle('chats:openFolder', (_e, dir) => { try { return dir && require('fs').statSync(String(dir)).isDirectory() ? shell.openPath(String(dir)) : 'missing'; } catch { return 'missing'; } });
   // "Always allow" rules of a chat: forget one (key) or all (no key).
   ipcMain.handle('chats:forgetAllowed', (_e, { id, key }) => {
     const c = findChat(id);
@@ -1327,9 +1416,12 @@ function registerRest() {
   pty.onCrash = (c) => { console.error(`terminal host ended unexpectedly (code ${c.code}, ${c.terminals} terminal(s) open) ${c.stderr || ''}`); if (c.terminals) emit({ type: 'toast', text: 'A terminal crashed and was closed. Duet itself is fine.' }); };
   ipcMain.handle('term:start', (_e, { cols, rows, chatId }) => {
     const id = crypto.randomUUID();
-    const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    // Windows: PowerShell. Linux and macOS: the user's login shell ($SHELL), else bash.
+    const win32 = process.platform === 'win32';
+    const shell = win32 ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : (process.env.SHELL && require('fs').existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/bash');
     // Starts in the current chat's project folder when it has one.
-    const p = pty.spawn(shell, ['-NoLogo'], { name: 'xterm-256color', cols: cols || 100, rows: rows || 20, cwd: termDir(chatId), env: cleanEnv() });
+    const p = pty.spawn(shell, win32 ? ['-NoLogo'] : ['-l'], { name: 'xterm-256color', cols: cols || 100, rows: rows || 20, cwd: termDir(chatId), env: cleanEnv() });
     terms.set(id, p);
     p.onData((data) => emit({ type: 'term-data', id, data }));
     p.onExit(() => { terms.delete(id); emit({ type: 'term-exit', id }); });
@@ -1395,7 +1487,39 @@ function registerRest() {
   // Station → Crew → Recruit: an owner adds or changes a crew member (the same store the model's create_agent uses).
   ipcMain.handle('brain:saveAgent', (_e, a) => {
     if (Array.isArray(a?.tools) && !a.tools.length) throw new Error('Pick at least one tool the agent may use.');
-    const r = brain.saveAgent({ name: String(a?.name || '').slice(0, 60), role: String(a?.role || '').slice(0, 200), instructions: String(a?.instructions || '').slice(0, 6000), tools: Array.isArray(a?.tools) ? a.tools.map(String) : undefined });
+    const r = brain.saveAgent({ name: String(a?.name || '').slice(0, 60), role: String(a?.role || '').slice(0, 200), instructions: String(a?.instructions || '').slice(0, 6000), tools: Array.isArray(a?.tools) ? a.tools.map(String) : undefined, engine: a?.engine ? String(a.engine) : undefined, createdBy: 'user' });
+    emit({ type: 'agents-changed' });
+    return r;
+  });
+  // Station → Crew: run a crew member or a team now, outside a chat (the same runner duetctl agent uses).
+  // Each Station run gets an id the renderer can stop (brain:stopRun); quitting Duet stops them all.
+  const stationRuns = new Map(); // runId -> backgroundSignal()
+  const stationRun = async (runId, fn) => {
+    const bg = backgroundSignal();
+    const id = String(runId || crypto.randomUUID());
+    stationRuns.set(id, bg);
+    try { return await fn(bg.signal); } finally { bg.done(); stationRuns.delete(id); }
+  };
+  ipcMain.handle('brain:stopRun', (_e, runId) => { const bg = stationRuns.get(String(runId)); if (bg) bg.abort(); return !!bg; });
+  ipcMain.handle('brain:runAgent', async (_e, { name, task, runId }) => {
+    const crew = require('./crew');
+    const m = crew.resolveMember(String(name || ''), (n) => brain.getAgent(n));
+    if (!m) throw new Error(`No agent named "${name}".`);
+    if (!String(task || '').trim()) throw new Error('Give the agent a task.');
+    const text = await stationRun(runId, (signal) => withActivity(`Agent ${m.name} is working on ${crew.ENGINE_NAMES[m.engine]}`, { model: m.engine }, () => crewAsk(m, crew.memberPrompt(m, String(task)), { signal })));
+    if (!m.adhoc) brain.noteAgentRun(m.name, text);
+    emit({ type: 'agents-changed' });
+    return text;
+  });
+  ipcMain.handle('brain:runTeam', async (_e, { pattern, members, task, judge, rounds, runId }) => {
+    const crew = require('./crew');
+    const get = (n) => brain.getAgent(n);
+    const list = (Array.isArray(members) ? members : []).slice(0, 6).map((r) => crew.resolveMember(String(r), get)).filter(Boolean);
+    const r = await stationRun(runId, (signal) => withActivity(`A ${crew.normPattern(pattern)} team of ${list.length} is working`, { model: 'brain' }, () =>
+      crew.runTeam({ pattern, members: list, task: String(task || ''), judge: judge ? crew.resolveMember(String(judge), get) : null, rounds, signal, ask: (m, p) => crewAsk(m, p, { signal }),
+        onStep: (s) => emit({ type: 'team-step', step: s }) })));
+    // One run per saved member that took part, as in a chat's run_team.
+    for (const m of list) if (!m.adhoc && r.steps.some((s) => s.member === m.name && !s.error)) { try { brain.noteAgentRun(m.name, r.final); } catch { /* stats only */ } }
     emit({ type: 'agents-changed' });
     return r;
   });
@@ -1845,7 +1969,7 @@ app.whenReady().then(async () => {
   // duetctl: every model (and you) can drive Duet from a terminal; see ctl.js and ctl-tools.js.
   try {
     ctl = new (require('./ctl').Ctl)({ dataDir: app.getPath('userData'), log: (l) => console.log(l),
-      tools: require('./ctl-tools').makeTools({ liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, router, providers: require('./providers'), version: () => app.getVersion() }) });
+      tools: require('./ctl-tools').makeTools({ liveUi, artifacts, store, emit, findChat, chatProjectDir, selfupdate, evolution, strand, router, brain, crewAsk, bgSignal: backgroundSignal, providers: require('./providers'), version: () => app.getVersion() }) });
     ctl.install();
     ctl.start().then(() => { brain.ctlAvailable = true; try { if (store.settings.useBrain !== false) brain.writeContext(store.workspace); } catch { /* next turn */ } }).catch((e) => console.error('duetctl server failed', e.message));
   } catch (e) { console.error('duetctl setup failed', e.message); }
@@ -2143,6 +2267,7 @@ app.on('before-quit', (e) => {
   appQuitting = true;
   try { watchdog?.markClean(); } catch { /* best effort */ }
   for (const r of running.values()) r.stop();
+  stopBackgroundRuns(); // crew runs and the teachers review: don't leave their CLIs running after Duet closes
   store?.flush();
   for (const p of terms.values()) { try { p.kill(); } catch { /* gone */ } }
   try { pty.shutdown(); } catch { /* gone */ }

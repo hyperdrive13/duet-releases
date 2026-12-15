@@ -936,14 +936,19 @@ class Brain {
     return files.map((f) => readJson(path.join(this.agentDir, f), null)).filter(Boolean).sort((a, b) => String(b.lastRun || b.createdAt).localeCompare(String(a.lastRun || a.createdAt)));
   }
   getAgent(name) { return readJson(path.join(this.agentDir, slugify(name) + '.json'), null); }
-  saveAgent({ name, role, instructions, tools }) {
+  // engine: the model the agent runs on (crew.js ENGINES): the local model, or a cloud model through its own app.
+  // createdBy: who made it (local, claude, gemini, chatgpt, grok, or you).
+  saveAgent({ name, role, instructions, tools, engine, createdBy }) {
     const slug = slugify(name);
     if (!slug || !String(instructions || role || '').trim()) throw new Error('An agent needs a name and instructions.');
     const prev = this.getAgent(slug) || {};
     const valid = ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'web_search', 'fetch_url'];
+    const { normEngine } = require('./crew');
     const agent = {
       ...prev, name: slug, role: String(role || prev.role || '').slice(0, 200), instructions: String(instructions || prev.instructions || '').slice(0, 6000),
       tools: (Array.isArray(tools) ? tools : prev.tools || valid).filter((t) => valid.includes(t)),
+      engine: normEngine(engine || prev.engine),
+      createdBy: prev.createdBy || String(createdBy || 'local').slice(0, 20),
       createdAt: prev.createdAt || nowIso(), updatedAt: nowIso(), runs: prev.runs || 0,
     };
     if (!agent.tools.length) agent.tools = valid;

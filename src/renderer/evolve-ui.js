@@ -153,10 +153,14 @@ api.onTurnEvent(async (ev) => {
     toast(p.pushed ? `Pushed its update ${p.commit} to GitHub.` : p.blocked ? `Update ${p.commit} was not pushed to GitHub: it adds ${p.leaks.join(', ')}.` : `Couldn't push to GitHub: ${p.error}`);
   }
   // A background Self-evolution run started a chat: show it in the list.
+  // The chat you're reading keeps its object and isn't redrawn (that jumped you to the bottom and closed open edits);
+  // only the list updates, unless the open chat itself is gone.
   if (ev.type === 'chats-changed') {
-    state.chats = await api.listChats();
+    const fresh = await api.listChats();
+    const cur = state.chats.find((c) => c.id === state.currentId);
+    state.chats = fresh.map((c) => (cur && c.id === cur.id ? cur : c));
     if (ev.chatId && ev.turnId) state.busy.set(ev.chatId, ev.turnId);
-    renderAll();
+    if (state.currentId && !fresh.some((c) => c.id === state.currentId)) { state.currentId = null; renderAll(); } else renderSidebar();
   }
 });
 

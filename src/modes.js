@@ -115,11 +115,13 @@ function riskOf(tool, args = {}) {
   return out;
 }
 
-const inside = (p, roots) => { const r = path.resolve(p).toLowerCase(); return roots.some((q) => { q = path.resolve(q).toLowerCase(); return r === q || r.startsWith(q + path.sep); }); };
+// The same path resolution as the tools themselves ("~", device prefixes, junctions…): see toolpath.js.
+const { canonical, within } = require('./toolpath');
+const inside = (p, roots, workspace) => { const r = canonical(p, workspace); return roots.some((q) => within(r, canonical(q))); };
 /** Whether a file tool writes outside the project folders. Commands are not judged by path (their risks are). */
 function outside(tool, args, workspace, roots) {
   if (!['write_file', 'edit_file'].includes(tool) || !roots.length) return false;
-  return !inside(path.resolve(workspace || '.', String(args.path || args.file || '')), roots);
+  return !inside(String(args.path || args.file || ''), roots, workspace || '.');
 }
 
 /**

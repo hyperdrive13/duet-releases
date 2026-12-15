@@ -26,6 +26,7 @@ const BUILTIN = {
   create_agent: { side: 'state (saves an agent)', cost: 'low', recovery: 'delete the agent', limits: '' },
   run_agent: { side: 'starts a worker (same rights)', cost: 'high (a full model run)', recovery: 'stop the turn', limits: 'workers cannot start workers' },
   spawn_agent: { side: 'starts a worker (same rights)', cost: 'high (a full model run)', recovery: 'stop the turn', limits: 'workers cannot start workers' },
+  run_team: { side: 'starts several workers (same rights; cloud members use their own apps)', cost: 'high (one model run per member and round)', recovery: 'stop the turn', limits: 'at most 6 members; debate at most 3 rounds; workers cannot start workers' },
   galaxy: { side: 'depends on the tool used or forged', cost: 'varies', recovery: 'retire a forged tool', limits: 'forged tools run sandboxed until an owner allows full rights' },
 };
 const MEMORY_SIDE = { search_memory: 'none', search_episodes: 'none', memory_history: 'memory-write (restore)', send_message: 'state (mailbox)', read_messages: 'none', list_registry: 'none' };

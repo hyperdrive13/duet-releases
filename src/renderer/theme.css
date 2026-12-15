@@ -359,6 +359,14 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .cf-label .ghost-link:hover { color: var(--text); background: var(--surface); }
 .cf-label .hidden, .chat-filter.hidden { display: none; }
 .cf-actions { display: inline-flex; gap: 10px; }
+/* sidebar tabs: your chats | Duet's own self-evolution chats */
+.chat-tabs { display: flex; gap: 4px; margin: 6px 12px 0; padding: 3px; border-radius: 8px; background: var(--screen); border: 1px solid var(--border); }
+.chat-tab { flex: 1; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 4px 6px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.chat-tab:hover { color: var(--text); }
+.chat-tab.on { background: var(--surface); color: var(--text); }
+.chat-tab-n { font-style: normal; font-size: 10.5px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--hover, rgba(255,255,255,.08)); color: var(--text-2); }
+.chat-tab-n:empty { display: none; }
+.chat-tab-n.busy { background: var(--local-hi); color: var(--bg); }
 .cf-label.fd-over, .fd-loose.fd-over { color: var(--text); background: var(--surface); }
 /* folders */
 .fd-head { display: flex; align-items: center; gap: 6px; margin: 2px 8px 0; padding: 5px 8px; border-radius: 8px; cursor: pointer; color: var(--text); font-size: 13px; user-select: none; }

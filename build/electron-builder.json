@@ -33,6 +33,21 @@
     ],
     "icon": "build/icon.ico"
   },
+  "linux": {
+    "target": [
+      { "target": "AppImage", "arch": ["x64"] },
+      { "target": "deb", "arch": ["x64"] }
+    ],
+    "icon": "build/icon.png",
+    "category": "Development",
+    "executableName": "duet-matrix",
+    "synopsis": "Claude, Gemini, ChatGPT, Grok and local models in one app",
+    "artifactName": "Duet-Matrix-${version}-${arch}.${ext}",
+    "desktop": { "entry": { "StartupWMClass": "Duet Matrix" } }
+  },
+  "deb": {
+    "depends": ["python3", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libsecret-1-0"]
+  },
   "nsis": {
     "oneClick": false,
     "perMachine": false,

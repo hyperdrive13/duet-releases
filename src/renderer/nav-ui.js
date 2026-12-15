@@ -50,6 +50,7 @@ $('#chatSearch').addEventListener('keydown', (e) => {
 // Alt+Up / Alt+Down: the chat above or below in the list, from anywhere.
 document.addEventListener('keydown', (e) => {
   if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  if (typeof inEditorOrTerminal === 'function' && inEditorOrTerminal(e)) return; // Alt+arrows belong to the editor or the shell there
   if (document.querySelector('dialog[open]')) return;
   const ids = nvItems().map((x) => x.dataset.id);
   if (!ids.length) return;

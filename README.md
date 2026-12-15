@@ -249,6 +249,16 @@ Open **Station** in the left rail. *(The picture shows sample events; in the app
   (`create_agent`: a tester, a researcher, a builder…) and hands them work (`run_agent`), so the same crew grows
   with you. Every saved agent keeps its own pod with its own suit colour and a green crew badge; one-off helpers
   (`spawn_agent`) borrow a free pod in gold. This works the same for anyone using Duet Matrix with a local model loaded.
+- **Agents on any model, made by any model.** Each agent has an engine: `local` (your model, with Duet's tools) or
+  `claude`, `gemini`, `chatgpt`, `grok` (that model through your subscription app, with its own tools). Claude,
+  Gemini, ChatGPT and Grok create and run agents too, from their terminal: `duetctl agent create --name reviewer
+  --role "…" --instructions "…" --engine gemini`, `duetctl agent run --name reviewer --task "…"`. Agents cannot start
+  agents.
+- **Teams.** `run_team` (and `duetctl agent team`, and Station → Roster → Team run) puts several agents on one task in
+  a multi-agent pattern: **parallel** (all at once, then merged), **pipeline** (each builds on the last),
+  **debate** (they critique each other for 1-3 rounds and a judge decides) or **supervisor** (a lead splits the task,
+  members do the parts, the lead checks them and writes the result). Members are saved agents, an engine name
+  (`claude` = a helper on Claude) or `engine:role` (`gemini:security reviewer`).
 
 The side panel has four tabs: **Crew** (comms, gear, budgets and the log), **Roster** (your saved agents: role,
 tools and runs; **Recruit**, **Edit** or **Dismiss** one yourself), **Schedules** and **Channels**. The

@@ -14,6 +14,7 @@ async function ensureChat() {
     state.newChatFolder = null;
     state.chats.unshift(chat);
     state.currentId = chat.id;
+    if (typeof setChatTab === 'function') setChatTab('chats', { render: false });
     renderAll();
   }
   return chat;

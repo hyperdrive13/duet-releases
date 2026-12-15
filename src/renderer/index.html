@@ -76,6 +76,10 @@
         <button type="button" class="cf-btn" id="chatFilterBtn" title="Filter chats by date, model, pinned" aria-label="Filter chats"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h12l-4.5 5.5V13l-3-1.5v-3z"/></svg></button>
       </div>
       <div class="chat-filter hidden" id="chatFilter"></div>
+      <div class="chat-tabs" id="chatTabs" role="tablist" aria-label="Chat lists">
+        <button type="button" class="chat-tab on" role="tab" data-tab="chats" aria-selected="true" title="Your chats">Chats</button>
+        <button type="button" class="chat-tab" role="tab" data-tab="self" aria-selected="false" title="Duet's own background Self-evolution runs and reviews, kept out of your chats">Self-evolution <i class="chat-tab-n" id="chatTabSelfN"></i></button>
+      </div>
       <div class="section-label cf-label"><span id="chatListLabel">Chats</span><span class="cf-actions"><button type="button" class="ghost-link hidden" id="chatDelShown">Delete shown</button><button type="button" class="ghost-link" id="newFolder" title="New folder for a project. Drag chats onto it, or right-click a chat.">+ Folder</button></span></div>
       <nav class="chat-list" id="chatList"></nav>
       <div class="sidebar-bottom">

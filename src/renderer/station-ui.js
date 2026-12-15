@@ -155,15 +155,29 @@
             <p class="st-legend"><i class="st-k st-k-desk"></i>lit desk = live run <i class="st-k st-k-dish"></i>web <i class="st-k st-k-files"></i>files <i class="st-k st-k-bench"></i>commands <i class="st-k st-k-core"></i>memory</p>
           </section>
           <section class="st-pane" data-pane="roster" hidden>
-            <p class="st-to">Your crew: reusable specialists. Your local model recruits them itself when it delegates (create_agent) and hands them work (run_agent); you can recruit them here too. Each one keeps its own pod.</p>
+            <p class="st-to">Your crew: reusable specialists. Your local model recruits them when it delegates (create_agent), and Claude, Gemini, ChatGPT and Grok can recruit them too (duetctl agent create). Each agent runs on an engine: the local model with Duet's tools, or a cloud model through your subscription with its own tools. Each one keeps its own pod.</p>
             <ol class="st-list" id="stRoster"></ol>
             <h3>Recruit</h3>
             <form class="st-form" id="stRecruit">
               <input id="rcName" placeholder="Name (e.g. tester)" maxlength="60" required aria-label="Agent name" />
               <input id="rcRole" placeholder="Role: one line (e.g. Writes and runs tests, reports failures)" maxlength="200" aria-label="Role" />
               <textarea id="rcInstr" rows="3" placeholder="How it works: approach, standards, report format" required aria-label="Instructions"></textarea>
-              <div class="st-row st-models" id="rcTools" aria-label="Tools it may use"></div>
+              <div class="st-row"><label class="st-lab">Runs on <select id="rcEngine" aria-label="Engine"></select></label></div>
+              <div class="st-row st-models" id="rcTools" aria-label="Tools it may use (local engine)"></div>
               <div class="st-row"><button type="submit" class="st-go">Recruit</button><span class="st-to" id="rcMsg"></span></div>
+            </form>
+            <h3>Team run</h3>
+            <form class="st-form" id="stTeam">
+              <div class="st-row"><label class="st-lab">Pattern <select id="tmPattern" aria-label="Team pattern">
+                <option value="parallel">Parallel: all at once, then merged</option>
+                <option value="pipeline">Pipeline: each builds on the last</option>
+                <option value="debate">Debate: critique each other, a judge decides</option>
+                <option value="supervisor">Supervisor: a lead splits and checks the work</option></select></label></div>
+              <div class="st-row st-models" id="tmMembers" aria-label="Team members"></div>
+              <div class="st-row"><label class="st-lab">Judge / lead <select id="tmJudge" aria-label="Judge or lead"></select></label></div>
+              <textarea id="tmTask" rows="3" placeholder="The task for the team" required aria-label="Team task"></textarea>
+              <div class="st-row"><button type="submit" class="st-go" id="tmGo">Run team</button><span class="st-to" id="tmMsg"></span></div>
+              <pre class="st-out" id="tmOut" hidden></pre>
             </form>
           </section>
           <section class="st-pane" data-pane="sched" hidden>
@@ -259,22 +273,69 @@
 
   // ---------- roster: the saved crew ----------
   const AGENT_TOOLS = [['run_command', 'Commands'], ['read_file', 'Read files'], ['write_file', 'Write files'], ['edit_file', 'Edit files'], ['list_dir', 'Folders'], ['web_search', 'Web search'], ['fetch_url', 'Web pages']];
+  const errText = (err) => String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  // Run state lives here, not in the DOM: a roster redraw (any agents-changed event) keeps a running agent's Stop
+  // button, its report and a half-typed task.
+  const runs = {};   // name -> { busy, text, runId }
+  const drafts = {}; // name -> task being typed
+  let teamRunId = null;
+  const newRunId = () => `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const engineOf = (a) => (MODEL_IDS.includes(a?.engine) ? a.engine : 'local');
+  const engineName = (m) => (m === 'local' ? 'Local model' : NAMES_[m] || m);
   function renderRoster() {
     if (!q('#rcTools').children.length) q('#rcTools').innerHTML = AGENT_TOOLS.map(([v, l]) => `<label class="st-chip"><input type="checkbox" value="${v}" checked />${l}</label>`).join('');
+    const eng = q('#rcEngine'), keep = eng.value || 'local';
+    eng.innerHTML = enabledModels().map((m) => `<option value="${m}">${escH(engineName(m))}${m === 'local' ? ' (Duet\'s tools)' : ' (its own tools, your subscription)'}</option>`).join('');
+    eng.value = enabledModels().includes(keep) ? keep : 'local';
+    q('#rcTools').hidden = eng.value !== 'local';
     const live = new Set(pods.filter((p) => p.working).map((p) => p.name));
     q('#stRoster').innerHTML = roster.length ? roster.map((a) => `<li class="st-item">
-      <div class="st-item-h"><b>${escH(a.name)}</b><span class="st-badge ${live.has(a.name) ? 'live' : ''}">${live.has(a.name) ? 'WORKING' : `${Number(a.runs) || 0} RUN${Number(a.runs) === 1 ? '' : 'S'}`}</span></div>
+      <div class="st-item-h"><b>${escH(a.name)}</b><span class="st-badge eng-${engineOf(a)}">${escH(engineName(engineOf(a)).toUpperCase())}</span><span class="st-badge ${live.has(a.name) ? 'live' : ''}">${live.has(a.name) ? 'WORKING' : `${Number(a.runs) || 0} RUN${Number(a.runs) === 1 ? '' : 'S'}`}</span></div>
       ${a.role ? `<p>${escH(a.role)}</p>` : ''}
-      <p class="st-to">${escH((a.tools || []).join(', '))}</p>
+      <p class="st-to">${engineOf(a) === 'local' ? escH((a.tools || []).join(', ')) : 'Uses its own app\'s tools'}${a.createdBy && a.createdBy !== 'local' ? ` · made by ${escH(a.createdBy === 'user' ? 'you' : NAMES_[a.createdBy] || a.createdBy)}` : ''}</p>
+      <div class="st-row"><input class="st-runtask" data-n="${escH(a.name)}" placeholder="Task for ${escH(a.name)}…" aria-label="Task for ${escH(a.name)}" value="${escH(drafts[a.name] || '')}" ${runs[a.name]?.busy ? 'disabled' : ''} />${runs[a.name]?.busy ? `<button type="button" data-r="stop" data-n="${escH(a.name)}">Stop</button>` : `<button type="button" data-r="run" data-n="${escH(a.name)}">Run</button>`}</div>
+      <pre class="st-out" data-out="${escH(a.name)}" ${runs[a.name]?.text ? '' : 'hidden'}>${escH(runs[a.name]?.text || '')}</pre>
       <div class="st-row"><button type="button" data-r="edit" data-n="${escH(a.name)}">Edit</button><button type="button" class="ghost-link" data-r="del" data-n="${escH(a.name)}">Dismiss</button></div></li>`).join('')
       : '<li class="st-empty">No crew yet. Ask your local model to build something big, and it recruits specialists as it delegates. Or recruit one below.</li>';
+    renderTeam();
   }
+  q('#rcEngine').addEventListener('change', () => { q('#rcTools').hidden = q('#rcEngine').value !== 'local'; });
+  q('#stRoster').addEventListener('input', (e) => { const t = e.target.closest('.st-runtask'); if (t) drafts[t.dataset.n] = t.value; });
+  q('#stRoster').addEventListener('keydown', (e) => { const t = e.target.closest('.st-runtask'); if (t && e.key === 'Enter') { e.preventDefault(); q(`[data-r="run"][data-n="${CSS.escape(t.dataset.n)}"]`)?.click(); } });
+  // Team run: saved agents plus a plain helper on each engine that is switched on.
+  function renderTeam() {
+    const was = new Set(picked(q('#tmMembers')));
+    const opts = [...roster.map((a) => [a.name, `${a.name} (${engineName(engineOf(a))})`]), ...enabledModels().map((m) => [m, `${engineName(m)} helper`])];
+    q('#tmMembers').innerHTML = opts.map(([v, l]) => `<label class="st-chip"><input type="checkbox" value="${escH(v)}" ${was.has(v) ? 'checked' : ''} />${escH(l)}</label>`).join('');
+    const j = q('#tmJudge'), jv = j.value;
+    j.innerHTML = '<option value="">First member</option>' + opts.map(([v, l]) => `<option value="${escH(v)}">${escH(l)}</option>`).join('');
+    j.value = opts.some(([v]) => v === jv) ? jv : '';
+  }
+  q('#stTeam').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    // While a team runs, the button stops it.
+    if (teamRunId) { await api.brain.stopRun(teamRunId); return; }
+    const members = picked(q('#tmMembers')), task = q('#tmTask').value.trim();
+    if (!members.length || !task) { q('#tmMsg').textContent = 'Tick at least one member and give a task.'; return; }
+    teamRunId = newRunId();
+    q('#tmGo').textContent = 'Stop team'; q('#tmMsg').textContent = `Running a ${q('#tmPattern').value} team of ${members.length}…`;
+    say('CREW', '#00f0ff', `team (${q('#tmPattern').value}): ${members.join(', ')}`, 'comms');
+    try {
+      const r = await api.brain.runTeam({ pattern: q('#tmPattern').value, members, task, judge: q('#tmJudge').value || null, runId: teamRunId });
+      const fails = r.steps.filter((s) => s.error);
+      q('#tmMsg').textContent = `Done: ${r.steps.length - fails.length} of ${r.steps.length} steps worked.`;
+      q('#tmOut').hidden = false; q('#tmOut').textContent = r.final + (fails.length ? `\n\nFailed: ${fails.map((s) => `${s.member} (${s.phase}): ${s.error}`).join('\n')}` : '');
+    } catch (err) { q('#tmMsg').textContent = errText(err); }
+    finally { teamRunId = null; q('#tmGo').textContent = 'Run team'; }
+    await loadRoster(); renderRoster();
+  });
   q('#stRecruit').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const engine = q('#rcEngine').value || 'local';
     // No tools ticked is not "all tools": say so instead (an empty list would give the agent every tool).
-    if (!picked(q('#rcTools')).length) { q('#rcMsg').textContent = 'Tick at least one tool it may use.'; return; }
+    if (engine === 'local' && !picked(q('#rcTools')).length) { q('#rcMsg').textContent = 'Tick at least one tool it may use.'; return; }
     try {
-      const a = await api.brain.saveAgent({ name: q('#rcName').value, role: q('#rcRole').value, instructions: q('#rcInstr').value, tools: picked(q('#rcTools')) });
+      const a = await api.brain.saveAgent({ name: q('#rcName').value, role: q('#rcRole').value, instructions: q('#rcInstr').value, tools: engine === 'local' ? picked(q('#rcTools')) : undefined, engine });
       q('#rcMsg').textContent = `${a.name} joined the crew.`;
       q('#rcName').value = ''; q('#rcRole').value = ''; q('#rcInstr').value = '';
     } catch (err) { q('#rcMsg').textContent = String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
@@ -283,8 +344,24 @@
   q('#stRoster').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-r]'); if (!b) return;
     const a = roster.find((x) => x.name === b.dataset.n); if (!a) return;
+    if (b.dataset.r === 'stop') { if (runs[a.name]?.runId) await api.brain.stopRun(runs[a.name].runId); return; }
+    if (b.dataset.r === 'run') {
+      const box = q(`.st-runtask[data-n="${CSS.escape(a.name)}"]`);
+      const task = box?.value.trim();
+      if (!task) { box?.focus(); return; }
+      if (runs[a.name]?.busy) return; // no second run of the same agent from here
+      const runId = newRunId();
+      runs[a.name] = { busy: true, runId, text: `${a.name} is working on ${engineName(engineOf(a))}…` };
+      delete drafts[a.name];
+      renderRoster();
+      say('CREW', '#00f0ff', `${a.name}: ${task.slice(0, 80)}`, 'comms');
+      try { runs[a.name].text = await api.brain.runAgent(a.name, task, runId); } catch (err) { runs[a.name].text = errText(err); }
+      runs[a.name].busy = false;
+      renderRoster();
+      return;
+    }
     if (b.dataset.r === 'del') { await api.brain.deleteAgent(a.name); }
-    if (b.dataset.r === 'edit') { q('#rcName').value = a.name; q('#rcRole').value = a.role || ''; q('#rcInstr').value = a.instructions || ''; q('#rcTools').querySelectorAll('input').forEach((i) => { i.checked = (a.tools || []).includes(i.value); }); q('#rcName').focus(); }
+    if (b.dataset.r === 'edit') { q('#rcName').value = a.name; q('#rcRole').value = a.role || ''; q('#rcInstr').value = a.instructions || ''; q('#rcEngine').value = enabledModels().includes(engineOf(a)) ? engineOf(a) : 'local'; q('#rcTools').hidden = q('#rcEngine').value !== 'local'; q('#rcTools').querySelectorAll('input').forEach((i) => { i.checked = (a.tools || []).includes(i.value); }); q('#rcName').focus(); }
     await loadRoster(); renderRoster();
   });
 
