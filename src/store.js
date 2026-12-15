@@ -285,6 +285,9 @@ class Store {
       const bak = fs.existsSync(this.chatsFile + '.bak') ? loadJson(this.chatsFile + '.bak', null) : null;
       this.chats = Array.isArray(bak) ? bak : [];
     }
+    // A chat without a turns list crashes the window when it is opened. Give it an empty list. Entries that are not
+    // chats (null) are kept as they are (storetest expects them kept); the window skips them.
+    for (const c of this.chats) if (c && typeof c === 'object' && !Array.isArray(c.turns)) c.turns = [];
     // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
     for (const c of this.chats) for (const t of (Array.isArray(c?.turns) ? c.turns : [])) {
       if (t?.status === 'running') {
