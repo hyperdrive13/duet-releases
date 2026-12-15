@@ -125,6 +125,13 @@ function impRender(st) {
   $('#importSkipped').innerHTML = skipped.length
     ? `<li><b>${dataPlural(skipped.length, 'file was', 'files were')} skipped and not imported:</b></li>` + skipped.map((s) => `<li><code>${impEsc(s.rel)}</code> ${impEsc(s.reason)}</li>`).join('')
     : '';
+  // Files that were in the original but not imported, other than the skipped ones above: vanished while the import ran,
+  // or left out on purpose (links, caches, locks, logs, models, secrets). Named so nothing is dropped silently.
+  const vanished = Array.isArray(m?.vanished) ? m.vanished : [];
+  const leftOut = Array.isArray(m?.excludedItems) ? m.excludedItems : [];
+  if (vanished.length) $('#importSkipped').innerHTML += '<li><b>' + dataPlural(vanished.length, 'file was', 'files were') + ' in the original Duet when the import started but gone before it could be read, so not imported:</b></li>' + vanished.map((v) => '<li><code>' + impEsc(v) + '</code></li>').join('');
+  if (leftOut.length) $('#importSkipped').innerHTML += '<li><b>' + dataPlural(leftOut.length, 'item was', 'items were') + ' left out on purpose (links, caches, locks, logs, models, backups, secrets):</b></li>' + leftOut.map((x) => '<li><code>' + impEsc(x.rel) + '</code> ' + impEsc(x.reason) + '</li>').join('');
+  else if (m?.excluded && Object.keys(m.excluded).length) $('#importStatus').textContent += ' Left out on purpose: ' + Object.entries(m.excluded).map(([why, n]) => n + ' ' + why + (n === 1 ? '' : 's')).join(', ') + '.';
   $('#importRetry').classList.toggle('hidden', !skipped.length);
   $('#importRun').disabled = !st.sourceFound;
   $('#importRun').title = st.sourceFound ? '' : 'The original Duet\'s data folder was not found';
