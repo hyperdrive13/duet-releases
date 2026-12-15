@@ -232,6 +232,16 @@ contextBridge.exposeInMainWorld('duet', {
     pair: () => ipcRenderer.invoke('remote:pair'),
     revoke: (id) => ipcRenderer.invoke('remote:revoke', id),
   },
+  nexus: {
+    status: () => ipcRenderer.invoke('nexus:status'),
+    enable: (o) => ipcRenderer.invoke('nexus:enable', o),
+    invite: () => ipcRenderer.invoke('nexus:invite'),
+    join: (text) => ipcRenderer.invoke('nexus:join', text),
+    approve: (id, scopes) => ipcRenderer.invoke('nexus:approve', id, scopes),
+    revoke: (id) => ipcRenderer.invoke('nexus:revoke', id),
+    rotate: () => ipcRenderer.invoke('nexus:rotate'),
+    send: (id, type, body) => ipcRenderer.invoke('nexus:send', id, type, body),
+  },
   setZoom: (factor) => ipcRenderer.invoke('zoom:set', factor),
   quick: {
     ask: (prompt, mode, background) => ipcRenderer.invoke('quick:ask', { prompt, mode, background }),

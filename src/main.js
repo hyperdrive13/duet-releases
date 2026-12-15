@@ -2050,10 +2050,57 @@ app.whenReady().then(async () => {
   });
   quick.start();
   setupRemote();
+  setupNexus();
   try { setupCrewComms(); } catch (e) { console.error('channels and schedules:', e.message); }
   if (process.env.DUET_TEST_NOTIFY) { global.__duetQuick = quick; global.__duetShowMain = showMain; global.__duetWin = () => win; } // test hooks
   updater.start();
 });
+
+// ---- NEXUS partner connections (src/nexus-peer.js, protocol: src/nexus/protocol.js, the same NEXUS/1 0.2 library
+// Duet Matrix EXO uses). Off until the owner turns it on in Settings → Partners. Duet Matrix works the same with it off,
+// and with every peer offline. ----
+let nexus = null;
+function setupNexus() {
+  const { NexusPeer } = require('./nexus-peer');
+  const st = () => store.settings;
+  let error = '';
+  try {
+    nexus = new NexusPeer({ dir: path.join(app.getPath('userData'), 'nexus'), name: 'Duet Matrix (' + require('os').hostname() + ')' });
+  } catch (e) { console.error('nexus:', e.message); error = e.message; }
+  const info = () => {
+    if (!nexus) return { enabled: false, error };
+    const names = Object.fromEntries(nexus.peers().map((p) => [p.peerId, p.name]));
+    return {
+      enabled: !!st().nexusEnabled, host: st().nexusHost || '127.0.0.1', port: Number(st().nexusPort) || 8194, allowLan: !!st().nexusAllowLan,
+      endpoint: nexus.endpoint, error, peerId: nexus.peerId, keyProtected: nexus.protected, peers: nexus.peers(),
+      inbox: nexus.inbox.slice(-20).map((m) => ({ ts: m.ts, fromName: names[m.from] || m.from, type: m.type, body: m.body })),
+    };
+  };
+  const startIt = async () => {
+    error = '';
+    try { await nexus.start({ host: st().nexusHost || '127.0.0.1', port: Number(st().nexusPort) || 8194, allowLan: !!st().nexusAllowLan }); }
+    catch (e) { error = e.message; console.error('nexus:', e.message); }
+  };
+  const need = () => { if (!nexus) throw new Error(error || 'NEXUS is unavailable.'); return nexus; };
+  if (nexus && st().nexusEnabled) startIt();
+  ipcMain.handle('nexus:status', () => info());
+  ipcMain.handle('nexus:enable', async (_e, { on, host, port, allowLan }) => {
+    need();
+    store.saveSettings({ nexusEnabled: !!on, nexusHost: String(host || '127.0.0.1').trim(), nexusPort: Math.max(1024, Math.min(65000, Number(port) || 8194)), nexusAllowLan: !!allowLan });
+    nexus.stop();
+    if (on) await startIt(); else error = '';
+    return info();
+  });
+  ipcMain.handle('nexus:invite', () => ({ invite: need().invite({ ttlMs: 15 * 60000, scopes: ['presence', 'chat'] }) }));
+  ipcMain.handle('nexus:join', async (_e, text) => {
+    const r = await need().join(String(text || ''));
+    return { ok: r.response.status === 202, sas: r.sas, error: r.response.error || '' };
+  });
+  ipcMain.handle('nexus:approve', (_e, id, scopes) => { need().approve(String(id), Array.isArray(scopes) ? scopes.map(String) : undefined); return info(); });
+  ipcMain.handle('nexus:revoke', (_e, id) => { need().revoke(String(id)); return info(); });
+  ipcMain.handle('nexus:rotate', async () => { await need().rotateKey(); return info(); });
+  ipcMain.handle('nexus:send', (_e, id, type, body) => need().send(String(id), String(type || 'chat.message'), body));
+}
 
 // ---- remote control from a phone (src/remote.js). Off until an owner turns it on in Settings → Phone. ----
 function setupRemote() {
@@ -2268,7 +2315,7 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { nexus?.stop(); } catch { /* gone */ } try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
 process.on('exit', (code) => { try { llama?.stopNow(); } catch { /* gone */ } if (code === 0) { try { watchdog?.markClean(); } catch { /* best effort */ } } });
 
 app.on('before-quit', (e) => {

@@ -142,6 +142,7 @@ class PolyStrata {
         e.hint = 'Run its setup (START-HERE.bat --custom-gguf <model> --no-start), then set the folder in Matrix → Local engine.';
         throw e;
       }
+      require('./exo-gpu-lock').assertGpuFree(this.s().exoGpuLock); // Duet Matrix EXO's engine holds the GPU
       this.stop();
       try { this.syncMatrix(); } catch (e) { console.error('PolyStrata config sync failed', e.message); }
       const logFile = this.logDir ? path.join(this.logDir, 'polystrata-server.log') : null;
