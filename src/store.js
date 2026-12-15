@@ -281,7 +281,9 @@ class Store {
     if (!Array.isArray(this.chats)) {
       // Valid JSON but not a list of chats: keep it for recovery (the next save would replace it) and start empty.
       keepDamaged(this.chatsFile, 'not a list of chats');
-      this.chats = [];
+      // Like a syntactically damaged file, fall back to the last-good copy when there is one.
+      const bak = fs.existsSync(this.chatsFile + '.bak') ? loadJson(this.chatsFile + '.bak', null) : null;
+      this.chats = Array.isArray(bak) ? bak : [];
     }
     // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
     for (const c of this.chats) for (const t of (Array.isArray(c?.turns) ? c.turns : [])) {
