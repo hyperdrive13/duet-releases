@@ -9,7 +9,10 @@ class Keys {
   constructor(dir, safe) {
     this.file = path.join(dir, 'keys.json');
     this.safe = safe;
-    try { this.data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.data = {}; }
+    // Damaged: kept aside as keys.json.corrupt-<time>, so saving a key cannot overwrite the saved keys.
+    const { loadJson, keepDamaged } = require('./jsonstore');
+    this.data = loadJson(this.file, {});
+    if (!this.data || typeof this.data !== 'object' || Array.isArray(this.data)) { if (fs.existsSync(this.file)) keepDamaged(this.file, 'not a keys object'); this.data = {}; }
   }
 
   save() { fs.writeFileSync(this.file, JSON.stringify(this.data)); }
