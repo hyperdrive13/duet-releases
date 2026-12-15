@@ -39,7 +39,10 @@ class Galaxy {
     this.file = path.join(dir, 'galaxy.json');
     fs.mkdirSync(this.toolsDir, { recursive: true });
     this.data = { stars: {}, pinned: {}, events: [], failures: [], runs: [], answers: 0, sinceGrow: 0, lastGrow: 0, rebalanceIn: 10 };
-    try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* first run */ }
+    // Damaged: kept aside as galaxy.json.corrupt-<time>, so the next save cannot overwrite it.
+    const gal = fs.existsSync(this.file) ? require('./jsonstore').loadJson(this.file, null) : null;
+    if (gal && typeof gal === 'object' && !Array.isArray(gal)) Object.assign(this.data, gal);
+    else if (fs.existsSync(this.file)) require('./jsonstore').keepDamaged(this.file, 'not a galaxy object');
     this.forged = new Map();
     this.loadForged();
   }
