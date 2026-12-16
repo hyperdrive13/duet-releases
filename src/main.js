@@ -2113,6 +2113,8 @@ function setupRemote() {
     dir: path.join(app.getPath('userData'), 'remote'),
     webDir: () => (liveDir ? path.join(liveDir, 'src', 'remote-web') : null),
     port: Number(store.settings.remotePort) || 8766,
+    outside: !!store.settings.remoteOutside,
+    outsideHost: String(store.settings.remoteOutsideHost || ''),
     log: (m) => console.log(m),
     api: {
       get name() { return String(store.settings.remoteName || '').trim() || require('os').hostname(); },
@@ -2162,6 +2164,14 @@ function setupRemote() {
     await remote.stop();
     remote.port = p;
     if (on) await startIt();
+    return info();
+  });
+  // Outside access (off by default): accept phones from the internet through the router's port forward.
+  ipcMain.handle('remote:outside', async (_e, { on, host }) => {
+    const h = String(host ?? store.settings.remoteOutsideHost ?? '').trim().replace(/^https?:\/\//i, '').replace(/[\/#].*$/, '').slice(0, 253);
+    if (h && !/^[A-Za-z0-9.:\[\]-]+$/.test(h)) throw new Error('That outside address is not a valid IP address or hostname.');
+    store.saveSettings({ remoteOutside: !!on, remoteOutsideHost: h });
+    remote.setOutside(!!on, h);
     return info();
   });
   ipcMain.handle('remote:pair', () => { if (!remote.server) throw new Error('Turn on remote control first.'); remote.pair(); return info(); });

@@ -196,6 +196,8 @@ class Store {
       updateLive: true,           // a self-update that changes only the window applies live: the window reloads, Duet does not restart
       remoteEnabled: false,       // phone remote control (src/remote.js, Settings → Phone): off until an owner turns it on
       remotePort: 8766,           // its HTTPS port; discovery answers on the next port (UDP)
+      remoteOutside: false,       // phone access from outside the home network without a VPN (router port forward); off by default
+      remoteOutsideHost: '',      // the public IP or dynamic-DNS name phones use from outside (blank: the router's external IP)
       backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)
       bgActiveMin: 5,             // minutes after your last message that still count as using Duet
       bgMinFreeRamGB: 4,          // no new background work below this much free RAM

@@ -232,6 +232,7 @@ contextBridge.exposeInMainWorld('duet', {
     enable: (on, port) => ipcRenderer.invoke('remote:enable', { on, port }),
     pair: () => ipcRenderer.invoke('remote:pair'),
     revoke: (id) => ipcRenderer.invoke('remote:revoke', id),
+    outside: (on, host) => ipcRenderer.invoke('remote:outside', { on, host }),
   },
   nexus: {
     status: () => ipcRenderer.invoke('nexus:status'),

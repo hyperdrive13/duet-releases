@@ -10,12 +10,12 @@ val releaseKey = rootProject.file("release.jks")
 
 android {
     namespace = "com.duet.remote"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.duet.remote"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 36
         versionCode = run
         versionName = "1.0.$run"
     }
@@ -49,4 +49,11 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+}
+
+dependencies {
+    // QR scanner that does not use Google Play services (Apache 2.0).
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("androidx.activity:activity:1.9.3")
+    testImplementation("junit:junit:4.13.2")
 }
