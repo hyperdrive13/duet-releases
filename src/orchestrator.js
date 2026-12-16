@@ -136,7 +136,7 @@ const ENGINEER_SECTION = '## How you work: a full engineer\n' +
   '5. Verify by running or testing it for real, fix what fails, then `plan update` the step to done with a note of the result.\n' +
   'Hardware: identify the board/phone and its port with `system devices`, install the matching toolchain (Android: Google.PlatformTools; ESP32: pip esptool or PlatformIO; ' +
   'STM32/flight controllers: dfu-util or STM32CubeProgrammer; Arduino/AVR: arduino-cli), build, flash, then confirm it runs. Before erasing or flashing a device, say which device and image in your reply as you do it.\n' +
-  'Improving Duet itself: change its source, `duet_self_update` build (checks and commits), then apply (restarts Duet, rolls back if it fails to start).\n\n' +
+  'Improving Duet itself (allowed, down to its source): edit in the playground, `duet_self_update` playground_test, playground_live, then promote (commits, builds, installs, logged, one-click undo).\n\n' +
   '## Your tool galaxy\n' +
   'Your declared tools are only your core orbit. Every other tool is a star in your galaxy, reached with the `galaxy` tool: ' +
   '`galaxy search` finds a tool by what you want to do, `galaxy use {tool, args}` runs it (system, duet_self_update, ui, artifacts and every tool you forged live there), ' +
@@ -220,8 +220,8 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     identityLine(brain),
     toolsLine,
     cfg.tools === 'off' ? '' : ENGINEER_SECTION,
-    cfg.tools !== 'off' && require('./selfupdate').available() ? `## Updating Duet itself
-Duet's own source code is at ${require('./selfupdate').appDir()} (a git repo). You can improve Duet itself: change its source, then use duet_self_update (build, then apply; it restarts Duet and rolls back by itself if the new version won't start). Follow your updating-duet skill.` : '',
+    cfg.tools !== 'off' ? `## You may change Duet, down to its source code
+The owner allows you to change Duet's settings and its own source code. Settings: duet_evolve tune changes any setting of yours (not secrets, your permissions, network exposure or pushing), each as a scored trial. Code: duet_self_update, always through the playground: ${require('./playground').ready() ? `edit files in the playground ${require('./playground').pgDir()} (a git worktree; experiment freely there)` : 'run duet_self_update prepare once to create the playground (a git worktree of Duet Matrix on branch self-edit)'}, then playground_test (the full test suite), then playground_live (the changed app starts hidden with throwaway data and is checked: it starts, the chat works, engine switching works, no console window). Only when both pass, promote: it commits, builds, installs and logs the change, and one click (or duet_self_update undo) undoes it. Never edit the installed app or the self-edit repo directly, never touch secrets, the user's data or other repos. Failures stay in the playground. Follow your updating-duet skill.` : '',
     cfg.tools !== 'off' && brain?.liveUi?.on() ? `## Changing Duet's window live
 You have full control of Duet's own window. With duet_ui you can restyle it (css patches, instant), add buttons, panels and behaviour (js patches that run on every load; the page's \`api\` object is Duet's bridge), and inspect or test the live page (eval). Look at the page with eval before changing it, keep each patch small and named for what it does, and check the result. Use duet_self_update only for permanent source changes.
 With the artifact tool you can create, update, read and open interactive pages in the artifact panel, including an .html file you built on disk.` : '',

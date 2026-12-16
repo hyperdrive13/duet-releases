@@ -19,7 +19,7 @@ const BUILTIN = {
   job: { side: 'exec', cost: 'varies, runs in the background', recovery: 'job stop', limits: 'jobs end when Duet restarts' },
   plan: { side: 'state', cost: 'low', recovery: 'plan set replaces it', limits: 'one plan per chat' },
   system: { side: 'none', cost: 'low (a few seconds of PowerShell)', recovery: 'not needed', limits: 'Windows only' },
-  duet_self_update: { side: 'modifies Duet', cost: 'high (build, restart)', recovery: 'automatic rollback if the new version does not start', limits: 'needs the source folder' },
+  duet_self_update: { side: 'modifies Duet', cost: 'high (tests, live run, build, restart)', recovery: 'playground first; automatic rollback if the new version does not start; one-click undo', limits: 'prepare creates the playground' },
   duet_evolve: { side: 'modifies settings and rules', cost: 'low', recovery: 'every change is a trial, reverted if it scores worse; undo in Evolution', limits: 'tunes stay inside set bounds' },
   duet_ui: { side: 'changes the interface', cost: 'low', recovery: 'reset in the UI', limits: '' },
   artifact: { side: 'local-write (artifacts)', cost: 'low', recovery: 'delete or edit the artifact', limits: '' },

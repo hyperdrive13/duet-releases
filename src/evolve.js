@@ -259,7 +259,7 @@ class Evolution {
   codePrompt(c) {
     return `[Self-evolution] Improve Duet itself, the app you run in. Goal: ${c.goal}${c.why ? `\nWhy: ${c.why}` : ''}
 
-Follow your updating-duet skill: duet_self_update status, find the code (Select-String, then read_file with offset/limit), change it with edit_file, check it, then duet_self_update build and fix anything it reports. When the build passes, duet_self_update apply (Duet restarts and rolls back by itself if the new version won't start). If you can't make it work, don't apply; say what blocked you. Finish with a short report of what you changed.`;
+Follow your updating-duet skill: duet_self_update status, find the code (Select-String, then read_file with offset/limit), change it with edit_file in the playground, then duet_self_update playground_test and playground_live and fix anything they report. When both pass, duet_self_update promote (it builds, installs and logs the change; Duet rolls back by itself if the new version won't start). If you can't make it work, don't promote; say what blocked you. Finish with a short report of what you changed.`;
   }
 
   // ---- autonomous self-review (runs by itself whenever the model is loaded and you're idle) ----

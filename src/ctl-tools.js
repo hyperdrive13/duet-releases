@@ -108,7 +108,7 @@ function makeTools(d) {
       },
     },
     self_update: {
-      help: 'Rebuild Duet from its source and restart into it (rolls back if it won\'t start). Actions: status, build --message "…", apply, rollback.',
+      help: 'Change Duet\'s source through the playground. Actions: status, prepare, playground_test, playground_live, playground_reset, promote --message "…", undo, log, rollback.',
       run: (a) => d.selfupdate.run({ action: a.action || 'status', message: a.message }),
     },
     route: {

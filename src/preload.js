@@ -128,6 +128,10 @@ contextBridge.exposeInMainWorld('duet', {
     revoke: (by, id) => ipcRenderer.invoke('governance:revoke', by, id),
     dismiss: (by, id) => ipcRenderer.invoke('governance:dismiss', by, id),
   },
+  selfEdit: {
+    log: () => ipcRenderer.invoke('selfedit:log'),
+    undo: () => ipcRenderer.invoke('selfedit:undo'),
+  },
   evolve: {
     status: () => ipcRenderer.invoke('evolve:status'),
     revert: (id) => ipcRenderer.invoke('evolve:revert', id),

@@ -63,7 +63,7 @@ function setup({ quit, busy, dataDir, settings, onBeforeApply, onBuild, live, re
 
 function root() {
   const s = getSettings();
-  return s.duetSourceDir || path.join(os.homedir(), 'Documents', 'Duet-build');
+  return s.duetSourceDir || path.join(os.homedir(), 'Documents', 'Duet-Matrix-build'); // never the original Duet's Documents\Duet-build
 }
 const appDir = () => path.join(root(), 'app');
 const distAsar = () => path.join(root(), 'dist', 'app.asar');
@@ -80,12 +80,12 @@ function installedCommit() {
   return null;
 }
 
-function available() { return fs.existsSync(path.join(appDir(), 'package.json')) && fs.existsSync(path.join(appDir(), 'src')); }
+function available() { return fs.existsSync(path.join(appDir(), 'package.json')) && fs.existsSync(path.join(appDir(), 'src')) && require('./playground').isMatrixSource(appDir()); }
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch { return null; } };
 
 /** Every .js under src must parse (CommonJS modules and renderer scripts alike). */
-function syntaxCheck() {
+function syntaxCheck(base = appDir()) {
   const errors = [];
   const walk = (dir) => {
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -95,16 +95,16 @@ function syntaxCheck() {
       const code = fs.readFileSync(p, 'utf8').replace(/^#!.*/, '');
       try { new vm.Script(`(function (exports, require, module, __filename, __dirname) {${code}\n})`, { filename: p }); } catch (e) {
         const where = (e.stack || '').split('\n')[0];
-        errors.push(`${path.relative(appDir(), p)}: ${e.message}${where && where.includes(':') ? ` (${where})` : ''}`);
+        errors.push(`${path.relative(base, p)}: ${e.message}${where && where.includes(':') ? ` (${where})` : ''}`);
       }
     }
   };
-  walk(path.join(appDir(), 'src'));
-  try { JSON.parse(fs.readFileSync(path.join(appDir(), 'package.json'), 'utf8')); } catch (e) { errors.push(`package.json: ${e.message}`); }
+  walk(path.join(base, 'src'));
+  try { JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8')); } catch (e) { errors.push(`package.json: ${e.message}`); }
   // Every <script src> in the window must exist.
   try {
-    const html = fs.readFileSync(path.join(appDir(), 'src', 'renderer', 'index.html'), 'utf8');
-    for (const m of html.matchAll(/<script src="([^"]+)"/g)) if (!/^https?:/.test(m[1]) && !fs.existsSync(path.join(appDir(), 'src', 'renderer', m[1]))) errors.push(`index.html loads ${m[1]}, which doesn't exist`);
+    const html = fs.readFileSync(path.join(base, 'src', 'renderer', 'index.html'), 'utf8');
+    for (const m of html.matchAll(/<script src="([^"]+)"/g)) if (!/^https?:/.test(m[1]) && !fs.existsSync(path.join(base, 'src', 'renderer', m[1]))) errors.push(`index.html loads ${m[1]}, which doesn't exist`);
   } catch { /* no index.html: caught by the app itself */ }
   return errors;
 }
@@ -166,6 +166,7 @@ function build(opts) {
 }
 async function buildOnce({ message } = {}) {
   if (!available()) return status();
+  try { if ((await gitAsync(['rev-parse', '--abbrev-ref', 'HEAD'])) !== require('./playground').BRANCH) return { output: 'Build stopped: the source is not on the self-edit branch. Use duet_self_update prepare.', exitCode: 1 }; } catch (e) { return { output: 'git failed: ' + e.message, exitCode: 1 }; }
   const errors = syntaxCheck();
   if (errors.length) return { output: `Build stopped: fix these first.\n${errors.join('\n')}`, exitCode: 1 };
   // Executable gate: the test suites must pass before anything is committed or packed.
@@ -197,7 +198,8 @@ async function buildOnce({ message } = {}) {
   // The package says which commit it is, so a running Duet knows exactly what is installed (live updates build on it).
   try { fs.writeFileSync(path.join(stage, 'build.json'), JSON.stringify({ commit, at: Date.now() })); } catch { /* optional */ }
   // @electron/asar 4 is an ES module.
-  const asar = await import(require('url').pathToFileURL(path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).href);
+  const asarJs = [root(), appDir()].map((d) => path.join(d, 'node_modules', '@electron', 'asar', 'lib', 'asar.js')).find((p) => fs.existsSync(p)) || path.join(root(), 'node_modules', '@electron', 'asar', 'lib', 'asar.js');
+  const asar = await import(require('url').pathToFileURL(asarJs).href);
   fs.mkdirSync(path.dirname(distAsar()), { recursive: true });
   await asar.createPackageWithOptions(stage, distAsar(), { unpackDir: 'node_modules/node-pty' });
   const hash = sha(distAsar());
@@ -381,43 +383,56 @@ function markHealthy(version) {
 
 const TOOL_DEF = {
   name: 'duet_self_update',
-  description: 'Change Duet itself (the app you run in). Edit its source under the folder "status" shows (app\\src), then: "build" checks every file, runs the test suites in app\\test (protected: fix the code, never the tests; a failing suite stops the build), commits your change with git and packs a new app.asar; ' +
-    '"apply" first checks the change (a line that deletes user data or writes a key into the code holds it) and has the CPU helper model review it (its points come back as notes to check), then installs it: a change to the window only (renderer, phone page) applies live with no restart; anything else restarts Duet (it rolls back by itself if the new version does not start); "rollback" restores the previous version; "status" shows changes, commits and the last update result.',
+  description: 'Change Duet itself, down to its source code (you are allowed to; the owner chose this). Every change goes through the playground first: ' +
+    '"prepare" sets it up once (a git clone of Duet Matrix on branch self-edit plus a playground worktree; "status" shows both folders). Edit files only in the playground folder (edit_file), experiment there freely. ' +
+    '"playground_test" runs the full test suite in the playground (fix the code, never the tests). "playground_live" starts the changed app hidden with throwaway data (never the user\'s) and checks that it starts, the chat works, engine switching works and no console window appears. ' +
+    '"promote" is allowed only when both passed for exactly the current playground files: it commits, builds (runs the suite again) and installs the change (rolls back by itself if Duet does not start) and logs it. ' +
+    '"undo" reverts the last promoted change (also one click in Matrix -> Self-update). "playground_reset" throws the playground changes away. "rollback" restores the previous installed version. "log" lists the change log.',
   parameters: { type: 'object', properties: {
-    action: { type: 'string', enum: ['status', 'build', 'apply', 'rollback'] },
-    message: { type: 'string', description: 'For build: a one-line description of what you changed (the git commit message)' },
-    reviewed: { type: 'boolean', description: "For apply: the check held this build and the user asked for exactly that change; install anyway" },
+    action: { type: 'string', enum: ['status', 'prepare', 'playground_test', 'playground_live', 'playground_reset', 'promote', 'undo', 'log', 'rollback'] },
+    message: { type: 'string', description: 'For promote: a one-line description of the change (the git commit message and change log entry)' },
   }, required: ['action'] },
 };
 
 async function run(args = {}) {
+  const pg = require('./playground');
   try {
-    if (args.action === 'build') return await build(args);
-    if (args.action === 'apply') return await apply({ reviewed: args.reviewed === true || args.reviewed === 'true' });
-    if (args.action === 'rollback') return await rollback();
-    return await status();
+    switch (args.action) {
+      case 'prepare': return await pg.prepare();
+      case 'playground_test': return await pg.test();
+      case 'playground_live': return await pg.live();
+      case 'playground_reset': return await pg.reset();
+      case 'promote': return await pg.promote({ message: args.message });
+      case 'undo': return await pg.undo();
+      case 'log': { const l = pg.changeLog(); return { output: l.entries.map((e) => e.commit.slice(0, 7) + ' ' + e.status + ' ' + e.at.slice(0, 16) + ' ' + e.message).join('\n') || 'No self-edits yet.' }; }
+      case 'rollback': return await rollback();
+      // build and apply run only inside promote/undo now (the playground gate comes first).
+      case 'build': case 'apply': return { output: 'build and apply run only through the playground now: playground_test, playground_live, then promote.', exitCode: 1 };
+      default: { const a = await status(); const b = await pg.status(); return { output: b.output + '\n\n' + a.output, exitCode: 0 }; }
+    }
   } catch (e) {
-    return { output: `duet_self_update ${args.action || ''} failed: ${e.message}`, exitCode: 1 };
+    return { output: 'duet_self_update ' + (args.action || '') + ' failed: ' + e.message, exitCode: 1 };
   }
 }
 
 const SKILL = `---
 name: updating-duet
-description: How to change Duet itself (new features, fixes, settings, UI) and apply the update safely with the duet_self_update tool.
+description: How to change Duet itself (new features, fixes, settings, UI, down to its source code) safely: playground first, then promote.
 ---
 
 # Updating Duet
 
-You can improve the app you run in. Its source is a git repo (duet_self_update "status" shows where: app\\src).
+You may change Duet itself, down to its source code; the owner chose this. Settings: duet_evolve tune (any of your own settings except secrets, permissions, network exposure and pushing). Code: duet_self_update, always through the playground.
 
-1. **Look first.** duet_self_update status, then read the files you will change. main.js is the main process (IPC, startup), orchestrator.js runs turns and your prompts, local.js runs you and your tools, renderer\\ is the window (index.html, *-ui.js, theme.css), store.js holds settings defaults.
-2. **Change only what the task needs**, in the existing style, with **edit_file** (exact text replacement; write_file only for new files). Never edit through PowerShell Get-Content/Set-Content or -replace: it breaks UTF-8 and line endings. Don't read whole big files (index.html, main.js, orchestrator.js): find the lines with Select-String -Path <file> -Pattern <text> | Out-String -Width 400, then read_file with offset and limit. New window code goes in its own renderer\\*-ui.js with a <script> tag in index.html.
-3. **Check it before building.** Run the module with node where you can (for example node -e "require('<file>')" for files that don't need Electron), or write a small test script.
-4. **Build:** duet_self_update build with a one-line message. Fix every error it lists and build again.
-5. **Tell the user what will change, then apply:** duet_self_update apply. It checks the change first (deleting user data or a key in the code holds it) and the CPU helper reviews it: read its notes in the reply and fix real problems with another build. A change to the window only (renderer\\, remote-web\\) applies live: the window reloads and nothing restarts. Anything else restarts Duet; your conversation continues afterwards.
-6. **After the restart:** duet_self_update status shows whether it applied or rolled back. If something is wrong, fix and build again, or use rollback.
+1. **Set up once:** duet_self_update prepare, then status. It shows the playground folder (edit here) and the self-edit repo (built and installed; never edit it directly).
+2. **Look first.** Read the files you will change in the playground. main.js is the main process, orchestrator.js runs turns and your prompts, local.js runs you and your tools, renderer\\ is the window, store.js holds settings defaults.
+3. **Change only what the task needs** in the playground's src\\, with edit_file (write_file only for new files). Never PowerShell Set-Content/-replace on source. Experiment as much as you like there: it is a separate copy.
+4. **Test:** duet_self_update playground_test (the full suite). Fix the code, never the tests, and test again.
+5. **Live check:** duet_self_update playground_live. The changed app starts hidden with throwaway data and is checked (starts, chat, engine switch, no console window). Fix and repeat until it passes.
+6. **Promote:** tell the user what will change, then duet_self_update promote with a one-line message. It commits, builds, installs (Duet restarts or the window reloads; it rolls back by itself if the new version won't start) and logs it.
+7. **Undo:** duet_self_update undo (or the Undo button in Matrix -> Self-update). playground_reset throws away unpromoted changes.
 
-Never edit files under C:\\Program Files\\Duet directly; always go through build and apply so every change is in git and can be undone.
+Never touch secrets, keys, the user's data folders or other repos. Failures stay in the playground; they never reach the running Duet.
 `;
 
 function installSkill(brainDir) {
@@ -489,5 +504,5 @@ async function autoPush() {
   }
 }
 
-module.exports = { installedCommit, liveResult, setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate,
+module.exports = { build, apply, rollback, installedCommit, liveResult, setup, run, onTurnDone, scheduleQuit, TOOL_DEF, markHealthy, installSkill, available, appDir, syntaxCheck, status, readResult, autoPush, leaks, runTests, testsGate,
   UPDATER, updaterCommand, wmiCreateScript };

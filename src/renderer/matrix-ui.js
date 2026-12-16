@@ -133,12 +133,12 @@ const MX_ROWS = [
   ['Cloud models', 'geminiFullAccess', 'Gemini: full access', 'bool', true, NEXT, 'Works like agy in a terminal, with every tool permission approved.'],
   ['Cloud models', 'chatgptFullAccess', 'ChatGPT: full access', 'bool', true, NEXT, 'Codex runs commands without approval prompts or its sandbox, as in a terminal. Off: Settings → Permissions decides.'],
   ['Cloud models', 'grokFullAccess', 'Grok: full access', 'bool', true, NEXT, 'Grok Build\'s permission requests are approved. Off: Settings → Permissions decides (Ask me asks in the chat).'],
-  ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-build. The model edits app\\src here, then builds and applies.'],
+  ['Self-update', 'duetSourceDir', 'Duet source folder', 'text', '', NEXT, 'Blank = Documents\\Duet-Matrix-build. app is the self-edit repo (branch self-edit), playground is where the model edits, tests and live-checks before promoting.'],
   ['Self-update', 'updateHelperReview', 'Helper reviews every update', 'bool', true, NEXT, 'Before an update installs, the CPU helper model reads the change and lists concrete problems. Its points hold the update until the main model has checked them (fixed and built again, or judged wrong). Off: the tests alone decide.'],
   ['Self-update', 'updateLive', 'Live updates for the window', 'bool', true, NEXT, 'An update that changes only the window (screens, panels, the phone page) applies live: the window reloads, Duet keeps running and the models stay on. Changes to the engine still restart Duet when it is idle. If a live window does not load, the previous one comes back by itself.'],
   ['Self-update', 'selfUpdatePush', 'Push healthy updates to GitHub', 'bool', true, NEXT, 'After a self-update comes up healthy, push it to the fork. Held back if it adds a token, an email or your user folder.'],
   ['Self-update', 'selfUpdateRemote', 'Git remote to push to', 'text', 'origin', NEXT, 'The remote in the source folder\'s git repo (origin = your fork).'],
-  ['Self-update', 'selfUpdateBranch', 'Branch to push to', 'text', 'main', NEXT, ''],
+  ['Self-update', 'selfUpdateBranch', 'Branch to push to', 'text', 'self-edit', NEXT, ''],
 ];
 
 const mx = { rows: [], vals: {}, orig: {}, req: [], flags: null, group: 'All', q: '', changedOnly: false };
@@ -208,6 +208,7 @@ function mxRender() {
     : '<th>Setting</th><th colspan="2">Value</th><th>Takes effect</th>';
   $('#mxCount').textContent = `${rows.length} settings`;
   mxDirtyCount();
+  if (typeof seRender === 'function') void seRender(mx.group);
 }
 function mxDirtyCount() {
   const n = Object.keys(mx.vals).filter((k) => String(mx.vals[k]) !== String(mx.orig[k])).length;

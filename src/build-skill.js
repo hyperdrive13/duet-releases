@@ -50,7 +50,7 @@ Flash (unlocked bootloader only): \`adb reboot bootloader\`, \`fastboot devices\
 
 **SD cards / USB drives**: \`system devices\` lists removable drives. Double-check the drive letter and size before writing an image; never touch C: or the drive Duet runs from.
 
-**Duet itself**: follow the updating-duet skill: edit the source, \`duet_self_update\` build, then apply.
+**Duet itself**: follow the updating-duet skill: edit the source in the playground, \`duet_self_update\` playground_test, playground_live, then promote.
 
 ## 4. Verify and report
 Run the thing for real (app opens, phone shows the app, board boots and talks on serial). Then report what you built, where it is, the commands you ran with their results, and anything the user must do by hand (accept a USB prompt, press a boot button).

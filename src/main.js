@@ -412,7 +412,9 @@ function createWindow() {
       sandbox: true,
       spellcheck: true,
     },
-  });
+  });  // Self-edit playground copy (src/playground.js): never shows a window.
+  if (process.env.DUET_PLAYGROUND) { win.show = () => {}; win.showInactive = () => {}; win.focus = () => {}; }
+
   win.removeMenu();
   if (isElevated()) markAsAdmin(win);
   attachContextMenu(win);
@@ -1590,7 +1592,9 @@ Continue this work from the Next step. Do it yourself with your tools, check the
   ipcMain.handle('evolve:revert', (_e, id) => evolution.revert(String(id), 'reverted by you'));
   ipcMain.handle('evolve:removeRule', (_e, id) => evolution.removeRule(String(id), 'removed by you'));
   ipcMain.handle('evolve:addRule', (_e, { kind, text }) => evolution.addRule({ kind, text, why: 'added by you' }, 'you'));
-  ipcMain.handle('evolve:proposeCode', (_e, goal) => evolution.proposeCode({ goal, why: 'asked by you' }, 'you'));
+  ipcMain.handle('selfedit:log', () => require('./playground').changeLog());
+ipcMain.handle('selfedit:undo', () => require('./playground').undo());
+ipcMain.handle('evolve:proposeCode', (_e, goal) => evolution.proposeCode({ goal, why: 'asked by you' }, 'you'));
   ipcMain.handle('evolve:dropCode', (_e, id) => evolution.dropCode(String(id)));
   ipcMain.handle('evolve:runCode', (_e, id) => runEvolutionCode(String(id)));
   ipcMain.handle('evolve:passNow', () => evolveNow());
@@ -1790,7 +1794,7 @@ app.whenReady().then(async () => {
   if (!gotLock) return app.quit();
   // First run: copy the original Duet's data into this build's own folder, before anything loads it (src/duetimport.js).
   // Copy-only and all-or-nothing; a failure is recorded in import.json and never stops Duet from starting.
-  try { await duetImport.firstRun({ source: importSource(), dest: app.getPath('userData') }); } catch (e) { console.error('first-run import', e.message); }
+  if (!process.env.DUET_PLAYGROUND) try { await duetImport.firstRun({ source: importSource(), dest: app.getPath('userData') }); } catch (e) { console.error('first-run import', e.message); }
   store = new Store(app.getPath('userData'));
   // Hardware tiers: the last detection (cached) sets this PC's defaults at once, a fresh one follows; a value you set
   // yourself always wins (src/hardware.js, src/tiers.js). Read-only to the window as hardware:get.
@@ -1810,6 +1814,8 @@ app.whenReady().then(async () => {
   limits = new Limits(app.getPath('userData'), { getSettings: () => store.settings, todayTokens: (mdl) => usage.todayTokens(mdl), notify: notifyLimit });
   handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
   handoff.installSkill();
+  // Self-edit playground: models change Duet's source in a worktree, test and live-check it there, then promote (src/playground.js).
+  require('./playground').setup({ settings: () => store.settings, installedCommit: () => selfupdate.installedCommit(), build: (o) => selfupdate.build(o), apply: (o) => selfupdate.apply(o), rollback: () => selfupdate.rollback(), runTests: (d) => selfupdate.runTests(d), syntaxCheck: (d) => selfupdate.syntaxCheck(d) });
   // Self-update: the head model can rebuild Duet from its source and apply the build (rolls back if it won't start).
   selfupdate.setup({ quit: () => { appQuitting = true; app.quit(); }, busy: () => running.size > 0, dataDir: app.getPath('userData'), settings: () => store.settings,
     // The CPU helper reviews every update before it installs; a window-only update reloads the window instead of restarting.
