@@ -23,6 +23,20 @@ const TUNABLE = {
   memoryWeightKeyword: [0, 3], memoryWeightVector: [0, 3], memoryWeightStrength: [0, 3],
   memoryLoopEvery: [1, 20], memoryDistill: 'bool', contextBudgetBig: [20000, 200000],
 };
+// Beyond TUNABLE (bounded), the model may tune any other setting (owner's choice, setting evolveTuneAny, on by default),
+// except secrets, its own permissions, network exposure and pushing: those stay with the owners. Still a trial each.
+// Owner-only settings are matched by whole words of the key (camelCase, dots), so showTokenStats or memoryDistill stay open
+// while grokApiKey, telegramToken or ownerPin do not.
+const OWNER_ONLY = /^owner|governance|^localTools$|^claudeAccess$|FullAccess$|^autonomy|^mode$|^selfUpdate|^duetSourceDir$|^evolveTuneAny$|^evolveEvalGate$|^updateEvalRollback$|^remote|^nexus|^channel|^exoGpuLock$|^userSet$|^chatFolders$/i;
+const SECRET_ANY = new Set(['secret', 'secrets', 'password', 'passwd', 'credential', 'credentials', 'cookie', 'cookies', 'auth', 'oauth']);
+const SECRET_LAST = new Set(['key', 'keys', 'apikey', 'token', 'pin']);
+const keyWords = (seg) => seg.split(/[_-]|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean).map((w) => w.toLowerCase());
+const ownersOnly = (key) => {
+  const k = String(key);
+  if (OWNER_ONLY.test(k)) return true;
+  return k.split('.').some((seg) => { const w = keyWords(seg); return w.some((x) => SECRET_ANY.has(x)) || SECRET_LAST.has(w[w.length - 1]); });
+};
+const isOpenKey = (key) => typeof key === 'string' && /^[A-Za-z_][\w.]*$/.test(key) && key.length < 80 && !ownersOnly(key);
 const KINDS = { work: 'How I work', output: 'How I write my answers', memory: 'How I use my memory' };
 const CORRECTION = /^\s*(no\b|nope|wrong|that'?s not|not what|it (still )?(doesn'?t|didn'?t|isn'?t)|still (broken|not|doesn'?t)|you (didn'?t|forgot|broke)|broken|fix (it|this) again|undo|revert)/i;
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? undefined : x[k]), o);
@@ -106,11 +120,17 @@ class Evolution {
   }
 
   tune({ key, value, why = '' }, by = 'model') {
-    const spec = TUNABLE[key];
-    if (!spec) throw new Error(`${key} can't be tuned. Tunable: ${Object.keys(TUNABLE).join(', ')}`);
+    const spec = TUNABLE[key] || (this.s().evolveTuneAny !== false && isOpenKey(key) ? 'any' : null);
+    if (!spec) throw new Error(`${key} can't be tuned${ownersOnly(key) ? ' (secrets, permissions, network exposure and pushing stay with the owners)' : ''}. Bounded: ${Object.keys(TUNABLE).join(', ')}${this.s().evolveTuneAny !== false ? '; any other setting is open' : ''}`);
     let v = value;
     if (spec === 'bool') v = value === true || value === 'true' || value === 1;
-    else {
+    else if (spec === 'any') {
+      // JSON values allowed ("true", "5", "[1,2]"); a setting that has a type keeps it.
+      if (typeof v === 'string') { try { v = JSON.parse(v); } catch { /* plain text */ } }
+      const cur = getPath(this.s(), key);
+      if (cur !== undefined && cur !== null && typeof cur !== typeof v) throw new Error(`${key} is a ${typeof cur}; give a ${typeof cur}.`);
+      if (v === undefined) throw new Error(`${key} needs a value.`);
+    } else {
       v = Number(value);
       if (!Number.isFinite(v)) throw new Error(`${key} needs a number.`);
       v = Math.max(spec[0], Math.min(spec[1], v));
@@ -312,7 +332,8 @@ ${probs ? `\nRecent problems:\n${probs}` : '\nNo recent problems were recorded.'
       `Rules:\n${this.data.rules.filter((x) => x.status !== 'removed').slice(-25).map(line).join('\n') || '(none)'}`,
       `Tuned settings:\n${this.data.tunes.slice(-20).map(line).join('\n') || '(none)'}`,
       `Code changes:\n${this.data.code.slice(-10).map((c) => `${c.id} [${c.status}] ${c.goal}${c.note ? ` (${c.note.slice(0, 120)})` : ''}`).join('\n') || '(none)'}`,
-      `Tunable settings and current values: ${Object.keys(TUNABLE).map((k) => `${k}=${getPath(this.s(), k) ?? 'default'}`).join(', ')}`,
+      `Tunable settings and current values: ${Object.keys(TUNABLE).map((k) => `${k}=${getPath(this.s(), k) ?? 'default'}`).join(', ')}` +
+      (this.s().evolveTuneAny !== false ? '. Any other setting of yours is open to tune too (Matrix lists them all), except secrets, your permissions, network exposure and pushing.' : ''),
     ].join('\n\n');
   }
 
@@ -447,7 +468,7 @@ function writeSkill(brainDir, sk, by) {
 const TOOL_DEF = {
   name: 'duet_evolve',
   description: 'Evolve yourself. status: your score, rules, tuned settings and code changes. add_rule / remove_rule: rules for how you work, write answers or use memory (they go into your own system prompt). ' +
-    'tune: change one of your own settings (sampling per role, step limits, self-check, memory recall/loop, compaction). revert: undo a rule or tune by id. ' +
+    'tune: change one of your own settings: sampling per role, step limits, self-check, memory recall/loop, compaction (bounded), or any other setting of yours by its key (JSON values; not secrets, permissions, network exposure or pushing). revert: undo a rule or tune by id. ' +
     'propose_code: queue a change to Duet\'s own code to be done in a background Self-evolution run. Every change is a trial: kept if your next answers score as well, reverted automatically if worse.',
   parameters: {
     type: 'object',

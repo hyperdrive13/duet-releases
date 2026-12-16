@@ -169,6 +169,7 @@ class Store {
       duetSourceDir: '',          // Duet's own source (build folder with app, stage, dist) for self-update; blank = Documents\Duet-build
       // Self-evolution (Evolution panel): the local model changes its own rules, settings and code; each change is a scored trial
       evolve: 'auto',             // 'auto' = it evolves by itself | 'tool' = only when it decides to mid-answer | 'off'
+      evolveTuneAny: true,        // the model may tune any setting of its own (not secrets, permissions, network exposure, pushing); each a trial
       evolveEvery: 6,             // answers between evolution passes
       evolveTrial: 8,             // answers a change is measured over before it is kept or reverted
       evolveEvalGate: true,       // the independent evaluator must measure no regression before a trial is kept
