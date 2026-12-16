@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 
-const DEFAULT_URL = { ollama: 'http://127.0.0.1:11434', openai: 'http://127.0.0.1:1234', llamacpp: '', polystrata: '', strata: '' };
+const engines = require('./engines'); // what each local engine is: who starts it, its wire format, default URL, health check
 
 class LocalError extends Error {
   constructor(message, { hint, detail } = {}) { super(message); this.hint = hint; this.detail = detail; }
@@ -977,16 +977,17 @@ class LocalModel {
     try { return await this.ps.ensure(); } catch (e) { throw new LocalError(e.message, { hint: e.hint }); }
   }
 
-  cfg() {
+  /** The engine settings for a request. kind: use this engine instead of the chosen one (the fallback). */
+  cfg(kindOverride = null) {
     const s = this.getSettings();
     const p = s.localParams || {};
     const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // 'llamacpp': Duet runs llama.cpp itself (no Ollama); 'ollama'; 'openai': any OpenAI-compatible server.
-    const kind = s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'strata' && this.strata ? 'strata' : s.localKind === 'polystrata' && this.ps ? (this.ps.ready?.() !== false || !s.localModel ? 'polystrata' : 'llamacpp') : 'ollama';
+    const kind = kindOverride || (s.localKind === 'openai' ? 'openai' : s.localKind === 'llamacpp' ? 'llamacpp' : s.localKind === 'strata' && this.strata ? 'strata' : s.localKind === 'polystrata' && this.ps ? (this.ps.ready?.() !== false || !s.localModel ? 'polystrata' : 'llamacpp') : 'ollama');
     // (PolyStrata chosen but not set up for a model yet, while a llama.cpp model is chosen: run that one meanwhile.)
     return {
       kind,
-      url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : kind === 'strata' ? (this.strata.url || '') : String(s.localUrl || DEFAULT_URL[kind]).replace(/\/+$/, ''),
+      url: kind === 'llamacpp' ? (this.llama?.url || '') : kind === 'polystrata' ? this.ps.url : kind === 'strata' ? (this.strata.url || '') : engines.userUrl(kind, s),
       model: kind === 'polystrata' ? 'strata' : s.localModel || '',
       // Strata: the preset's own context size (Strata sets it at launch), else the setting.
       ctx: Math.max(2048, (kind === 'strata' && this.strata.contextOf(s.localModel)) || Number(s.localCtx) || 32768),
@@ -1373,19 +1374,46 @@ class LocalModel {
     }
   }
 
+  /**
+   * One request on the chosen engine. When a server the user runs (Ollama, an OpenAI-compatible server) can't be
+   * reached, the request goes to PolyStrata instead, once, if it is set up and localFallback is not off. Nothing was
+   * shown yet at that point, so nothing repeats; opts.onFallback and the result's fallback field say it happened.
+   */
   async chatOnceRaw(opts) {
+    try { return await this.chatOnceOn(null, opts); } catch (e) {
+      const to = this.fallbackKind(e, opts);
+      if (!to) throw e;
+      const from = this.cfg().kind;
+      console.error('Local engine ' + from + ' unreachable (' + e.message + '), answering with ' + to + ' instead.');
+      opts.onFallback?.({ from, to, reason: e.message });
+      const r = await this.chatOnceOn(to, opts);
+      return { ...r, fallback: { from, to, reason: e.message } };
+    }
+  }
+
+  /** The engine a failed request falls back to (engines/fallbackFor), or null. Only for "can't reach" failures. */
+  fallbackKind(e, opts = {}) {
+    if (opts.signal?.aborted || opts.noFallback || e?.code !== 'unreachable') return null;
+    const ps = this.ps;
+    const polystrataReady = !!ps && ps.installed?.() !== false && ps.ready?.() !== false && !!ps.script?.();
+    return engines.fallbackFor(this.cfg().kind, { enabled: this.getSettings().localFallback !== false, polystrataReady });
+  }
+
+  async chatOnceOn(kind, opts) {
     // Only the engine start takes its turn; the answer itself runs alongside other requests.
-    const c = await this.engineTurn(() => this.chatEngineReady());
+    const c = await this.engineTurn(() => this.chatEngineReady(kind));
     try { return await this.chatRequest(c, opts); }
     finally { if (c?.kind === 'llamacpp') this.llama.end(); }
   }
 
-  async chatEngineReady() {
-    const c = this.cfg();
+  async chatEngineReady(kind = null) {
+    const c = this.cfg(kind);
     if (!c.model) throw new LocalError('No local model selected.', { hint: 'Pick or download one in Models.' });
     await this.stopOtherEngines(c.kind);
-    if (c.kind === 'ollama') await this.ensureServerNow();
-    if (c.kind === 'polystrata') await this.psEnsure();
+    if (c.kind === 'ollama') {
+      try { await this.ensureServerNow(); } catch (e) { throw e?.hint === 'aborted' ? e : Object.assign(e instanceof LocalError ? e : new LocalError(e.message), { code: 'unreachable' }); }
+    }
+    if (c.kind === 'polystrata') { await this.psEnsure(); c.url = this.ps.url; } // the port is chosen when it starts
     if (c.kind === 'strata') { c.url = await this.strataEnsure(c.model); c.served = this.strata.servedId || c.model; }
     if (c.kind === 'llamacpp') {
       try { await this.llama.ensure(c.model); } catch (e) { throw new LocalError(e.message, { hint: e.hint, detail: e.detail }); }
@@ -1415,7 +1443,8 @@ class LocalModel {
       r = await longPost(url, body, signal, c.kind === 'strata' ? this.strata?.authHeaders() : undefined);
     } catch (e) {
       if (signal?.aborted) throw new LocalError('Stopped.', { hint: 'aborted' });
-      throw new LocalError(`Can't reach the local model server at ${c.url}.`, { hint: c.kind === 'strata' ? 'Start the preset again (Models → Local models), or check it in Strata.' : 'Start your local server and try again.', detail: e.message });
+      const hint = c.kind === 'helper' ? 'Start your local server and try again.' : engines.get(c.kind).startHint;
+      throw Object.assign(new LocalError(`Can't reach the local model server at ${c.url}.`, { hint, detail: e.message }), { code: 'unreachable' });
     }
     if (!r.ok) {
       const detail = await r.text();
@@ -1479,7 +1508,7 @@ class LocalModel {
     const stallSet = Number(this.getSettings().localStallSec);
     const stallSec = Number.isFinite(stallSet) && this.getSettings().localStallSec !== '' && this.getSettings().localStallSec != null ? stallSet : 300; // 0 = off
     const arm = (first) => {
-      if ((c.kind !== 'llamacpp' && c.kind !== 'helper') || stallSec <= 0) return;
+      if ((!(engines.has(c.kind) && engines.get(c.kind).stall) && c.kind !== 'helper') || stallSec <= 0) return;
       clearTimeout(stallTimer);
       stallTimer = setTimeout(() => { stalled = true; try { r.body.destroy(new Error('stalled')); } catch { /* gone */ } }, (first ? Math.max(stallSec, 900) : stallSec) * 1000);
     };
