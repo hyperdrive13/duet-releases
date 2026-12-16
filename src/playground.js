@@ -180,12 +180,15 @@ async function live({ timeoutSec = 90 } = {}) {
     add('starts', st.ok && /^Duet /.test(st.text), st.text.split('\n')[0]);
     if (conn && st.ok) {
       // The window must have loaded (the bridge and the chat box), and the chat store must create and list chats.
-      let chat = { ok: false, text: '' };
-      for (let i = 0; i < 20 && !/"input":true/.test(chat.text); i++) {
-        chat = await ctlCall(conn, 'ui', { action: 'eval', timeout_sec: 15, code: 'const before = (await window.duet.listChats()).length; const c = await window.duet.createChat(); const after = (await window.duet.listChats()).length; return { input: !!document.querySelector("textarea"), created: !!c, before, after };' }).catch((e) => ({ ok: false, text: e.message }));
-        if (!/"input":true/.test(chat.text)) await new Promise((r) => setTimeout(r, 1000));
+      // Wait for the window (bridge + chat box), then create exactly one chat in the throwaway store and read it back.
+      let win = { ok: false, text: '' };
+      for (let i = 0; i < 30 && !/"input":\s*true/.test(win.text); i++) {
+        win = await ctlCall(conn, 'ui', { action: 'eval', timeout_sec: 10, code: 'return { input: !!document.querySelector("textarea"), bridge: !!(window.duet && window.duet.listChats) };' }).catch((e) => ({ ok: false, text: e.message }));
+        if (!/"input":\s*true/.test(win.text)) await new Promise((r) => setTimeout(r, 1000));
       }
-      add('chat', /"input":true/.test(chat.text) && /"created":true/.test(chat.text), chat.text);
+      const chat = /"input":\s*true/.test(win.text) ? await ctlCall(conn, 'ui', { action: 'eval', timeout_sec: 15, code: 'const before = (await window.duet.listChats()).length; const c = await window.duet.createChat(); const after = (await window.duet.listChats()).length; return { created: !!(c && c.id), before, after };' }).catch((e) => ({ ok: false, text: e.message })) : { ok: false, text: 'the window never showed the chat box: ' + win.text };
+      const cj = (() => { try { return JSON.parse(chat.text); } catch { return {}; } })();
+      add('chat', cj.created === true && cj.after === cj.before + 1, chat.text.replace(/\s+/g, ' '));
       // Engine switching: each engine choice is saved and read back, and the app keeps answering.
       const orig = (await ctlCall(conn, 'settings', { action: 'get', key: 'localKind' })).text.trim();
       const seen = [];
