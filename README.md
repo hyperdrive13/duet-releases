@@ -4,7 +4,7 @@
 problem out together and hand you one answer. Your local model isn't just a chatbot: it is a full agent that can read
 and write files, run commands, build and test programs, search the web, remember what it learns, and improve itself.
 
-[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.4%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-Duet%20Matrix%200.3.6%20for%20Windows-00e5ff?style=for-the-badge&logo=windows)](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.6-matrix/Duet-Matrix-Setup-0.3.6.exe)
 &nbsp;[All releases](https://github.com/hyperdrive13/duet-releases/releases)
 
 Duet Matrix is a variant of **Duet**, created by [@elevated1204](https://github.com/elevated1204) and
@@ -17,8 +17,25 @@ own data folder and its own ports, so both can be installed at once.
 
 ---
 
+## What's new in 0.3.6
+
+- **Phone access without Tailscale.** The Android app works on its own: find your PC on Wi-Fi, scan the QR code in
+  Duet, paste a link or type a code. Away from home, turn on **Settings → Phone → Allow access from outside my home**
+  (off by default). Duet asks your router to forward its port, adds a Windows Firewall rule for its own port and
+  locks out addresses that keep guessing codes. Tailscale still works, as an optional extra, and Duet never changes
+  your Tailscale settings.
+- **Fewer crashes and less lost data.** A damaged `chats.json` entry no longer crashes the window. Damaged settings
+  and memory files are moved aside instead of being overwritten. Switching engines stops the previous server so it
+  doesn't keep holding the GPU, and Strata stops when Duet quits.
+- **NEXUS partners**, **Claude model fallback**, a 30-minute limit per teacher, and a tab-by-tab pass over the UI.
+
+Full notes: [Duet Matrix 0.3.6 release](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.3.6-matrix).
+
+---
+
 ## Contents
 
+- [What's new in 0.3.6](#whats-new-in-036)
 - [What you get](#what-you-get)
 - [Install](#install)
   - [Option A: the installer (easiest)](#option-a-the-installer-easiest)
@@ -60,7 +77,9 @@ own data folder and its own ports, so both can be installed at once.
 | **Self-evolution** | The model scores its own answers, writes rules for itself, tunes its settings and proposes code changes. Every change is a trial and is undone if answers get worse. |
 | **Full control** | The **Matrix** panel shows every setting (172 of them), from sampling per role to server flags, with import and export. |
 | **Safety built in** | Governance checks every action, an emergency stop, a hash-chained audit log, owner PINs, and a sandbox for tools the model writes itself. |
-| **Phone remote** | Pair your Android phone (or any phone browser) and chat with Duet from anywhere on your network. |
+| **Phone remote** | The **Duet Remote** Android app and a free iPhone home-screen web app. Pair by Wi-Fi discovery, QR scan, link or code. Works at home without Tailscale, and away from home with the opt-in **outside access** setting (off by default) or, optionally, Tailscale. |
+| **Partners (NEXUS)** | Connect your Duet Matrix to a partner's Duet Matrix or Duet Matrix EXO (Settings → Partners, off by default). Both owners approve, messages are signed and end-to-end encrypted, and you can revoke at any time. |
+| **A crew on any model** | Each agent picks its engine (local, Claude, Gemini, ChatGPT or Grok). Team runs work in parallel, as a pipeline, as a debate with a judge, or under a supervisor. Background runs and reviews live in their own **Self-evolution** tab instead of filling your chats. |
 | **Self-healing** | A crash watchdog restarts Duet, stalled replies are retried, and updates roll back automatically if the new version doesn't start. |
 | **Updates from this repository** | **Settings → Updates** checks this repository's releases (never the original Duet's), downloads a newer Duet Matrix and installs it when you restart. |
 
@@ -73,7 +92,7 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 
 ### Option A: the installer (easiest)
 
-1. Download **[Duet-Matrix-Setup-0.3.4.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe)**
+1. Download **[Duet-Matrix-Setup-0.3.6.exe](https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.6-matrix/Duet-Matrix-Setup-0.3.6.exe)**
    (about 121 MB) from the [Releases page](https://github.com/hyperdrive13/duet-releases/releases).
 2. Double-click it. Windows may show **"Windows protected your PC"**, because the installer isn't code-signed yet: click
    **More info → Run anyway**.
@@ -86,8 +105,8 @@ memory for the larger models, less for small ones. Cloud models (Claude, Gemini,
 **PowerShell** (downloads, installs silently, then starts it):
 
 ```powershell
-$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe'
-$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe"
+$url = 'https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.6-matrix/Duet-Matrix-Setup-0.3.6.exe'
+$exe = "$env:TEMP\Duet-Matrix-Setup-0.3.6.exe"
 Invoke-WebRequest $url -OutFile $exe -UseBasicParsing
 Start-Process $exe -ArgumentList '/S' -Wait          # /S = silent install
 Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
@@ -96,25 +115,25 @@ Start-Process "$env:LOCALAPPDATA\Programs\Duet Matrix\Duet Matrix.exe"
 **Command Prompt (cmd)**:
 
 ```bat
-curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.4-matrix/Duet-Matrix-Setup-0.3.4.exe
+curl -L -o "%TEMP%\Duet-Matrix-Setup.exe" https://github.com/hyperdrive13/duet-releases/releases/download/v0.3.6-matrix/Duet-Matrix-Setup-0.3.6.exe
 "%TEMP%\Duet-Matrix-Setup.exe" /S
 ```
 
 **GitHub CLI**:
 
 ```powershell
-gh release download v0.3.4-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
-& "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe" /S
+gh release download v0.3.6-matrix -R hyperdrive13/duet-releases -p "Duet-Matrix-Setup-*.exe" -D $env:TEMP
+& "$env:TEMP\Duet-Matrix-Setup-0.3.6.exe" /S
 ```
 
 **Check the download** (optional): compare the file's SHA-256 with the one listed in the release notes.
 
 ```powershell
-(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.4.exe" -Algorithm SHA256).Hash
+(Get-FileHash "$env:TEMP\Duet-Matrix-Setup-0.3.6.exe" -Algorithm SHA256).Hash
 ```
 
 **Install into another folder** (silent): add `/D=` as the last argument, for example
-`Duet-Matrix-Setup-0.3.4.exe /S /D=D:\Apps\Duet Matrix`.
+`Duet-Matrix-Setup-0.3.6.exe /S /D=D:\Apps\Duet Matrix`.
 
 ### Option C: build it from source
 
@@ -313,16 +332,31 @@ editor and Git changes.
 
 ## Use Duet from your phone
 
-1. **On the PC**, open **Settings → Phone** and tick **Let my paired phones use Duet**. When Windows asks whether Duet
-   may use the network, allow **private networks** only.
-2. **On the phone**, install **Duet Remote**: download **DuetRemote.apk** from the
-   [Releases page](https://github.com/hyperdrive13/duet-releases/releases/tag/android-latest) (Android 10 or newer).
-   No Android? Open `https://<PC address>:8766` in any phone browser instead.
-3. **Pair**: in Duet press **Pair a phone** to get an 8-character code, then in the app tap **Find Duet on this
-   Wi-Fi** (or type the address) and enter the code.
+Your phone talks to Duet on your PC. Models, chats and memory stay on the PC, and no paid service or cloud relay is
+used. Full guide: [PHONE-SETUP.md](https://github.com/hyperdrive13/duet-releases/blob/release/duet-matrix-0.3.6/PHONE-SETUP.md).
 
-Away from home, use a VPN such as [Tailscale](https://tailscale.com/) on both devices. **Never forward the port on
-your router**: a paired phone has the same power as sitting at the PC.
+1. **On the PC**, open **Settings → Phone** and turn on **Let my paired phones use Duet**. When Windows asks whether
+   Duet may use the network, allow **private networks**.
+2. **Android:** install **Duet Remote** from the [0.3.6 release](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.3.6-matrix)
+   (`DuetRemote-0.3.6-debug-signed.apk`). It is debug-signed, not a Play Store build, so you have to allow installs from
+   unknown sources. **iPhone:** open the PC's address (for example `https://192.168.1.20:8766`) in Safari, then
+   **Share → Add to Home Screen**. It's free, with no App Store.
+3. **Pair:** in Duet press **Pair a phone**. In the app, tap **Find Duet on this Wi-Fi**, **Scan QR code**, or paste
+   the pairing link, then enter the 8-character code. Each phone then uses its own device token, and the Android app
+   accepts only the certificate it saw when it paired.
+
+**Away from home**, choose one:
+
+- **Outside access (no Tailscale):** turn on **Settings → Phone → Allow access from outside my home**. It's off by
+  default. Duet asks your router to forward its port (NAT-PMP, then UPnP) or shows manual port-forward steps, and it
+  adds a Windows Firewall rule for its own port that it removes when you turn the setting off. Pairing codes are 8
+  characters, last 5 minutes and allow 5 tries. After repeated failures, an address is locked out.
+- **Tailscale (optional):** if Tailscale is already installed and signed in on the PC and the phone, Duet offers the
+  PC's Tailscale name. Duet only reads Tailscale's status and never changes its settings. Tailscale devices still
+  have to pair.
+
+A paired phone can do what you can do in Duet's chat window, including the local model's tools, so pair only your own
+devices. Remove a phone at any time in **Settings → Phone → Paired devices**.
 
 ---
 
