@@ -1044,6 +1044,34 @@ class LocalModel {
     } finally { clearTimeout(t); }
   }
 
+  /**
+   * Health check of the chosen engine, for Models → Connection: is it answering, where, how fast, and where a
+   * request would go if it is not (the fallback). Never starts or stops anything.
+   */
+  async engineHealth() {
+    const c = this.cfg();
+    const e = engines.get(c.kind);
+    const t0 = Date.now();
+    const s = this.getSettings();
+    const ps = this.ps;
+    const fallback = engines.fallbackFor(c.kind, { enabled: s.localFallback !== false, polystrataReady: !!ps && ps.installed?.() !== false && ps.ready?.() !== false && !!ps.script?.() });
+    const base = { kind: c.kind, label: e.label, managed: e.managed, fallback };
+    let r;
+    if (c.kind === 'polystrata') {
+      const up = await ps.health().catch(() => false);
+      r = { ok: up, url: up ? ps.url : '', ...(up ? {} : { error: ps.starting ? 'PolyStrata is starting.' : 'PolyStrata is not running. Duet starts it with the first message, or with Load.' }) };
+    } else if (c.kind === 'llamacpp') {
+      const up = !!this.llama?.running?.() && !!this.llama.url;
+      r = up ? await engines.probe('llamacpp', this.llama.url) : { ok: false, url: '', error: 'llama.cpp is not running. Duet starts it with the first message, or with Load.' };
+    } else if (c.kind === 'strata') {
+      const st = await this.strataStatus(c).catch((err) => ({ error: err.message }));
+      r = { ok: !!st.serverUp, url: st.url || '', ...(st.serverUp ? {} : { error: st.error || 'No Strata preset is running. Duet starts it with the first message.' }) };
+    } else {
+      r = await engines.probe(c.kind, c.url);
+    }
+    return { ...base, ms: Date.now() - t0, ...r, kind: c.kind };
+  }
+
   /** Server status + installed models. */
   async status() {
     const c = this.cfg();

@@ -974,6 +974,8 @@ function registerRest() {
     return loadingModel;
   };
   ipcMain.handle('local:load', () => loadLocalModel());
+  ipcMain.handle('local:health', () => local.engineHealth()); // Models → Connection: Test connection
+  ipcMain.handle('local:presets', () => require('./engines').PRESETS);
   powerOnLocal = loadLocalModel;
   // After a turn: if the local model's memory updates have grown (memories saved by any model, imports, reflection),
   // rebuild its snapshot and read it in now, while nobody is waiting, instead of on your next message. Only when

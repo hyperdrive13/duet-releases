@@ -284,6 +284,8 @@ contextBridge.exposeInMainWorld('duet', {
   retryEntries: (o) => ipcRenderer.invoke('turn:retry', o),
   local: {
     status: () => ipcRenderer.invoke('local:status'),
+    health: () => ipcRenderer.invoke('local:health'),
+    presets: () => ipcRenderer.invoke('local:presets'),
     start: () => ipcRenderer.invoke('local:start'),
     use: (name) => ipcRenderer.invoke('local:use', name),
     remove: (name) => ipcRenderer.invoke('local:remove', name),
