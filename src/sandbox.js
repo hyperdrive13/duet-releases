@@ -16,8 +16,9 @@
  *  - protected paths (Duet's brain, chats, keys, settings, governance, audit): no-read-up, so not even readable;
  *  - job object: whole tree killed on timeout or when Duet stops it, memory and process-count limits, no UI access;
  *  - a minimal environment: none of Duet's environment variables (tokens, keys) are passed on.
- * Not isolated (stated): network access, and reading ordinary unlabelled user files. AppContainer or Windows Sandbox
- * would close those; both need a Windows feature or setting change, so they wait for the owners' go-ahead.
+ *  - network (default off): the child runs in an AppContainer with no capabilities, which refuses its sockets, raw
+ *    TCP, DNS and loopback included (see below). With network: true it runs with the restricted Low token instead.
+ * Not isolated (stated): reading ordinary unlabelled files that AppContainers or Low processes may read.
  */
 const fs = require('fs');
 const path = require('path');
@@ -25,12 +26,14 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
 /**
- * Network block for sandboxed runs (directive A13), and how strong it honestly is.
- * A Windows Firewall rule per program needs administrator rights (an elevation prompt), and an AppContainer needs
- * a rewrite of the runner, so neither is used. Instead every proxy variable points at port 9 on loopback, where
- * nothing listens: curl, Node fetch/http (with NODE_USE_ENV_PROXY), npm, pip, git over https and most HTTP clients
- * then fail at once. It does NOT stop a program that opens its own socket or ignores proxy settings (raw TCP, ping,
- * DNS lookups): it stops accidents and honest tools, not a hostile binary. Loopback (NO_PROXY) still works.
+ * Network block for sandboxed runs (directive A13). Layer 1 (the real block): with network off the runner starts
+ * the child in an AppContainer with no capabilities (sandbox-run.cs --appcontainer), so Windows refuses its sockets:
+ * raw TCP/UDP, DNS and loopback included. No administrator rights are needed (a firewall rule would need them).
+ * If the container can't be made, the run is refused, never run unblocked. Runtimes under the user's profile (Duet
+ * installed per user, a per-user Python) get read/execute for the container. Limits: loopback is refused as well;
+ * "cmd /c dir" cannot list the work folder and PowerShell's $PWD shows C:\, though files there can be read and
+ * written by name. Layer 2 (belt and braces): every proxy
+ * variable points at port 9 on loopback, so HTTP clients fail fast with a clear error even before the socket check.
  */
 const DEAD_PROXY = 'http://127.0.0.1:9';
 const NO_NETWORK_ENV = Object.freeze({
@@ -39,6 +42,10 @@ const NO_NETWORK_ENV = Object.freeze({
   NO_PROXY: 'localhost,127.0.0.1,::1',
   NODE_USE_ENV_PROXY: '1', npm_config_offline: 'true', PIP_NO_INDEX: '1', GIT_TERMINAL_PROMPT: '0',
 });
+
+// An AppContainer may not read the attributes of C:\ or of the user's profile folders, and Node resolves the real
+// path of a script by lstat-ing every parent folder; these flags make Node use the path as given.
+const CONTAINER_ENV = Object.freeze({ NODE_OPTIONS: '--preserve-symlinks --preserve-symlinks-main' });
 
 class Sandbox {
   constructor({ dir, source = path.join(__dirname, 'sandbox-run.cs'), keepRuns = 20 }) {
@@ -99,10 +106,10 @@ class Sandbox {
     for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, path.basename(name)), content);
     const line = Array.isArray(command) ? command.map(quote).join(' ') : String(command);
     const childEnv = { ...process.env };
-    for (const [k, v] of Object.entries(network ? env : { ...env, ...NO_NETWORK_ENV })) childEnv[`DUET_SANDBOX_${k}`] = String(v);
+    for (const [k, v] of Object.entries(network ? env : { ...CONTAINER_ENV, ...env, ...NO_NETWORK_ENV })) childEnv[`DUET_SANDBOX_${k}`] = String(v);
     return new Promise((resolve) => {
       let out = '', done = false;
-      const child = spawn(exe, [dir, String(Math.max(0, Math.round(timeoutSec || 0))), String(Math.max(0, Math.round(memoryMiB || 0))), line], { cwd: dir, env: childEnv, windowsHide: true, windowsVerbatimArguments: false });
+      const child = spawn(exe, [...(network ? [] : ['--appcontainer']), dir, String(Math.max(0, Math.round(timeoutSec || 0))), String(Math.max(0, Math.round(memoryMiB || 0))), line], { cwd: dir, env: childEnv, windowsHide: true, windowsVerbatimArguments: false });
       const take = (b) => { const t = b.toString('utf8'); out += t; if (out.length > 400000) out = out.slice(-200000); try { onOutput?.(t); } catch { /* ui gone */ } };
       child.stdout.on('data', take);
       child.stderr.on('data', take);
@@ -115,7 +122,12 @@ class Sandbox {
         signal?.removeEventListener?.('abort', onAbort);
         this.cleanup();
         const text = (err ? `${err}\n` : '') + out.trim();
-        resolve({ output: (text.length > 60000 ? `…${text.slice(-60000)}` : text) || '(no output)', exitCode: err ? -1 : code ?? -1, sandboxed: true, dir });
+        // 126 from the runner: the no-network container could not be made, so nothing ran (never run unblocked).
+        if (!network && code === 126 && /no-network container unavailable/.test(out)) {
+          resolve({ output: `Sandbox refused: ${out.trim()}. The run needs network blocking, which this computer could not provide; nothing was run.`, exitCode: -1, sandboxed: false, network: 'unavailable', dir });
+          return;
+        }
+        resolve({ output: (text.length > 60000 ? `…${text.slice(-60000)}` : text) || '(no output)', exitCode: err ? -1 : code ?? -1, sandboxed: true, network: network ? 'allowed' : 'blocked', dir });
       };
       child.on('error', (e) => finish(-1, `Sandbox runner failed to start: ${e.message}`));
       child.on('close', (code) => finish(code));
