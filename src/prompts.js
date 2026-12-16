@@ -16,7 +16,10 @@ const slug = (s) => String(s || '').toLowerCase().replace(/^\//, '').replace(/[^
 class Prompts {
   constructor(userDataDir) {
     this.file = path.join(userDataDir, 'prompts.json');
-    try { this.items = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.items = null; }
+    // Damaged: kept aside as prompts.json.corrupt-<time>, so writing the starters cannot overwrite the saved prompts.
+    const { loadJson, keepDamaged } = require('./jsonstore');
+    this.items = fs.existsSync(this.file) ? loadJson(this.file, null) : null;
+    if (this.items !== null && !Array.isArray(this.items)) { keepDamaged(this.file, 'not a list of prompts'); this.items = null; }
     if (!Array.isArray(this.items)) {
       const now = Date.now();
       this.items = STARTERS.map((p, i) => ({ ...p, uses: 0, createdAt: now + i }));

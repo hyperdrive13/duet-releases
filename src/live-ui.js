@@ -18,7 +18,9 @@ class LiveUI {
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, 'patches.json');
     this.patches = {};
-    try { this.patches = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* none yet */ }
+    // Damaged: kept aside as patches.json.corrupt-<time>, so the next save cannot overwrite it.
+    this.patches = require('./jsonstore').loadJson(this.file, {});
+    if (!(this.patches && typeof this.patches === 'object' && !Array.isArray(this.patches))) { if (fs.existsSync(this.file)) require('./jsonstore').keepDamaged(this.file, 'not a patches object'); this.patches = {}; }
     this.cssKeys = new Map(); // name -> key from insertCSS (this window load)
     this.lastApply = 0;
   }

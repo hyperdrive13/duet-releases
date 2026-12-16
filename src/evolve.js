@@ -34,7 +34,10 @@ class Evolution {
     this.file = path.join(dir, 'evolution.json');
     this.logFile = path.join(dir, 'log.md');
     this.data = { rules: [], tunes: [], code: [], records: [], passes: 0, lastPass: 0 };
-    try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* first run */ }
+    // Damaged: kept aside as evolution.json.corrupt-<time>, so the next save cannot overwrite it.
+    const evo = fs.existsSync(this.file) ? require('./jsonstore').loadJson(this.file, null) : null;
+    if (evo && typeof evo === 'object' && !Array.isArray(evo)) Object.assign(this.data, evo);
+    else if (fs.existsSync(this.file)) require('./jsonstore').keepDamaged(this.file, 'not an evolution object');
     if (!fs.existsSync(this.logFile)) try { fs.writeFileSync(this.logFile, '# Self-evolution log\n\nEvery change the model made to itself, and whether it was kept.\n\n', 'utf8'); } catch { /* ignore */ }
   }
 

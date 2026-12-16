@@ -178,14 +178,14 @@ class PolyStrata {
 
 
 const AUTO_BASE = 18080;
-function validPort(n) { return Number.isInteger(n) && n > 1024 && n < 65536 && n !== 8080; }
+function validPort(n) { return Number.isInteger(n) && n > 1024 && n < 65536 && n !== 8080 && !(n >= 8190 && n <= 8195); }
 /** First free 127.0.0.1 port from start (skipping 8080); after tries, any port the OS gives. */
 function freePort(start = AUTO_BASE, tries = 200) {
   return new Promise((resolve) => {
-    const any = () => { const s = net.createServer(); s.unref(); s.on('error', () => resolve(AUTO_BASE)); s.listen(0, '127.0.0.1', () => { const q = s.address().port; s.close(() => resolve(q === 8080 ? AUTO_BASE : q)); }); };
+    const any = () => { const s = net.createServer(); s.unref(); s.on('error', () => resolve(AUTO_BASE)); s.listen(0, '127.0.0.1', () => { const q = s.address().port; s.close(() => resolve(q === 8080 || (q >= 8190 && q <= 8195) ? AUTO_BASE : q)); }); };
     const tryAt = (p, left) => {
       if (left <= 0 || p > 65535) return any();
-      if (p === 8080) return tryAt(p + 1, left - 1);
+      if (p === 8080 || (p >= 8190 && p <= 8195)) return tryAt(p + 1, left - 1);
       const s = net.createServer(); s.unref();
       s.once('error', () => tryAt(p + 1, left - 1));
       s.listen(p, '127.0.0.1', () => s.close(() => resolve(p)));

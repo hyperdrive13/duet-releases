@@ -126,7 +126,8 @@ function hasUserData(dest) {
 async function walkSource(source, deps, only) {
   const entries = [];
   const excluded = {};
-  const note = (why) => { excluded[why] = (excluded[why] || 0) + 1; };
+  const excludedItems = [];   // { rel, reason }: named, so the user can see what was left out
+  const note = (why, rel) => { excluded[why] = (excluded[why] || 0) + 1; if (rel && excludedItems.length < 500) excludedItems.push({ rel, reason: why }); };
   const take = (rel, abs, size) => { if (!only || only.has(rel)) entries.push({ rel, abs, size }); };
   const walk = async (absDir, relDir) => {
     let items;
@@ -135,11 +136,11 @@ async function walkSource(source, deps, only) {
     for (const d of items) {
       const rel = relDir ? relDir + '/' + d.name : d.name;
       const abs = path.join(absDir, d.name);
-      if (d.isSymbolicLink()) { note('link'); continue; }
-      if (d.isDirectory()) { const why = excludeReason(d.name, true); if (why) note(why); else await walk(abs, rel); continue; }
+      if (d.isSymbolicLink()) { note('link', rel); continue; }
+      if (d.isDirectory()) { const why = excludeReason(d.name, true); if (why) note(why, rel + '/'); else await walk(abs, rel); continue; }
       if (!d.isFile()) continue;
       const why = excludeReason(d.name, false);
-      if (why) { note(why); continue; }
+      if (why) { note(why, rel); continue; }
       take(rel, abs);
     }
   };
@@ -147,7 +148,7 @@ async function walkSource(source, deps, only) {
     try { const s = await deps.stat(path.join(source, f)); if (s.isFile()) take(f, path.join(source, f), s.size); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
   for (const d of ROOT_DIRS) await walk(path.join(source, d), d);
-  return { entries, excluded };
+  return { entries, excluded, excludedItems };
 }
 
 /** Reads a source file once into memory, retrying when it is busy or changing. Never holds it open any longer than the read. */
@@ -237,8 +238,9 @@ async function runImport(opts) {
       result.ok = true; result.status = 'nothing-to-import'; result.note = 'The original Duet\'s data folder was not found.';
       return result;
     }
-    const { entries, excluded } = await walkSource(source, deps, only);
+    const { entries, excluded, excludedItems } = await walkSource(source, deps, only);
     result.excluded = excluded;
+    result.excludedItems = excludedItems;
     await deps.mkdir(staging, { recursive: true });
     const staged = [];      // { rel, bytes, sourceSha, sha }
     const skipped = [];     // { rel, reason, code }

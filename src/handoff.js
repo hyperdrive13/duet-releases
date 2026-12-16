@@ -50,7 +50,9 @@ class Handoff {
   constructor({ dataDir, getSettings, brainDir, emit }) {
     Object.assign(this, { dataDir, getSettings, brainDir, emit });
     this.logFile = path.join(dataDir, 'handoffs.json');
-    try { this.log = JSON.parse(fs.readFileSync(this.logFile, 'utf8')); } catch { this.log = []; }
+    // Damaged: kept aside as handoffs.json.corrupt-<time>, so the next save cannot overwrite it.
+    this.log = require('./jsonstore').loadJson(this.logFile, []);
+    if (!Array.isArray(this.log)) { if (fs.existsSync(this.logFile)) require('./jsonstore').keepDamaged(this.logFile, 'not a list'); this.log = []; }
     this.watcher = null;
   }
 

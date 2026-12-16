@@ -281,8 +281,13 @@ class Store {
     if (!Array.isArray(this.chats)) {
       // Valid JSON but not a list of chats: keep it for recovery (the next save would replace it) and start empty.
       keepDamaged(this.chatsFile, 'not a list of chats');
-      this.chats = [];
+      // Like a syntactically damaged file, fall back to the last-good copy when there is one.
+      const bak = fs.existsSync(this.chatsFile + '.bak') ? loadJson(this.chatsFile + '.bak', null) : null;
+      this.chats = Array.isArray(bak) ? bak : [];
     }
+    // A chat without a turns list crashes the window when it is opened. Give it an empty list. Entries that are not
+    // chats (null) are kept as they are (storetest expects them kept); the window skips them.
+    for (const c of this.chats) if (c && typeof c === 'object' && !Array.isArray(c.turns)) c.turns = [];
     // Turns that were running when the app closed can't be resumed. A chat or turn missing its list is skipped, not fatal.
     for (const c of this.chats) for (const t of (Array.isArray(c?.turns) ? c.turns : [])) {
       if (t?.status === 'running') {
@@ -318,7 +323,16 @@ class Store {
     try { fs.writeSync(fd, text, null, 'utf8'); try { fs.fsyncSync(fd); } catch { /* not supported here */ } } finally { fs.closeSync(fd); }
     // A last-good copy of the chats, at most every 10 minutes, for recovery if the file is ever damaged.
     if (file === this.chatsFile && Date.now() - (this.lastBak || 0) > 600000) {
-      try { if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak'); this.lastBak = Date.now(); } catch { /* best effort */ }
+      // Only a chats.json that still reads as a list of chats is a good copy: a damaged one that could not be moved
+      // aside (locked) must not replace the last good .bak.
+      try {
+        if (fs.existsSync(file)) {
+          let good = false;
+          try { const t = fs.readFileSync(file, 'utf8'); good = Array.isArray(JSON.parse(t.charCodeAt(0) === 0xFEFF ? t.slice(1) : t)); } catch { /* damaged */ }
+          if (good) fs.copyFileSync(file, file + '.bak');
+        }
+        this.lastBak = Date.now();
+      } catch { /* best effort */ }
     }
     // Antivirus or the indexer can hold the file for a moment on Windows: try the swap a few times. The wait sleeps
     // (Atomics.wait) instead of spinning the CPU.

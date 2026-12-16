@@ -4,7 +4,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 ipcRenderer.setMaxListeners(40);
 
 contextBridge.exposeInMainWorld('duet', {
-  listChats: () => ipcRenderer.invoke('chats:list'),
+  // Entries that are not chats (null, text) crash the window's chat list, so the window never receives them.
+  listChats: async () => { const list = await ipcRenderer.invoke('chats:list'); return Array.isArray(list) ? list.filter((c) => c && typeof c === 'object' && !Array.isArray(c)) : []; },
   createChat: (folderId) => ipcRenderer.invoke('chats:create', folderId),
   moveChats: (ids, folderId) => ipcRenderer.invoke('chats:move', { ids, folderId }),
   pickFolderDir: (current) => ipcRenderer.invoke('folders:pickDir', current),
