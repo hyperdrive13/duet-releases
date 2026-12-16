@@ -799,7 +799,7 @@ button.attach-chip small { color: var(--muted); font-size: 11.5px; }
 .ls-cross input { width: auto !important; margin: 0; }
 .mg-box { padding: 8px 10px; border: 1px solid rgba(175, 145, 245, 0.4); border-radius: 8px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
 .mg-row { display: flex; align-items: center; gap: 6px; }
-.mg-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.mg-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-2); font-size: 12.5px; line-height: 1.35; } /* both names readable: wrap instead of cutting them off */
 .mg-row button.small { padding: 3px 8px; font-size: 12px; }
 .mg-box.lk { border-color: rgba(120, 190, 255, 0.4); }
 .mg-box .mg-note { color: var(--muted); font-size: 12px; }
@@ -1327,3 +1327,7 @@ button.ghost:focus-visible { outline: 2px solid var(--gemini-hi); outline-offset
 .rm-row > label { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; margin: 0; }
 .rm-row > label input[type="checkbox"] { width: auto; margin: 0; }
 .rm-row .rm-port input { width: 7em; margin: 0; }
+.rm-qr { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin: 8px 0; }
+.rm-qr figure { margin: 0; text-align: center; max-width: 230px; }
+.rm-qr svg { border-radius: 8px; background: #fff; }
+.rm-qr figcaption { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }

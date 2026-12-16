@@ -536,6 +536,7 @@ class LlamaCpp {
 
   async start(model, sig) {
     this.stopRequested = false;
+    try { require('./exo-gpu-lock').assertGpuFree(this.s().exoGpuLock); } catch (e) { throw new LlamaError(e.message, { hint: e.hint }); } // Duet Matrix EXO's engine holds the GPU
     const port = await chosenPort(this.s().llamaPort);
     const args = await this.args(model, port);
     const before = (await this.gpuUsedMiB()).used;

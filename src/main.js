@@ -283,11 +283,19 @@ function runTeachers() {
     const name = { claude: 'Claude', gemini: 'Gemini', chatgpt: 'ChatGPT', grok: 'Grok' }[m];
     return {
       id: m, name,
+      // A review takes minutes: 30 at most (Codex once ran 90 min until the watchdog's cap). The error keeps the
+      // CLI's own last line, so "Claude CLI failed." says why.
       ask: async (prompt) => {
+        const limit = AbortSignal.timeout(30 * 60000);
         try {
-          return (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace, signal: bg.signal,
+          return (await run({ exe, prompt, model: providers.modelSetting(m, s) || undefined, cwd: store.workspace, signal: AbortSignal.any([bg.signal, limit]),
             addDirs: [brain.dir, evolution.sourceDir].filter(Boolean), timeoutMs: 15 * 60000, fullAccess: s[`${m}FullAccess`] !== false })).text;
-        } catch (e) { if (e.hint === 'capacity') { try { capacity.mark(m, e.message, e.detail); } catch { /* best effort */ } } throw e; }
+        } catch (e) {
+          if (e.hint === 'capacity') { try { capacity.mark(m, e.message, e.detail); } catch { /* best effort */ } }
+          if (limit.aborted && !bg.signal.aborted) throw new Error(`${name} took longer than 30 min, so the review stopped it.`);
+          const why = String(e.detail || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('{')).pop();
+          throw new Error(why && !e.message.includes(why) ? `${e.message} (${why.slice(0, 160)})` : e.message);
+        }
       },
     };
   }).filter(Boolean);
@@ -2044,10 +2052,57 @@ app.whenReady().then(async () => {
   });
   quick.start();
   setupRemote();
+  setupNexus();
   try { setupCrewComms(); } catch (e) { console.error('channels and schedules:', e.message); }
   if (process.env.DUET_TEST_NOTIFY) { global.__duetQuick = quick; global.__duetShowMain = showMain; global.__duetWin = () => win; } // test hooks
   updater.start();
 });
+
+// ---- NEXUS partner connections (src/nexus-peer.js, protocol: src/nexus/protocol.js, the same NEXUS/1 0.2 library
+// Duet Matrix EXO uses). Off until the owner turns it on in Settings → Partners. Duet Matrix works the same with it off,
+// and with every peer offline. ----
+let nexus = null;
+function setupNexus() {
+  const { NexusPeer } = require('./nexus-peer');
+  const st = () => store.settings;
+  let error = '';
+  try {
+    nexus = new NexusPeer({ dir: path.join(app.getPath('userData'), 'nexus'), name: 'Duet Matrix (' + require('os').hostname() + ')' });
+  } catch (e) { console.error('nexus:', e.message); error = e.message; }
+  const info = () => {
+    if (!nexus) return { enabled: false, error };
+    const names = Object.fromEntries(nexus.peers().map((p) => [p.peerId, p.name]));
+    return {
+      enabled: !!st().nexusEnabled, host: st().nexusHost || '127.0.0.1', port: Number(st().nexusPort) || 8194, allowLan: !!st().nexusAllowLan,
+      endpoint: nexus.endpoint, error, peerId: nexus.peerId, keyProtected: nexus.protected, peers: nexus.peers(),
+      inbox: nexus.inbox.slice(-20).map((m) => ({ ts: m.ts, fromName: names[m.from] || m.from, type: m.type, body: m.body })),
+    };
+  };
+  const startIt = async () => {
+    error = '';
+    try { await nexus.start({ host: st().nexusHost || '127.0.0.1', port: Number(st().nexusPort) || 8194, allowLan: !!st().nexusAllowLan }); }
+    catch (e) { error = e.message; console.error('nexus:', e.message); }
+  };
+  const need = () => { if (!nexus) throw new Error(error || 'NEXUS is unavailable.'); return nexus; };
+  if (nexus && st().nexusEnabled) startIt();
+  ipcMain.handle('nexus:status', () => info());
+  ipcMain.handle('nexus:enable', async (_e, { on, host, port, allowLan }) => {
+    need();
+    store.saveSettings({ nexusEnabled: !!on, nexusHost: String(host || '127.0.0.1').trim(), nexusPort: Math.max(1024, Math.min(65000, Number(port) || 8194)), nexusAllowLan: !!allowLan });
+    nexus.stop();
+    if (on) await startIt(); else error = '';
+    return info();
+  });
+  ipcMain.handle('nexus:invite', () => ({ invite: need().invite({ ttlMs: 15 * 60000, scopes: ['presence', 'chat'] }) }));
+  ipcMain.handle('nexus:join', async (_e, text) => {
+    const r = await need().join(String(text || ''));
+    return { ok: r.response.status === 202, sas: r.sas, error: r.response.error || '' };
+  });
+  ipcMain.handle('nexus:approve', (_e, id, scopes) => { need().approve(String(id), Array.isArray(scopes) ? scopes.map(String) : undefined); return info(); });
+  ipcMain.handle('nexus:revoke', (_e, id) => { need().revoke(String(id)); return info(); });
+  ipcMain.handle('nexus:rotate', async () => { await need().rotateKey(); return info(); });
+  ipcMain.handle('nexus:send', (_e, id, type, body) => need().send(String(id), String(type || 'chat.message'), body));
+}
 
 // ---- remote control from a phone (src/remote.js). Off until an owner turns it on in Settings → Phone. ----
 function setupRemote() {
@@ -2060,6 +2115,8 @@ function setupRemote() {
     dir: path.join(app.getPath('userData'), 'remote'),
     webDir: () => (liveDir ? path.join(liveDir, 'src', 'remote-web') : null),
     port: Number(store.settings.remotePort) || 8766,
+    outside: !!store.settings.remoteOutside,
+    outsideHost: String(store.settings.remoteOutsideHost || ''),
     log: (m) => console.log(m),
     api: {
       get name() { return String(store.settings.remoteName || '').trim() || require('os').hostname(); },
@@ -2109,6 +2166,14 @@ function setupRemote() {
     await remote.stop();
     remote.port = p;
     if (on) await startIt();
+    return info();
+  });
+  // Outside access (off by default): accept phones from the internet through the router's port forward.
+  ipcMain.handle('remote:outside', async (_e, { on, host }) => {
+    const h = String(host ?? store.settings.remoteOutsideHost ?? '').trim().replace(/^https?:\/\//i, '').replace(/[\/#].*$/, '').slice(0, 253);
+    if (h && !/^[A-Za-z0-9.:\[\]-]+$/.test(h)) throw new Error('That outside address is not a valid IP address or hostname.');
+    store.saveSettings({ remoteOutside: !!on, remoteOutsideHost: h });
+    remote.setOutside(!!on, h);
     return info();
   });
   ipcMain.handle('remote:pair', () => { if (!remote.server) throw new Error('Turn on remote control first.'); remote.pair(); return info(); });
@@ -2262,7 +2327,7 @@ app.on('second-instance', (_e, _argv, _cwd, data) => {
 
 let quitting = false;
 // llama-server is Duet's own child process: never leave it running (and holding the GPU) after Duet is gone.
-app.on('will-quit', () => { try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strata?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
+app.on('will-quit', () => { try { nexus?.stop(); } catch { /* gone */ } try { channels?.stopAll(); } catch { /* gone */ } try { ctl?.stop(); } catch { /* gone */ } try { llama?.stopNow(); } catch { /* gone */ } try { polystrata?.stop(); } catch { /* gone */ } try { strata?.stopNow(); } catch { /* gone */ } try { strand?.stopEmbed(); } catch { /* gone */ } try { helper?.stop(); } catch { /* gone */ } });
 process.on('exit', (code) => { try { llama?.stopNow(); } catch { /* gone */ } if (code === 0) { try { watchdog?.markClean(); } catch { /* best effort */ } } });
 
 app.on('before-quit', (e) => {

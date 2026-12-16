@@ -32,8 +32,9 @@ function lsSet(seg, text, mode) {
   });
 }
 
-async function lsTick() {
-  if (lsBusy || document.hidden || !LS_DIALOGS.some((id) => document.getElementById(id)?.open)) return;
+// force: a panel was just opened, so fill it in even if Windows reports the window as covered (it is in use).
+async function lsTick(force = false) {
+  if (lsBusy || (document.hidden && !force) || !LS_DIALOGS.some((id) => document.getElementById(id)?.open)) return;
   lsBusy = true;
   try {
     const [eng, mem, ev] = await Promise.all([
@@ -65,6 +66,6 @@ setInterval(lsTick, 2500);
 for (const id of LS_DIALOGS) {
   const d = document.getElementById(id);
   if (!d) continue;
-  new MutationObserver(() => { if (d.open) lsTick(); }).observe(d, { attributes: true, attributeFilter: ['open'] });
+  new MutationObserver(() => { if (d.open) lsTick(true); }).observe(d, { attributes: true, attributeFilter: ['open'] });
 }
 api.onTurnEvent((ev) => { if (['brain-changed', 'evolve-changed', 'local-state', 'memory-activity', 'turn-done'].includes(ev.type)) lsTick(); });

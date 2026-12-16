@@ -136,7 +136,23 @@ function watchdog(name, idleMs, onFire) {
 // Usage-limit / rate-limit messages from either CLI. These trigger the hand-off to the local model.
 const CAPACITY = /usage limit|limit reached|rate.?limit|too many requests|(?<![\w-])429(?![\w-])|overloaded|out of (extra )?usage|5-hour limit|weekly limit|session limit|credit balance|quota|resource.?exhausted|capacity/i;
 
+/**
+ * The model to use when Claude Code refuses its own default: the one in ~/.claude/settings.json (what you picked in
+ * Claude Code), else "sonnet". Seen: Claude Code's cached remote config set the print-mode default to "auto", which
+ * the installed CLI rejects ("unrecognized_model"), so every call without --model failed.
+ */
+function claudeFallbackModel() {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(HOME, '.claude', 'settings.json'), 'utf8')).model;
+    if (typeof m === 'string' && m.trim() && m.trim() !== 'auto') return m.trim();
+  } catch { /* no settings */ }
+  return 'sonnet';
+}
+
 function friendlyClaudeError(text) {
+  if (/unrecognized_model|issue with the selected model/i.test(text)) {
+    return new CliError('Claude Code rejected its default model.', { hint: 'bad-model', detail: text });
+  }
   // A missing session first: its message quotes the session id, which must not read as a limit.
   if (/no conversation found|session.*not found/i.test(text)) {
     return new CliError('Claude session not found.', { detail: text, hint: 'session-missing' });
@@ -159,7 +175,18 @@ function friendlyClaudeError(text) {
  * Run one `claude -p` turn.
  * @returns {Promise<{text: string, sessionId: string|null}>}
  */
-function runClaude({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs = [], idle = null, timeoutMs, onDelta, onLimits, onPhase, signal, fullAccess = false, env: extraEnv = null }) {
+// Claude Code rejected its default model and Duet named none: once more with an explicit model (remembered).
+let claudeModelOverride = null;
+async function runClaude(opts) {
+  const o = !opts.model && claudeModelOverride ? { ...opts, model: claudeModelOverride } : opts;
+  try { return await runClaudeOnce(o); } catch (e) {
+    if (e.hint !== 'bad-model' || o.model || opts.signal?.aborted) throw e;
+    claudeModelOverride = claudeFallbackModel();
+    console.error(`Claude Code rejected its default model; using ${claudeModelOverride}`);
+    return runClaudeOnce({ ...opts, model: claudeModelOverride });
+  }
+}
+function runClaudeOnce({ exe, prompt, sessionId, model, cwd, addDirs = [], extraArgs = [], idle = null, timeoutMs, onDelta, onLimits, onPhase, signal, fullAccess = false, env: extraEnv = null }) {
   return new Promise((resolve, reject) => {
     if (!exe) return reject(new CliError('Claude CLI not found.', { hint: 'Set its path in Settings.' }));
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];

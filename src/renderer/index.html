@@ -78,7 +78,7 @@
       <div class="chat-filter hidden" id="chatFilter"></div>
       <div class="chat-tabs" id="chatTabs" role="tablist" aria-label="Chat lists">
         <button type="button" class="chat-tab on" role="tab" data-tab="chats" aria-selected="true" title="Your chats">Chats</button>
-        <button type="button" class="chat-tab" role="tab" data-tab="self" aria-selected="false" title="Duet's own background Self-evolution runs and reviews, kept out of your chats">Self-evolution <i class="chat-tab-n" id="chatTabSelfN"></i></button>
+        <button type="button" class="chat-tab" role="tab" data-tab="self" aria-selected="false" title="What your model runs by itself: Self-evolution runs and reviews, and its objectives. Kept out of your chats.">Self-evolution <i class="chat-tab-n" id="chatTabSelfN"></i></button>
       </div>
       <div class="section-label cf-label"><span id="chatListLabel">Chats</span><span class="cf-actions"><button type="button" class="ghost-link hidden" id="chatDelShown">Delete shown</button><button type="button" class="ghost-link" id="newFolder" title="New folder for a project. Drag chats onto it, or right-click a chat.">+ Folder</button></span></div>
       <nav class="chat-list" id="chatList"></nav>
@@ -115,7 +115,7 @@
         </div>
         <div class="activity" id="activity" aria-live="polite"></div>
         <div class="admin-badge hidden" id="adminBadge" title="Duet is running as Administrator: commands the local model runs have full Administrator rights.">
-          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.3 2.6 3.2v4.1c0 3.3 2.3 6.1 5.4 7.4 3.1-1.3 5.4-4.1 5.4-7.4V3.2z" fill="currentColor"/></svg><span>Administrator</span>
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.3 2.6 3.2v4.1c0 3.3 2.3 6.1 5.4 7.4 3.1-1.3 5.4-4.1 5.4-7.4V3.2z" fill="currentColor"/></svg><span>Admin</span>
         </div>
       </header>
 
@@ -339,6 +339,7 @@
           <button type="button" data-stab="chats">Chats</button>
           <button type="button" data-stab="general">General</button>
           <button type="button" data-stab="phone">Phone</button>
+          <button type="button" data-stab="partners">Partners</button>
           <button type="button" data-stab="data">Your data</button>
           <button type="button" data-stab="updates">Updates<span class="tab-dot hidden" id="updateDot"></span></button>
         </nav>
@@ -418,11 +419,45 @@
           <label class="rm-port">Port <input id="rmPort" type="number" min="1024" max="65000" /></label>
         </div>
         <div id="rmAddr" class="rm-addr"></div>
+        <div id="rmTailscale" class="rm-addr"></div>
+        <div class="rm-row">
+          <label class="check-inline" title="Off: Duet's phone server only answers this PC, your home network and Tailscale. On: phones may also connect from the internet, through a port forward on your router. Every phone still needs to pair with a one-time code and then uses its own device token."><input type="checkbox" id="rmOutside" /> Allow access from outside my home (no VPN needed)</label>
+        </div>
+        <div class="rm-row hidden" id="rmOutsideHostRow">
+          <label class="rm-port">Outside address <input id="rmOutsideHost" type="text" placeholder="public IP or name.example (optional)" spellcheck="false" /></label>
+        </div>
+        <div id="rmOutsideInfo" class="rm-addr"></div>
         <div class="update-actions"><button type="button" id="rmPair">Pair a phone</button><small class="muted-note" id="rmPairNote"></small></div>
         <div id="rmCode" class="rm-code hidden"></div>
+        <div id="rmQr" class="rm-qr hidden"></div>
         <b class="rm-h">Paired devices</b>
         <div id="rmDevices" class="rm-devices"></div>
         <small class="muted-note">Get the Android app from this project's GitHub page: Releases → Duet Remote (APK). The first time, Windows may ask whether Duet may use the network: allow private networks. Away from home, use a VPN such as Tailscale and the PC's VPN address; never forward this port on your router.</small>
+      </div>
+      </section>
+      <section class="tab-pane s-pane" data-spane="partners">
+        <p class="pane-note">NEXUS: connect this Duet Matrix with Duet Matrix EXO (SERAVEX) and with partners' Duet Matrix installations. Messages are signed and end-to-end encrypted, and nothing is accepted until both owners approve. Connect only people and machines you trust. Duet Matrix works the same with this off or with every partner offline.</p>
+      <div class="data-box rm-box">
+        <div class="update-line"><b>Partner connections</b><span id="nxState">Off</span></div>
+        <div class="rm-row">
+          <label class="check-inline"><input type="checkbox" id="nxOn" /> Accept partner connections</label>
+          <label class="rm-port">Address <input id="nxHost" type="text" size="14" /></label>
+          <label class="rm-port">Port <input id="nxPort" type="number" min="1024" max="65000" /></label>
+        </div>
+        <div class="rm-row"><label class="check-inline"><input type="checkbox" id="nxLan" /> Allow a network address (LAN or Tailscale). Off: this PC only (127.0.0.1).</label></div>
+        <div id="nxId" class="rm-addr"></div>
+        <b class="rm-h">Add connection</b>
+        <textarea id="nxPaste" rows="3" placeholder="Paste a partner's code (nexus1:…), from text or a QR code"></textarea>
+        <div class="update-actions"><button type="button" id="nxJoin">Connect</button><button type="button" id="nxInvite">Show my code</button><div class="spacer"></div><button type="button" id="nxRotate" class="ghost-link">New encryption key</button></div>
+        <div id="nxCode" class="rm-code" style="display: none"></div>
+        <b class="rm-h">Partners</b>
+        <div id="nxPeers" class="rm-devices"></div>
+        <b class="rm-h">Ask a partner</b>
+        <div class="rm-row"><label class="rm-port">Partner <select id="nxAskPeer"></select></label><small class="muted-note">Only partners you allowed to receive tasks are listed.</small></div>
+        <textarea id="nxAskText" rows="2" placeholder="Ask SERAVEX (or another partner) to do something"></textarea>
+        <div class="update-actions"><button type="button" id="nxAsk">Send task</button></div>
+        <b class="rm-h">Recent messages</b>
+        <div id="nxInbox" class="rm-devices"></div>
       </div>
       </section>
       <section class="tab-pane s-pane" data-spane="data">
@@ -945,7 +980,7 @@
           <label><input type="radio" name="localTools" value="ask" /> <span><b>Ask before each command</b><small>Same tools, but you approve every command in the chat before it runs.</small></span></label>
           <label><input type="radio" name="localTools" value="off" /> <span><b>No tools</b><small>The local model only chats.</small></span></label>
         </div>
-        <p class="pane-note">Administrator rights: open Duet with the <b>Duet (Administrator)</b> shortcut on your desktop. Windows asks you to approve it, and in that window the local model's commands run elevated.</p>
+        <p class="pane-note" id="adminNote">Administrator rights: open Duet with the <b>Duet (Administrator)</b> shortcut on your desktop, or set Duet Matrix.exe to always run as administrator (Properties → Compatibility). Windows asks you to approve it, and then the local model's commands run elevated.</p>
       </section>
     </div>
   </dialog>
@@ -994,5 +1029,6 @@
   <script src="nav-ui.js"></script>
   <script src="chat-tools-ui.js"></script>
   <script src="remote-ui.js"></script>
+  <script src="nexus-ui.js"></script>
 </body>
 </html>

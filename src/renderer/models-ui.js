@@ -148,6 +148,8 @@ function renderModels() {
   $('#accessStatus').innerHTML =
     `<div class="cap-card"><b>${st.elevated ? 'Running as Administrator' : 'Running as your user'}</b><small>${st.elevated ? 'Commands the local model runs have full Administrator rights.' : 'Commands run with your normal rights. Use the "Duet (Administrator)" shortcut for elevated rights.'}</small></div>` +
     `<div class="cap-card"><b>Tool access: ${{ full: 'full', ask: 'ask first', off: 'off' }[s.localTools || 'full']}</b><small>${state.localReady ? `Model: ${esc(s.localModel)}` : 'No local model ready yet.'}</small></div>`;
+  // Already elevated: the "how to get admin rights" note has nothing to add.
+  $('#adminNote')?.classList.toggle('hidden', !!st.elevated);
 }
 
 // Download

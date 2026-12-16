@@ -245,7 +245,8 @@ const cfState = () => ({ ...CF_DEFAULT, ...(state.chatFilter || state.settings?.
 const cfActive = (f = cfState()) => f.when !== 'any' || f.who !== 'all' || f.pinned;
 
 // Sidebar tabs: your chats, and Duet's own background Self-evolution runs and reviews (they'd fill your list otherwise).
-const isSelfChat = (c) => !!(c && (c.evolution || c.evolutionReview || /^Self-evolution:/.test(c.title || '')));
+// Objectives (the model's own investigations, e.g. into a failing tool) are self-run work too, and used to flood the list.
+const isSelfChat = (c) => !!(c && (c.evolution || c.evolutionReview || c.objective || /^(Self-evolution|Objective):/.test(c.title || '')));
 const chatTab = () => (state.chatTab === 'self' ? 'self' : 'chats');
 function setChatTab(tab, { render = true } = {}) {
   state.chatTab = tab === 'self' ? 'self' : 'chats';
@@ -465,7 +466,7 @@ function renderSidebar() {
     frag.appendChild(lab);
   }
   (groups[''] || []).forEach((it) => frag.appendChild(it));
-  if (selfTab && !shown && !filtered) frag.appendChild(Object.assign(document.createElement('small'), { className: 'fd-empty', textContent: 'No Self-evolution runs yet. When Duet improves itself in the background (Evolution panel), its runs and reviews show up here instead of in your chats.' }));
+  if (selfTab && !shown && !filtered) frag.appendChild(Object.assign(document.createElement('small'), { className: 'fd-empty', textContent: 'Nothing here yet. When your model works on its own (Self-evolution runs and reviews, objectives), those chats show up here instead of in your chats.' }));
   list.appendChild(frag);
   const noun = selfTab ? 'runs' : 'chats';
   // A search covers both tabs, so it counts against all chats.
