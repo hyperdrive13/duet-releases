@@ -756,7 +756,7 @@
         <div class="two-col">
           <label>Server type<select id="localKind"><option value="llamacpp">llama.cpp, run by Duet (no Ollama needed)</option><option value="ollama">Ollama</option><option value="polystrata">PolyStrata MoE engine, run by Duet (set its folder in Matrix → Local engine)</option><option value="strata">Strata, started by Duet (model to use = a Strata preset)</option><option value="openai">Another OpenAI-compatible server (LM Studio, Jan, vLLM, KoboldCpp, TabbyAPI…)</option></select></label>
           <label id="strataPathRow" class="hidden">Strata program<input id="strataPath" placeholder="%LOCALAPPDATA%\Strata\terminal\current\bin\strata.cmd" /><small>Path to strata.cmd, or leave empty for Strata's own install. Saved presets show above as models.</small></label>
-          <label id="localUrlRow">Server URL<input id="localUrl" placeholder="default" /></label>
+          <label id="localUrlRow">Server URL<input id="localUrl" placeholder="default" /><small id="localPresetRow" class="hidden">Preset <select id="localPreset"><option value="">Choose a server…</option></select></small></label>
           <label>Model to use<input id="localModelInput" placeholder="pick above or type a name" /></label>
         </div>
         <div class="two-col only-llama" id="llamaConn" style="margin-top:12px">
@@ -769,7 +769,8 @@
           <label class="check-inline"><span><input type="checkbox" id="releaseOnQuit" /> Release the model when Duet closes</span><small>Frees the GPU and RAM as soon as you quit Duet.</small></label>
           <label class="check-inline"><span><input type="checkbox" id="localAutoLoad" /> Load the model when Duet starts</span><small>Your first message to it won't wait for loading. Uses the GPU and RAM from the start.</small></label>
         </div>
-        <div class="m-actions"><span class="add-msg" id="connMsg"></span><button class="small primary" id="saveConn">Save connection</button></div>
+        <label class="check-inline"><span><input type="checkbox" id="localFallback" /> If this server can't be reached, answer with PolyStrata</span><small>Only for servers you run (Ollama, OpenAI-compatible), and only when PolyStrata is set up.</small></label>
+        <div class="m-actions"><span class="add-msg" id="connMsg"></span><button class="small" id="testConn">Test connection</button><button class="small primary" id="saveConn">Save connection</button></div>
       </section>
 
 

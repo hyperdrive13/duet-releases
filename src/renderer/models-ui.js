@@ -100,6 +100,8 @@ function renderModels() {
   if (document.activeElement?.closest('[data-mpane="local"] .two-col') == null) {
     $('#localKind').value = s.localKind || 'ollama';
     $('#localUrl').value = s.localUrl || '';
+    if ($('#localFallback')) $('#localFallback').checked = s.localFallback !== false;
+    showPresets(s.localKind);
     $('#localUrl').placeholder = s.localKind === 'openai' ? 'http://127.0.0.1:1234' : 'http://127.0.0.1:11434';
     $('#localModelInput').value = s.localModel || '';
     if ($('#strataPath') && document.activeElement !== $('#strataPath')) $('#strataPath').value = s.strataPath || '';
@@ -175,11 +177,31 @@ function onPullProgress(p) {
 }
 
 // Save connection / capacity / access
-$('#localKind').onchange = (e) => { $('#localUrl').placeholder = e.target.value === 'openai' ? 'http://127.0.0.1:1234' : 'http://127.0.0.1:11434'; if (typeof llamaKindView === 'function') llamaKindView(e.target.value); };
+// OpenAI-compatible presets (LM Studio, a llama-server you run, Jan, vLLM): choosing one fills in the URL.
+var presetList = null; // var: refreshModels may run before this line
+async function showPresets(kind) {
+  const row = $('#localPresetRow');
+  if (!row) return;
+  row.classList.toggle('hidden', kind !== 'openai');
+  if (presetList || !api.local.presets) return;
+  presetList = await api.local.presets().catch(() => []);
+  for (const p of presetList) { const o = document.createElement('option'); o.value = p.url; o.textContent = p.label + ' (' + p.url + ')'; $('#localPreset').appendChild(o); }
+}
+if ($('#localPreset')) $('#localPreset').onchange = (e) => { if (e.target.value) $('#localUrl').value = e.target.value; e.target.value = ''; };
+if ($('#testConn')) $('#testConn').onclick = async () => {
+  $('#connMsg').textContent = 'Checking…';
+  const h = await api.local.health().catch((err) => ({ ok: false, error: err.message }));
+  const fb = h.fallback ? ' Requests will be answered by ' + (h.fallback === 'polystrata' ? 'PolyStrata' : h.fallback) + ' meanwhile.' : '';
+  $('#connMsg').textContent = h.ok
+    ? (h.label || 'The server') + ' is answering' + (h.url ? ' at ' + h.url : '') + ' (' + h.ms + ' ms)' + (h.models ? ', ' + h.models.length + ' model' + (h.models.length === 1 ? '' : 's') : '') + '.'
+    : (h.label || 'The server') + ': ' + (h.error || 'not answering') + fb;
+};
+$('#localKind').onchange = (e) => { showPresets(e.target.value); $('#localUrl').placeholder = e.target.value === 'openai' ? 'http://127.0.0.1:1234' : 'http://127.0.0.1:11434'; if (typeof llamaKindView === 'function') llamaKindView(e.target.value); };
 $('#saveConn').onclick = async () => {
   state.settings = await api.setSettings({
     localKind: $('#localKind').value, localUrl: $('#localUrl').value.trim(),
     localModel: $('#localModelInput').value.trim(), releaseOnQuit: $('#releaseOnQuit').checked,
+    ...($('#localFallback') ? { localFallback: $('#localFallback').checked } : {}),
     ...($('#strataPath') ? { strataPath: $('#strataPath').value.trim() } : {}),
     llamaPath: $('#llamaPath').value.trim(), llamaModelsDir: $('#llamaModelsDir').value.trim(),
     llamaUseOllamaModels: $('#llamaUseOllamaModels').checked, llamaPort: Math.max(0, Math.min(65535, Number($('#llamaPort').value) || 0)),

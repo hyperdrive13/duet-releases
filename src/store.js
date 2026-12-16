@@ -74,6 +74,7 @@ class Store {
       // Local model
       localKind: 'llamacpp',      // 'llamacpp' (Duet runs llama.cpp itself, no Ollama) | 'ollama' | 'openai' (LM Studio, Jan, ...)
       localUrl: '',               // blank = default for the kind
+      localFallback: true,        // a server you run (Ollama, OpenAI-compatible) can't be reached: answer with PolyStrata when it is set up
       polystrataDir: '',          // PolyStrata's folder (localKind 'polystrata'): Duet runs its terminal\run-*.bat
       channels: {},               // Telegram / Discord / Slack: { on, allow (user IDs), target (chat or channel ID) } each; tokens live in keys.json
       channelModels: ['local'],   // who answers tasks from a channel
