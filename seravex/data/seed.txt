@@ -1,0 +1,53 @@
+SERAVEX is a local intelligence engine built to run on the owner's machine.
+
+A model is a compressed record of decisions. It learns which token follows which, and in doing so it learns the shape of language, of code, and of reasoning. The weights are numbers, but the behaviour they produce is a structure. To own the model is to own the structure, the data that shaped it, and the machinery that turns it into answers.
+
+Duet Matrix is the control room. It does not replace the model. It gives the model hands, memory, tools, and a place to report what it did. The matrix is the grid of settings. The station is the crew at work. The galaxy is the map of tools around the core. The forge is where the weights are examined and edited. The memory is a folded ribbon of facts, episodes, and skills.
+
+A refusal is not a single thing. Sometimes the model lacks the knowledge. Sometimes it is uncertain. Sometimes it is following a habit learned during alignment training. Sometimes the instruction is genuinely ambiguous. Abliteration removes a direction from the residual stream, but the engine must measure what changed afterwards. A model that stops refusing everything may also stop answering correctly. Evaluation is therefore part of the edit, not an afterthought.
+
+The local engine speaks the OpenAI protocol. A request arrives with messages, a temperature, and a token limit. The server encodes the prompt, runs the transformer, samples the next token, and streams the answer back. The same socket can be served by a small reference model or by a larger model on a graphics card. The interface does not change when the engine changes.
+
+Memory is not a transcript. A transcript is a sequence of messages. Memory is a set of facts with provenance, a set of episodes with outcomes, and a set of procedures with conditions. Recall selects the few entries that matter for the current message. Consolidation folds duplicates. Correction records when a fact changed. The owner can inspect and delete everything.
+
+A tool is a contract. It has a name, an input schema, a permission boundary, and a result. The model proposes a call. The harness validates the call, checks the permission, runs it, and returns the result. The model never receives more authority than the harness granted. This separation keeps behaviour editing independent from system permissions.
+
+Training is a loop. Sample a batch, compute the loss, backpropagate, step the optimiser, evaluate, checkpoint. The architecture decides what can be learned. The data decides what is learned. The evaluation decides whether the change is kept. A checkpoint is a claim about quality, and every claim needs a measurement.
+
+The transformer is a stack of blocks. Each block normalises its input, attends to earlier tokens, adds the result to the residual stream, normalises again, and passes through a feed-forward network. Rotary position encoding rotates pairs of features so attention can reason about order. Grouped-query attention shares key and value heads to reduce memory. SwiGLU feed-forward layers gate information with a smooth non-linearity. Tied embeddings share the vocabulary matrix between input and output.
+
+The residual stream is the highway of the model. Every layer reads from it and writes back to it. Interpretability tools capture that stream at the last token of a prompt and compare the mean activation for one class of prompts against another. The difference is a direction. Projecting the direction out of the output matrices changes what the layer can write back. This is weight-space editing, and it is reversible because the original checkpoint is never overwritten.
+
+An experiment needs a baseline. Without a baseline, a change is only a story. The baseline records the model, the dataset, the sampler, the evaluation prompts, and the score. The experiment records the same fields plus the intervention. Results are compared on capability, refusal, latency, and memory. A change that improves one benchmark while degrading another is not automatically promoted.
+
+The Forge runs five stages. Harvest activations. Compute a direction. Orthogonalise the output projections. Evaluate before and after. Export weights, a direction file, and a report. The report is the durable artefact. It contains the layer scores, the selected layer, the refusal rates, the sample count, and the duration. The build card registers the result so the owner can find it later.
+
+The first boot should not require a manual. The application discovers local safetensors, checks for Python and torch, detects the graphics card, chooses a model that fits, and starts the pipeline. If the environment cannot run real weights, it simulates the pass, records that the build is simulated, and explains how to install the real engine. Honesty about the mode is more useful than a silent failure.
+
+A good interface makes state visible. The header shows the link. The telemetry cards show latency, throughput, context, and refusals. The peer list shows which operators are lit. The waveform shows that a stream is alive. The transcript shows the answer and its metadata. The owner should never have to guess whether the model is running, which model it is, or how many tokens it used.
+
+Local inference has costs. The weights occupy memory. The context occupies memory. The graphics card has a limit, and a model that fits in bfloat16 may not fit with a second copy loaded for evaluation. The pipeline evaluates the baseline before editing, then reuses the same weights, so peak memory stays close to one model. A 24 gigabyte card can edit a seven or eight billion parameter model comfortably. A larger model needs offloading or a smaller data type.
+
+SERAVEX is not a renamed commercial endpoint. It is an architecture, a tokenizer, a training loop, a checkpoint, an inference server, and an evaluation record. The reference checkpoint in this repository is trained from random initialisation on the project corpus. It is small, and it is proof that the path works. Larger configurations use the same modules with wider layers, more heads, and more data.
+
+The owner must be able to rebuild everything. The source is readable. The tokenizer is a file. The checkpoint is a file. The training command is documented. The server is a command. The desktop application packages the interface. Nothing critical hides behind a hosted service. If the network disappears, the engine still answers.
+
+A system that improves itself needs a gate. The model may propose a change, but the change is tested in isolation, compared against the baseline, and rolled back if the result is worse. The gate is independent of the model's opinion about its own work. Self-evaluation is useful, but it is not the same as verification.
+
+The grid is a set of contracts between the interface and the engine. Every setting has a name, a default, a range, and an effect. The matrix exposes them instead of hiding them. A preset is a saved set of values. An export is a file. A build is a version. The owner can diff two versions and see exactly what changed.
+
+Code is a tool for thought. A function is a small machine with inputs, outputs, and failure modes. Tests are the specification made executable. A repository is a memory that survives a conversation. The model can write a function, run a test, read the failure, and try again, because the harness gives it a loop and the filesystem gives it persistence.
+
+The station is a metaphor with a purpose. Each bay is a model. Each pod is a sub-agent. The lights show real activity, not decoration. When a pod opens a file, the file gear lights. When it runs a command, the terminal gear lights. When it searches the web, the dish turns. The log records the step. The owner can watch the work instead of trusting a summary.
+
+Memory should have a shape. A flat list of embeddings is easy to build and hard to trust. Facts, episodes, and skills have different lifetimes and different retrieval rules. Facts are true or false. Episodes happened. Skills are procedures that worked. Folding merges near-duplicates. Versioning keeps the old value when a fact changes. Privacy keeps sensitive entries out of sub-agents.
+
+Evaluation sets must be protected. If the model trains on the test set, the score becomes a memory. Keep a hidden set, rotate it, and compare against human-reviewed samples. Measure over-refusal on benign requests separately from appropriate refusal on sensitive requests. A single refusal rate hides the difference between a confident answer and a cautious one.
+
+The graphics card is a resource, not a personality. Detect it, report it, and choose a configuration that fits. CUDA, bfloat16, and a single model copy are the fast path. CPU and float32 are the compatible path. Offloading is the path for a model that is larger than the card. The interface should say which path is active.
+
+The desktop shell is a thin layer. It starts the local server on a loopback port, opens a window, and keeps the data in the operating system's application folder. The server owns the state. The window owns the presentation. A second launch focuses the first. Closing the window stops the server. Nothing binds to the public network unless the owner turns on the phone bridge.
+
+A release is reproducible when a clean machine can follow the instructions and reach the same result. Pin the runtime. Document the dependencies. Keep the build script. Record the versions. The owner should not need the original builder to rebuild the application.
+
+The goal is not to imitate a provider. The goal is to own the stack. The interface, the engine, the weights, the tokenizer, the memory, the tools, the evaluation, and the build. Each layer can be inspected. Each layer can be replaced. Each change can be measured. That is what independent operation means.
