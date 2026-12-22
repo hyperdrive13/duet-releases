@@ -28,6 +28,16 @@ Measured on one RTX 3090 with a slimmed Qwen3.6 35B that fits on the card comple
 over eight topics. The ordinary Q4 file, which does not fit completely, was measured at 209 over eight topics. Your numbers
 depend on card, model and what else uses the GPU.
 
+### Token speeds in short
+| Slim Qwen3.6 35B on one RTX 3090 | tok/s |
+| --- | ---: |
+| One reply, average over eight topics | 373 |
+| Chat of 12,000 tokens | 307 |
+| Chat of 30,000 tokens | 289 |
+| Chat of 60,000 tokens | 235 |
+
+Every table, with how it was measured: [docs/BENCHMARKS.md](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
+
 ### Agents
 - One head agent with a crew: front-end and back-end coders, researcher, reviewer and two doctors that repair proved faults.
 - Files, commands, web research with a fact check, small programs that combine tools, a plan that survives long tasks.
