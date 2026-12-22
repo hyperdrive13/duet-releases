@@ -34,7 +34,7 @@ export function render() {
       <div class="panel hz-panel" id="hzPanel">
         <div class="panel-head"><div class="ph-left"><h2>Hazard mode</h2><span class="pill" id="hzState">off</span></div></div>
         <div class="panel-body">
-          <div class="mono-sm" style="line-height:1.5">Full autonomy for the agent and its crew on this PC and every paired node: no approval prompts, hourly cycles that load models on idle nodes, hand tasks to their agents, apply hardware tuning and keep whatever measures faster. Wiping disks, recursive deletes, pushes and shutdowns still ask. Emergency stop and the audit log keep working. Off puts every changed setting back.</div>
+          <div class="mono-sm" style="line-height:1.5">Full autonomy for the agent and its crew on this PC and every paired node: no approval prompts, hourly cycles that load models on idle nodes, hand tasks to their agents, apply hardware tuning and keep whatever measures faster. Admin commands, installs, permission changes and recursive deletes run WITHOUT asking. Wiping disks, pushes and shutdowns still ask. Emergency stop and the audit log keep working. Off puts every changed setting back.</div>
           <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
             <input class="input" id="hzPin" type="password" inputmode="numeric" placeholder="owner PIN" style="width:110px" hidden />
             <button class="btn magenta" id="hzBtn">ARM HAZARD</button>

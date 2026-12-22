@@ -21,7 +21,7 @@ Evidence scores per address in 10 minutes: wrong pairing code or password 3, bad
 block forward when the score is already 6 or more. Home addresses and signed-in devices are never blocked.
 
 ## Inside
-- Governance (governance.js): risky commands wait for the owner's approval in every mode; emergency stop halts all agents.
+- Governance (governance.js): disk wipes, pushes and shutdowns always wait for the owner; admin commands, installs, permission changes and recursive deletes wait unless Hazard mode or the owner's allowedEverywhere switch is on; emergency stop halts all agents.
 - Overseer (overseer.js): plain code that sees every tool call first. It limits rate, time and spawned agents, blocks
   sending private data out, stops runaway tasks and protects its own files, governance, core, tools, self, lab, evaluator and
   improve. No agent can change those, not in the copy either.

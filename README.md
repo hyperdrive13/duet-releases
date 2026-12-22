@@ -3,6 +3,28 @@
 A separate variant of Duet Matrix, with its own GPU engine, memory and agent crew. It has its own name and data folder and
 **does not replace or update Duet Matrix 0.3.x**. Early release: built and tested on one PC (RTX 3090, Windows 11).
 
+## Take a look
+<img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-station.png" alt="Station: the agent crew in 3D" width="100%">
+
+<table>
+<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-chat.png" alt="Chat: talk to your model, with memory, skills and tools"><br>Chat: talk to your model, with memory, skills and tools</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-seravex.png" alt="SERAVEX: the head agent and Hazard mode"><br>SERAVEX: the head agent and Hazard mode</td></tr>
+<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-memory.png" alt="Memory: what it remembers and why (with the sample entries of a new install)"><br>Memory: what it remembers and why (with the sample entries of a new install)</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-security.png" alt="Security: what agents may do, audit log, emergency stop"><br>Security: what agents may do, audit log, emergency stop</td></tr>
+</table>
+
+<img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-models.png" alt="Models: load a model, link other PCs" width="100%">
+
+Pictures of a new install without a model loaded.
+
+## Token speeds
+| Slim Qwen3.6 35B on one RTX 3090 | tok/s |
+| --- | ---: |
+| One reply, average over eight topics | 373 |
+| Chat of 12,000 tokens | 307 |
+| Chat of 30,000 tokens | 289 |
+| Chat of 60,000 tokens | 235 |
+
+Every table, with how it was measured: [docs/BENCHMARKS.md](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
+
 ## Start
 1. Download `Duet-Matrix-Grid-0.10.0-Windows-x64.zip`, check it against `SHA256SUMS.txt`, unzip it to a folder of its own.
 2. Start `Duet Matrix Grid.exe`. Windows may warn you, because the program is not signed.
@@ -27,16 +49,6 @@ Python 3.12 with NumPy. Node.js is included.
 Measured on one RTX 3090 with a slimmed Qwen3.6 35B that fits on the card completely: **373 tokens a second** on average
 over eight topics. The ordinary Q4 file, which does not fit completely, was measured at 209 over eight topics. Your numbers
 depend on card, model and what else uses the GPU.
-
-### Token speeds in short
-| Slim Qwen3.6 35B on one RTX 3090 | tok/s |
-| --- | ---: |
-| One reply, average over eight topics | 373 |
-| Chat of 12,000 tokens | 307 |
-| Chat of 30,000 tokens | 289 |
-| Chat of 60,000 tokens | 235 |
-
-Every table, with how it was measured: [docs/BENCHMARKS.md](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
 
 ### Agents
 - One head agent with a crew: front-end and back-end coders, researcher, reviewer and two doctors that repair proved faults.

@@ -141,7 +141,7 @@ export function setGovernance(patch) {
 
 /* Hazard mode: one owner switch that unlocks the head agent and its crew. On: Autonomous mode, every capability
    except outside access, SERAVEX autopilot on (hourly cycles that drive every paired node), this PC accepts remote
-   loads and agent tasks from paired Duets. Installs and git reset run without asking; wiping disks, recursive deletes,
+   loads and agent tasks from paired Duets. Admin commands, installs, permission changes, recursive deletes and git reset run without asking; wiping disks,
    pushes and shutdowns still ask; the emergency stop and the audit log keep working. Off: everything it changed goes
    back. Needs the owner PIN when one is set. */
 const OWNER_ALLOWED_RISKS = ['admin', 'install', 'recursive delete', 'permissions'];

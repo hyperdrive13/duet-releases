@@ -59,7 +59,7 @@ export function render() {
             ${CAPS.map(([k, b, s]) => `<label class="check"><input type="checkbox" data-cap="${k}" /><span><b>${b}</b><small>${s}</small></span></label>`).join('')}
           </div>
           <div class="divider"></div>
-          <div class="mono-sm">RISKY ACTIONS ALWAYS ASK THE OWNER: flash · reset · recursive delete · push · install</div>
+          <div class="mono-sm">ALWAYS ASK THE OWNER: disk wipe · shutdown · push. ALSO ASK, UNLESS HAZARD MODE OR THE OWNER ALLOWS THEM: admin · install · permissions · recursive delete</div>
         </div>
       </div>
 
