@@ -373,7 +373,9 @@ def dtod(dst: int, src: int, n: int, stream=None):
 def memset0(p: int, n: int):
     if n <= 0:
         return
+    # the call returns before the GPU is done; our streams are non-blocking and would write into it meanwhile, so wait
     ck(drv.cuMemsetD8_v2(u64(p), 0, n), "memset")
+    ck(drv.cuCtxSynchronize(), "memset sync")
 
 
 def host_register(ptr: int, n: int) -> int:
