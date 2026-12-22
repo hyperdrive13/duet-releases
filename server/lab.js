@@ -40,7 +40,8 @@ const stage = async (o) => { await must(['add', '-A'], o); await must(['rm', '-q
 async function picture(cwd) {
   const index = path.join(os.tmpdir(), `duet-index-${randomUUID().slice(0, 8)}`), env = { GIT_INDEX_FILE: index };
   try {
-    try { fs.copyFileSync((await must(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { cwd })).out, index); } catch { /* no index yet */ }
+    // with the time of the original: a newer one makes git trust file times it must not (a same-size edit in the same second was missed)
+    try { const from = (await must(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { cwd })).out, at = fs.statSync(from); fs.copyFileSync(from, index); fs.utimesSync(index, at.atime, new Date(Math.floor(at.mtimeMs))); } catch { /* no index yet */ }
     await stage({ cwd, env });
     const tree = (await must(['write-tree'], { cwd, env })).out, [head, was] = (await must(['rev-parse', 'HEAD', 'HEAD^{tree}'], { cwd })).out.split('\n');
     return { tree, commit: tree === was.trim() ? head.trim() : (await must([...ME, 'commit-tree', tree, '-p', head.trim(), '-m', 'duet: as it is now'], { cwd })).out };
