@@ -1,0 +1,21 @@
+[package]
+name = "duet-cpu"
+version = "0.1.0"
+edition = "2021"
+description = "Duet's CPU engine in Rust: GGUF Qwen3-MoE / dense models on the CPU, no outside inference engine"
+
+[dependencies]
+memmap2 = "0.9"
+fancy-regex = "0.14"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+# RUSTFLAGS="--cfg duet_check_linux" type-checks the Linux OS calls on a PC without the Linux target
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(duet_check_linux)'] }

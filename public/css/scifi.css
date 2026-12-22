@@ -1,0 +1,109 @@
+/* ===================================================================== SCI-FI LAYER
+   Holographic grid floor, scanlines, HUD corner brackets, glowing type, the engine reactor and the
+   memory core's new parts. Everything animates with transform/opacity only (GPU composited, no layout),
+   dims while the model is generating (body.gen) and switches off with data-fx="minimal" or reduced motion. */
+
+:root { --holo: var(--cyan); --holo-2: var(--magenta); }
+
+/* ---- atmosphere ---------------------------------------------------------------------------------- */
+.holo-floor {               /* perspective grid floor */
+  content: ""; position: fixed; left: -50%; right: -50%; bottom: -10vh; height: 70vh; z-index: 0; pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--holo) 22%, transparent) 0 1px, transparent 1px 64px),
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--holo) 18%, transparent) 0 1px, transparent 1px 64px);
+  transform: perspective(520px) rotateX(64deg) translateY(0);
+  transform-origin: 50% 100%;
+  mask-image: linear-gradient(to top, rgba(0,0,0,.55), transparent 80%);
+  opacity: .22;
+  animation: holo-floor 14s linear infinite;
+}
+.holo-scan {                /* scanlines + vignette */
+  content: ""; position: fixed; inset: 0; z-index: 9998; pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,.018) 0 1px, transparent 1px 3px),
+    radial-gradient(120% 90% at 50% 40%, transparent 60%, rgba(0,0,0,.35));
+  mix-blend-mode: overlay;
+}
+@keyframes holo-floor { to { transform: perspective(520px) rotateX(64deg) translateY(64px); } }
+.app { position: relative; z-index: 1; }
+
+/* ---- HUD corners on panels and stats --------------------------------------------------------------- */
+.panel, .stat { position: relative; }
+.panel::after, .stat::before {
+  content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit;
+  --c: color-mix(in srgb, var(--holo) 70%, transparent);
+  background:
+    linear-gradient(var(--c), var(--c)) top left / 14px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) top left / 1px 14px no-repeat,
+    linear-gradient(var(--c), var(--c)) top right / 14px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) top right / 1px 14px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom left / 14px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom left / 1px 14px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom right / 14px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) bottom right / 1px 14px no-repeat;
+  opacity: .55; transition: opacity .25s;
+}
+.panel:hover::after, .stat:hover::before { opacity: 1; }
+
+/* ---- type ----------------------------------------------------------------------------------------- */
+.page-head h1 { text-shadow: 0 0 22px color-mix(in srgb, var(--holo) 35%, transparent), 1px 0 0 color-mix(in srgb, var(--holo-2) 35%, transparent), -1px 0 0 color-mix(in srgb, var(--holo) 35%, transparent); }
+.kicker { animation: kick-flicker 7s steps(1) infinite; }
+@keyframes kick-flicker { 0%, 96%, 100% { opacity: 1; } 97% { opacity: .55; } 98% { opacity: 1; } 99% { opacity: .7; } }
+.stat .value { text-shadow: 0 0 18px color-mix(in srgb, currentColor 40%, transparent); }
+
+/* ---- engine reactor (top bar) ---------------------------------------------------------------------- */
+.reactor { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px 0 4px; margin-right: 8px; cursor: pointer;
+  border-radius: 10px; border: 1px solid var(--line-2); background: linear-gradient(90deg, color-mix(in srgb, var(--holo) 8%, transparent), transparent);
+  color: var(--muted); font-size: 9px; letter-spacing: .08em; }
+.reactor .rx-ring { width: 30px; height: 30px; transform: rotate(-90deg); }
+.reactor .rx-track { fill: none; stroke: var(--line-2); stroke-width: 3; }
+.reactor .rx-val { fill: none; stroke: var(--holo); stroke-width: 3; stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.2,.8,.2,1); filter: drop-shadow(0 0 3px var(--holo)); }
+.reactor .rx-core { fill: color-mix(in srgb, var(--holo) 60%, transparent); transform-origin: 20px 20px; }
+.reactor.hot .rx-core { animation: core-pulse .9s ease-in-out infinite; fill: var(--holo-2); }
+@keyframes core-pulse { 50% { transform: scale(1.6); opacity: .55; } }
+.reactor .rx-main { display: flex; flex-direction: column; line-height: 1; }
+.reactor .rx-main b { font-size: 15px; color: var(--ink); font-family: var(--display); letter-spacing: 0; }
+.reactor .rx-main small { font-size: 7px; color: var(--dim); }
+.reactor .rx-cols { display: flex; gap: 10px; }
+.reactor .rx-cols span { display: flex; flex-direction: column; line-height: 1.15; }
+.reactor .rx-cols i { font-style: normal; font-size: 7px; color: var(--dim); }
+.reactor .rx-cols b { font-size: 10px; color: var(--ink); font-weight: 600; }
+.reactor[data-state="idle"] .rx-val, .reactor[data-state="down"] .rx-val { stroke: var(--dim); filter: none; }
+@media (max-width: 1100px) { .reactor .rx-cols { display: none; } }
+
+/* ---- memory core ---------------------------------------------------------------------------------- */
+.tag.cyan { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 30%, transparent); background: color-mix(in srgb, var(--cyan) 8%, transparent); }
+.tag.magenta { color: var(--magenta); border-color: color-mix(in srgb, var(--magenta) 30%, transparent); background: color-mix(in srgb, var(--magenta) 8%, transparent); }
+.tag.green { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, transparent); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.tag.violet { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 30%, transparent); background: color-mix(in srgb, var(--violet) 8%, transparent); }
+.tag.amber { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 30%, transparent); background: color-mix(in srgb, var(--yellow) 8%, transparent); }
+.tag.red { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.mem-item .top { gap: 5px; }
+.mem-item .mem-scope { margin-left: auto; font-family: var(--mono); font-size: 8px; color: var(--dim); letter-spacing: .06em; text-transform: uppercase; }
+.mem-item .top time { margin-left: 8px; }
+.mem-filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 10px; }
+.chip { font-family: var(--mono); font-size: 8.5px; letter-spacing: .08em; text-transform: uppercase; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--muted); cursor: pointer; }
+.chip:hover { color: var(--ink); border-color: var(--line-2); }
+.chip.on { color: var(--holo); border-color: color-mix(in srgb, var(--holo) 40%, transparent); background: color-mix(in srgb, var(--holo) 9%, transparent); box-shadow: 0 0 14px -6px var(--holo); }
+.mem-events { margin-top: 12px; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+.mem-ev { display: grid; grid-template-columns: 8px 64px 56px 1fr auto; gap: 6px; align-items: center; font-family: var(--mono); font-size: 9px; color: var(--muted); padding: 3px 0; }
+.mem-ev i { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+.mem-ev .ev-create { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.mem-ev .ev-supersede { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+.mem-ev .ev-forget { background: var(--red); }
+.mem-ev .ev-verify, .mem-ev .ev-scope { background: var(--violet); }
+.mem-ev .op { color: var(--ink); text-transform: uppercase; letter-spacing: .06em; }
+.mem-ev .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-ev time { color: var(--dim); }
+.mem-prov { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.02); }
+.mem-prov b { color: var(--holo); font-weight: 500; text-transform: uppercase; font-size: 8px; letter-spacing: .08em; margin-right: 4px; }
+.mem-hist { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); padding: 4px 0; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 50%, transparent); }
+.mem-hist time { margin-left: auto; font-family: var(--mono); font-size: 9px; color: var(--dim); text-decoration: none; }
+
+/* ---- the GPU belongs to the model while it generates ----------------------------------------------- */
+body.gen .holo-floor, body.gen .kicker { animation-play-state: paused; }
+html[data-fx="minimal"] .holo-floor, html[data-fx="minimal"] .holo-scan { display: none; }
+html[data-fx="minimal"] *, html[data-fx="minimal"] *::before, html[data-fx="minimal"] *::after { animation: none !important; transition: none !important; }
+html[data-fx="full"] .holo-floor { opacity: .3; }
+@media (prefers-reduced-motion: reduce) { .holo-floor, .kicker { animation: none; } }

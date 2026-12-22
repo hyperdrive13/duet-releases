@@ -1,0 +1,24 @@
+{
+  "name": "SERAVEX-seed",
+  "status": "trained-from-scratch-reference",
+  "steps": 80,
+  "params": 1672896,
+  "train_loss": 4.349,
+  "val_before": 6.2616,
+  "val_after": 4.5507,
+  "corpus_chars": 9818,
+  "tokens": 4157,
+  "seconds": 38.4,
+  "sample": "SERAVEX is silowes a compaimites a the huos sthines, and lile. \n The comport is The eall.   A a model fliss h",
+  "config": {
+    "vocab_size": 512,
+    "d_model": 192,
+    "n_layers": 4,
+    "n_heads": 6,
+    "n_kv_heads": 2,
+    "ffn_hidden": 512,
+    "max_seq": 128,
+    "rope_theta": 10000.0,
+    "dropout": 0.0
+  }
+}

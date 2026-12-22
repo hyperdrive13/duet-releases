@@ -1,0 +1,7 @@
+# The Mechanical Mind: How the Printing Press Reshaped Europe
+
+The history of human communication is often divided into two distinct eras: the time before the printing press and the time after. While movable type had been invented in China and Korea centuries earlier, it was Johannes Gutenberg’s adaptation of this technology in mid-15th century Europe that triggered a cultural, religious, and intellectual revolution. The invention of the printing press did not merely change how books were made; it fundamentally altered the structure of knowledge, power, and society in Europe, laying the groundwork for the modern world.
+
+### Precursors and the Problem of Manuscripts
+
+To understand the magnitude of Gutenberg’s achievement, one must first appreciate the state of book production prior to the 1450s. Books were luxury items, produced by hand in monasteries or scriptoria. A skilled scribe could produce only a few pages a day. Consequently, books were rare, expensive, and prone to errors introduced by human fatigue or misinterpretation. Knowledge was largely confined to the clergy and the nobility, who could afford the time and resources to commission manuscripts. The content was also static; without a standardized method of reproduction, texts varied significantly from copy to copy, leading to inconsistencies in religious

@@ -1,0 +1,263 @@
+/* ============================================================
+   DUET MATRIX GRID — looks from the Spline board
+   Each look restyles the same app: tokens (colours, type,
+   radius, glow) plus a few signature touches from its frame.
+     sw      Duet App · A · Star Wars
+     b       Duet App · B · Cyberpunk            (default, app.css :root)
+     csw     Duet App · C · Cyberpunk x Star Wars
+     otw     Duet App · Out of This World Concept
+     aurora  Duet App · D · Aurora Paper (My Own) — light
+     super   Super Duet Matrix · Ultimate UI
+   Fonts: OFL-1.1, from @fontsource, bundled for offline use.
+   ============================================================ */
+
+@font-face { font-family: "Bebas Neue"; src: url("/fonts/bebas-neue-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Oswald"; src: url("/fonts/oswald-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Oswald"; src: url("/fonts/oswald-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("/fonts/ibm-plex-mono-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Cormorant Garamond"; src: url("/fonts/cormorant-garamond-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Cormorant Garamond"; src: url("/fonts/cormorant-garamond-400-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("/fonts/fraunces-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("/fonts/fraunces-600.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Figtree"; src: url("/fonts/figtree-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Figtree"; src: url("/fonts/figtree-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Figtree"; src: url("/fonts/figtree-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+/* ---------------------------------------------------------------- A · Star Wars */
+html[data-theme="sw"] {
+  --bg0: #05080f; --bg1: #0b111b; --bg2: #0e1520;
+  --panel: #151d29; --panel-2: #1b2330; --panel-3: #222c3b;
+  --ink: #d7e3f1; --muted: #9fb1c6; --dim: #7f93ab;
+  --line: #263245; --line-2: #2f3b4e;
+  --cyan: #5fd7ff; --cyan-soft: rgba(95, 215, 255, .12);
+  --magenta: #ffb347; --magenta-soft: rgba(255, 179, 71, .12);
+  --pink: #ff6a6a; --yellow: #ffb347; --yellow-soft: rgba(255, 179, 71, .12);
+  --violet: #8fc4d9; --green: #6fe3b0; --red: #ff2a2a;
+  --radius: 4px;
+  --display: "Bebas Neue", "Oswald", Impact, sans-serif;
+  --body: "IBM Plex Mono", "JetBrains Mono", monospace;
+  --mono: "IBM Plex Mono", "JetBrains Mono", monospace;
+  --shadow: 0 8px 24px rgba(0, 0, 0, .35);
+  --glow-cyan: 0 0 18px -6px rgba(95, 215, 255, .55);
+  --glow-magenta: 0 0 18px -6px rgba(255, 179, 71, .5);
+}
+html[data-theme="sw"] body { background: radial-gradient(ellipse at 60% 40%, #0d1726 0%, #05080f 70%); }
+html[data-theme="sw"] .rail { background: #0b111b; border-right-color: #2f3b4e; }
+html[data-theme="sw"] .topbar { background: rgba(11, 17, 27, .9); border-bottom-color: #2f3b4e; }
+html[data-theme="sw"] .nav-item, html[data-theme="sw"] .btn, html[data-theme="sw"] .panel-head h2 { font-family: "Oswald", var(--display); letter-spacing: .12em; }
+html[data-theme="sw"] .btn, html[data-theme="sw"] .input, html[data-theme="sw"] .select, html[data-theme="sw"] .pill, html[data-theme="sw"] .stat { border-radius: 3px; }
+html[data-theme="sw"] .nav-item.active { background: linear-gradient(90deg, rgba(95, 215, 255, .22), transparent); box-shadow: inset 3px 0 0 #5fd7ff; }
+html[data-theme="sw"] .panel::before { content: ""; position: absolute; right: 14px; top: 0; width: 64px; height: 4px; background: repeating-linear-gradient(115deg, #ffb347 0 8px, transparent 8px 14px); opacity: .7; border-radius: 0 0 2px 2px; }
+html[data-theme="sw"] .ambient .g1 { background: radial-gradient(circle, rgba(95, 215, 255, .18), transparent 70%); }
+html[data-theme="sw"] .ambient .g2 { background: radial-gradient(circle, rgba(255, 42, 42, .14), transparent 70%); }
+html[data-theme="sw"] .ambient .g3 { background: radial-gradient(circle, rgba(255, 179, 71, .12), transparent 70%); }
+html[data-theme="sw"] .input, html[data-theme="sw"] .select, html[data-theme="sw"] textarea.input { background: #0b111b; }
+
+/* ------------------------------------------------- C · Cyberpunk x Star Wars */
+html[data-theme="csw"] {
+  --bg0: #06060d; --bg1: #0a0b15; --bg2: #0d0e18;
+  --panel: #12152a; --panel-2: #181a26; --panel-3: #1f2233;
+  --ink: #e7ecff; --muted: #aab4d8; --dim: #7f8bb8;
+  --line: #22253a; --line-2: #2a2e45;
+  --cyan: #3cf0ff; --cyan-soft: rgba(60, 240, 255, .1);
+  --magenta: #ff2bd6; --magenta-soft: rgba(255, 43, 214, .12);
+  --pink: #ff2a45; --yellow: #ffc94d; --yellow-soft: rgba(255, 201, 77, .12);
+  --violet: #3d7bff; --green: #5cf2a6; --red: #ff2a45;
+  --radius: 10px;
+  --display: "Bebas Neue", "Oswald", Impact, sans-serif;
+  --body: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: inset 0 0 40px rgba(60, 240, 255, .06), 0 0 24px rgba(60, 240, 255, .08);
+  --glow-cyan: 0 0 22px -6px rgba(60, 240, 255, .6);
+  --glow-magenta: 0 0 22px -6px rgba(255, 43, 214, .6);
+}
+html[data-theme="csw"] body { background: radial-gradient(ellipse at 50% 30%, rgba(255, 43, 214, .1), #06060d 70%); }
+html[data-theme="csw"] .rail { background: #0a0b15; border-right-color: #22253a; }
+html[data-theme="csw"] .rail-top::after { content: ""; display: block; height: 2px; margin: 14px 12px 0; background: linear-gradient(90deg, #3d7bff, #ff2bd6, #ff2a45); box-shadow: 0 0 10px rgba(255, 43, 214, .7); }
+html[data-theme="csw"] .topbar { background: rgba(10, 11, 20, .88); }
+html[data-theme="csw"] .panel, html[data-theme="csw"] .stat { background: linear-gradient(155deg, rgba(60, 240, 255, .14), rgba(60, 240, 255, .02)), #101423; border-color: rgba(60, 240, 255, .35); }
+html[data-theme="csw"] .nav-item, html[data-theme="csw"] .panel-head h2 { font-family: "Oswald", var(--body); letter-spacing: .14em; text-transform: uppercase; }
+html[data-theme="csw"] .nav-item.active { background: linear-gradient(90deg, rgba(60, 240, 255, .22), rgba(60, 240, 255, .02)); border: 1px solid rgba(60, 240, 255, .5); }
+html[data-theme="csw"] .brandmark { background: linear-gradient(90deg, #3d7bff, #fff 50%, #ff2a45); }
+html[data-theme="csw"] .ambient .g1 { background: radial-gradient(circle, rgba(61, 123, 255, .28), transparent 70%); }
+html[data-theme="csw"] .ambient .g2 { background: radial-gradient(circle, rgba(255, 42, 69, .2), transparent 70%); }
+html[data-theme="csw"] .input, html[data-theme="csw"] .select, html[data-theme="csw"] textarea.input { background: #06060d; border-color: rgba(60, 240, 255, .3); }
+
+/* ----------------------------------------------- Out of This World Concept */
+html[data-theme="otw"] {
+  --bg0: #05040d; --bg1: #0a0918; --bg2: #0f0d22;
+  --panel: rgba(12, 10, 30, .55); --panel-2: rgba(16, 14, 40, .55); --panel-3: rgba(255, 255, 255, .06);
+  --ink: #f5efe6; --muted: rgba(245, 239, 230, .68); --dim: rgba(245, 239, 230, .5);
+  --line: rgba(255, 255, 255, .09); --line-2: rgba(255, 255, 255, .18);
+  --cyan: #7fe3ff; --cyan-soft: rgba(127, 227, 255, .1);
+  --magenta: #ff7a59; --magenta-soft: rgba(255, 122, 89, .14);
+  --pink: #ff5773; --yellow: #ffc46b; --yellow-soft: rgba(255, 196, 107, .14);
+  --violet: #7b8cff; --green: #6ef0c2; --red: #ff5773;
+  --radius: 28px;
+  --display: "Cormorant Garamond", Georgia, serif;
+  --body: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, .24), inset 0 -1px 0 rgba(255, 255, 255, .06), 0 24px 60px rgba(2, 1, 10, .5);
+  --glow-cyan: 0 0 24px rgba(160, 140, 255, .4);
+  --glow-magenta: 0 0 24px rgba(255, 122, 89, .4);
+}
+html[data-theme="otw"] body {
+  background:
+    linear-gradient(180deg, rgba(5, 4, 13, .6) 0%, rgba(5, 4, 13, 0) 24%, rgba(5, 4, 13, 0) 66%, rgba(5, 4, 13, .72) 100%),
+    radial-gradient(ellipse at center, rgba(5, 4, 13, 0) 34%, rgba(5, 4, 13, .74) 100%),
+    url("/looks/nebula.png") center / cover no-repeat fixed, #05040d;
+}
+html[data-theme="otw"] body::after, html[data-theme="otw"] .ambient { display: none; }
+html[data-theme="otw"] .rail { background: rgba(12, 10, 30, .38); backdrop-filter: blur(18px); border-right-color: rgba(255, 255, 255, .1); }
+html[data-theme="otw"] .topbar { background: rgba(12, 10, 30, .38); backdrop-filter: blur(18px); }
+html[data-theme="otw"] .panel, html[data-theme="otw"] .stat, html[data-theme="otw"] .hero { background: rgba(12, 10, 30, .38); backdrop-filter: blur(16px); border-color: rgba(255, 255, 255, .1); }
+html[data-theme="otw"] .btn, html[data-theme="otw"] .pill, html[data-theme="otw"] .input, html[data-theme="otw"] .select, html[data-theme="otw"] .nav-item { border-radius: 999px; }
+html[data-theme="otw"] textarea.input { border-radius: 18px; }
+html[data-theme="otw"] .btn.solid, html[data-theme="otw"] .btn.cyan, html[data-theme="otw"] .send-btn { background: linear-gradient(135deg, #ff7a59, #7b8cff); color: #fff; border: 0; box-shadow: 0 10px 30px rgba(255, 90, 110, .35), inset 0 1px 0 rgba(255, 255, 255, .4); }
+html[data-theme="otw"] .nav-item.active { background: linear-gradient(135deg, rgba(255, 122, 89, .45), rgba(123, 140, 255, .45)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 0 24px rgba(160, 140, 255, .4); }
+html[data-theme="otw"] h1, html[data-theme="otw"] .hero-title, html[data-theme="otw"] .panel-head h2, html[data-theme="otw"] .brand-word { font-family: var(--display); font-style: italic; letter-spacing: 0; text-transform: none; }
+html[data-theme="otw"] .input, html[data-theme="otw"] .select, html[data-theme="otw"] textarea.input { background: rgba(255, 255, 255, .06); }
+
+/* ------------------------------------------------ D · Aurora Paper (light) */
+html[data-theme="aurora"] {
+  color-scheme: light;
+  --bg0: #f6efe4; --bg1: #fbf5ec; --bg2: #fffaf2;
+  --panel: #fffaf2; --panel-2: #fffaf2; --panel-3: #efe3d0;
+  --ink: #1f1a2e; --muted: #5a4f40; --dim: #8a7d6b;
+  --line: #e8dccb; --line-2: #dccdb6;
+  --cyan: #5b4bff; --cyan-soft: rgba(91, 75, 255, .1);
+  --magenta: #ff6b57; --magenta-soft: rgba(255, 107, 87, .12);
+  --pink: #ff6b57; --yellow: #e0a021; --yellow-soft: rgba(224, 160, 33, .14);
+  --violet: #5b4bff; --green: #2fb98a; --red: #e0503d;
+  --radius: 24px;
+  --display: "Fraunces", Georgia, serif;
+  --body: "Figtree", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: 0 1px 2px rgba(60, 40, 20, .05), 0 16px 40px rgba(60, 40, 20, .07);
+  --glow-cyan: 0 0 0 4px rgba(91, 75, 255, .12);
+  --glow-magenta: 0 0 0 4px rgba(255, 107, 87, .14);
+}
+html[data-theme="aurora"] body { background: #f6efe4; }
+html[data-theme="aurora"] body::after { display: none; }
+html[data-theme="aurora"] .ambient .glow { opacity: 1; }
+html[data-theme="aurora"] .ambient .g1 { background: radial-gradient(circle, rgba(255, 107, 87, .28), transparent 70%); }
+html[data-theme="aurora"] .ambient .g2 { background: radial-gradient(circle, rgba(91, 75, 255, .22), transparent 70%); }
+html[data-theme="aurora"] .ambient .g3 { background: radial-gradient(circle, rgba(62, 207, 158, .22), transparent 70%); }
+html[data-theme="aurora"] .rail { background: rgba(255, 250, 242, .7); border-right-color: #e8dccb; }
+html[data-theme="aurora"] .topbar { background: rgba(246, 239, 228, .82); }
+html[data-theme="aurora"] .panel, html[data-theme="aurora"] .stat { background: #fffaf2; border-color: #e8dccb; }
+html[data-theme="aurora"] .hero { background: #1f1a2e; }
+html[data-theme="aurora"] .btn { background: #fff; border-color: #e8dccb; color: #1f1a2e; border-radius: 999px; }
+html[data-theme="aurora"] .btn:hover { background: #efe3d0; }
+html[data-theme="aurora"] .btn.solid, html[data-theme="aurora"] .btn.cyan, html[data-theme="aurora"] .send-btn { background: #1f1a2e; color: #fffaf2; border-color: #1f1a2e; box-shadow: 0 8px 20px rgba(31, 26, 46, .25); }
+html[data-theme="aurora"] .btn.magenta { background: #ff6b57; color: #fff; border-color: #ff6b57; }
+html[data-theme="aurora"] .input, html[data-theme="aurora"] .select, html[data-theme="aurora"] textarea.input { background: #fff; border-color: #e8dccb; color: #1f1a2e; border-radius: 12px; }
+html[data-theme="aurora"] .nav-item { color: #1f1a2e; border-radius: 14px; }
+html[data-theme="aurora"] .nav-item:hover { background: #efe3d0; }
+html[data-theme="aurora"] .nav-item.active { background: #1f1a2e; color: #fffaf2; }
+html[data-theme="aurora"] .pill { background: #fff; border-color: #e8dccb; color: #5a4f40; }
+html[data-theme="aurora"] h1, html[data-theme="aurora"] .panel-head h2, html[data-theme="aurora"] .brand-word { font-family: var(--display); letter-spacing: 0; text-transform: none; }
+html[data-theme="aurora"] .term-body, html[data-theme="aurora"] .term-shell, html[data-theme="aurora"] .code-view, html[data-theme="aurora"] pre { background: #1f1a2e; color: #f3ecff; border-radius: 14px; }
+html[data-theme="aurora"] .modal-card, html[data-theme="aurora"] .palette-card { background: #fffaf2; border-color: #e8dccb; color: #1f1a2e; }
+html[data-theme="aurora"] .modal, html[data-theme="aurora"] .palette { background: rgba(31, 26, 46, .45); }
+html[data-theme="aurora"] .toast { background: #1f1a2e; color: #fffaf2; }
+html[data-theme="aurora"] .winbtns span:hover { background: #efe3d0; }
+
+/* --------------------------------------------- Super Duet Matrix · Ultimate UI */
+html[data-theme="super"] {
+  --bg0: #05070f; --bg1: #080b16; --bg2: #0b1226;
+  --panel: rgba(14, 20, 38, .62); --panel-2: rgba(18, 26, 48, .62); --panel-3: rgba(125, 211, 252, .08);
+  --ink: #f2f7ff; --muted: #a9bfdc; --dim: #6f84a6;
+  --line: rgba(125, 211, 252, .14); --line-2: rgba(125, 211, 252, .26);
+  --cyan: #3df2ff; --cyan-soft: rgba(61, 242, 255, .11);
+  --magenta: #ff3b6b; --magenta-soft: rgba(255, 59, 107, .12);
+  --pink: #ff8aa6; --yellow: #ffb020; --yellow-soft: rgba(255, 176, 32, .12);
+  --violet: #9b7bff; --green: #39ff9c; --red: #ff3b6b;
+  --radius: 14px;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --body: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 18px 40px rgba(0, 0, 0, .35);
+  --glow-cyan: 0 0 18px rgba(61, 242, 255, .35);
+  --glow-magenta: 0 0 18px rgba(255, 59, 107, .35);
+}
+html[data-theme="super"] body {
+  background: linear-gradient(180deg, rgba(3, 5, 12, .55), rgba(3, 5, 12, .8)), url("/looks/night-city.png") center / cover no-repeat fixed, #05070f;
+}
+html[data-theme="super"] body::after { display: none; }
+html[data-theme="super"] .ambient .g1 { background: radial-gradient(circle, rgba(61, 242, 255, .16), transparent 70%); }
+html[data-theme="super"] .ambient .g2 { background: radial-gradient(circle, rgba(255, 59, 107, .14), transparent 70%); }
+html[data-theme="super"] .rail { background: rgba(8, 11, 22, .66); backdrop-filter: blur(16px); border-right-color: rgba(125, 211, 252, .12); }
+html[data-theme="super"] .topbar { background: rgba(8, 11, 22, .74); backdrop-filter: blur(16px); border-bottom-color: rgba(125, 211, 252, .14); }
+html[data-theme="super"] .panel, html[data-theme="super"] .stat, html[data-theme="super"] .hero { background: rgba(14, 20, 38, .62); backdrop-filter: blur(18px); border-color: rgba(125, 211, 252, .14); }
+html[data-theme="super"] .btn.solid, html[data-theme="super"] .btn.cyan, html[data-theme="super"] .send-btn { background: linear-gradient(90deg, #3df2ff, #7aa8ff); color: #04101c; border: 0; box-shadow: 0 0 18px rgba(61, 242, 255, .35); }
+html[data-theme="super"] .nav-item.active { background: rgba(61, 242, 255, .11); box-shadow: inset 3px 0 0 #3df2ff, 0 0 18px rgba(61, 242, 255, .18); }
+html[data-theme="super"] .brandmark { background: linear-gradient(135deg, #3df2ff, #ff3b6b); }
+html[data-theme="super"] .input, html[data-theme="super"] .select, html[data-theme="super"] textarea.input { background: rgba(5, 7, 15, .7); border-color: rgba(125, 211, 252, .22); }
+
+/* the theme picker swatches in Settings → Appearance */
+.theme-card .sw.look-sw { background-size: cover; background-position: center; }
+
+/* Aurora Paper: the few colours app.css fixes for dark themes */
+html[data-theme="aurora"] .bubble { color: #1f1a2e; background: #fff; }
+html[data-theme="aurora"] .turn.user .bubble { color: #1f1a2e; background: linear-gradient(135deg, #fff1e6, #efeaff); border-color: #e8dccb; }
+html[data-theme="aurora"] .md em { color: #5a4f40; }
+html[data-theme="aurora"] .md code { color: #5b4bff; background: #efe8ff; border-color: #ddd3ff; }
+html[data-theme="aurora"] .md pre code { color: #f3ecff; background: none; }
+html[data-theme="aurora"] .hero { --ink: #fffaf2; color: #fffaf2; }
+html[data-theme="aurora"] .hero-title { color: #fffaf2; }
+html[data-theme="aurora"] .hero-sub { color: #efe3d0; }
+html[data-theme="aurora"] .art .preview .glyph { color: rgba(31, 26, 46, .12); }
+html[data-theme="aurora"] .btn:hover { border-color: #d9ccb8; }
+
+/* ---------------------------------------------------------------- ORBITAL COMMAND (Spline 3D scene "Duet Matrix · Orbital Command") */
+html[data-theme="orbit"] {
+  --bg0: #04050d; --bg1: #070b22; --bg2: #0c1440;
+  --panel: rgba(9, 15, 46, .72); --panel-2: rgba(12, 20, 64, .72); --panel-3: rgba(125, 249, 255, .06);
+  --ink: #e8f6ff; --muted: rgba(200, 210, 255, .72); --dim: rgba(154, 166, 216, .6);
+  --line: rgba(47, 230, 255, .16); --line-2: rgba(47, 230, 255, .34);
+  --cyan: #2fe6ff; --cyan-soft: rgba(47, 230, 255, .12);
+  --magenta: #c38cff; --magenta-soft: rgba(195, 140, 255, .14);
+  --pink: #ff7ad9; --yellow: #ffc94d; --yellow-soft: rgba(255, 201, 77, .14);
+  --violet: #9aa8ff; --green: #3dffa8; --red: #ff5f7a;
+  --radius: 18px;
+  --display: "Bebas Neue", "Oswald", sans-serif;
+  --body: "Figtree", "Inter", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace;
+  --shadow: 0 0 0 1px rgba(47, 230, 255, .22), 0 0 28px rgba(47, 230, 255, .14), 0 24px 60px rgba(2, 3, 14, .6);
+  --glow-cyan: 0 0 22px rgba(47, 230, 255, .55);
+  --glow-magenta: 0 0 22px rgba(195, 140, 255, .5);
+}
+html[data-theme="orbit"] body {
+  background:
+    radial-gradient(circle at 84% 86%, #6b5bd6 0, #3a2a8a 13%, rgba(58, 42, 138, .0) 13.4%),
+    radial-gradient(circle at 84% 86%, rgba(125, 249, 255, .35) 0, rgba(125, 249, 255, 0) 15%),
+    radial-gradient(circle at 12% 12%, #c8d2ff 0, #9fb4ff 2.2%, rgba(159, 180, 255, 0) 2.5%),
+    radial-gradient(1px 1px at 20px 30px, #fff, transparent), radial-gradient(1px 1px at 120px 80px, #c8d2ff, transparent),
+    radial-gradient(1.5px 1.5px at 200px 150px, #7df9ff, transparent), radial-gradient(1px 1px at 60px 190px, #ffd7f2, transparent),
+    radial-gradient(1px 1px at 170px 20px, #fff2c8, transparent),
+    radial-gradient(ellipse at 50% 40%, #0a1236 0, #04050d 70%);
+  background-size: auto, auto, auto, 230px 230px, 230px 230px, 230px 230px, 230px 230px, 230px 230px, auto;
+  background-attachment: fixed;
+}
+html[data-theme="orbit"] body::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(ellipse 46% 9% at 84% 86%, transparent 86%, rgba(255, 201, 77, .75) 87.5%, transparent 90%),
+    radial-gradient(ellipse 38% 7.5% at 84% 86%, transparent 86%, rgba(255, 154, 92, .55) 88%, transparent 90%);
+  transform: rotate(-8deg); transform-origin: 84% 86%;
+}
+html[data-theme="orbit"] body::after, html[data-theme="orbit"] .ambient { display: none; }
+html[data-theme="orbit"] .app::before, html[data-theme="orbit"] .app::after {
+  content: ""; position: fixed; left: 50%; top: 46%; pointer-events: none; z-index: -1; border-radius: 50%;
+  border: 1.5px solid rgba(47, 230, 255, .32); width: 118vw; height: 30vh; translate: -50% -50%;
+  animation: duet-orbit 90s linear infinite;
+}
+html[data-theme="orbit"] .app::after { border-color: rgba(195, 140, 255, .26); width: 132vw; height: 40vh; animation-duration: 140s; animation-direction: reverse; }
+@keyframes duet-orbit { from { rotate: -6deg; } 50% { rotate: 6deg; } to { rotate: -6deg; } }
+html.no-motion[data-theme="orbit"] .app::before, html.no-motion[data-theme="orbit"] .app::after { animation: none; }
+html[data-theme="orbit"] .rail, html[data-theme="orbit"] .topbar { background: rgba(7, 11, 34, .78); backdrop-filter: blur(16px); border-color: rgba(47, 230, 255, .22); }
+html[data-theme="orbit"] .panel { backdrop-filter: blur(14px); }
+html[data-theme="orbit"] .nav-item.active, html[data-theme="orbit"] .rail .active { box-shadow: inset 3px 0 0 #2fe6ff, 0 0 18px rgba(47, 230, 255, .25); }
+html[data-theme="orbit"] h1, html[data-theme="orbit"] .hero h1 { letter-spacing: .04em; text-shadow: 0 0 18px rgba(47, 230, 255, .45); }
+html[data-theme="orbit"] .btn.solid { background: #2fe6ff; color: #04131c; box-shadow: 0 0 18px rgba(47, 230, 255, .5); }

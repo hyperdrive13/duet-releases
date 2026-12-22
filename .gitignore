@@ -1,0 +1,15 @@
+data/
+node_modules/
+__pycache__/
+*.pyc
+engine/duet/*.lib
+engine/duet/*.exp
+engine/duet/*.obj
+engine/duet-rs/target/
+shell-rs/target/
+ui-rs/target/
+.venv/
+engine/duet/*.so
+engine/duet/duet-cpu
+
+engine/duet/duet-cpu.exe

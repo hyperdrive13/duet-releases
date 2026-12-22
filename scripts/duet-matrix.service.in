@@ -1,0 +1,26 @@
+# Duet Matrix Grid as a systemd user service. `scripts/linux.sh service` fills in the @...@ marks and installs it in
+# ~/.config/systemd/user/. It listens on 127.0.0.1 only.
+[Unit]
+Description=Duet Matrix Grid (local models and agents)
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=@APP@
+Environment="DUET_DATA=@DATA@"
+Environment="PORT=@PORT@" DUET_SERVICE=1
+Environment="PATH=@PATH@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ExecStart=/usr/bin/env bash "@APP@/scripts/linux.sh" run
+# 75 = the server asks to be restarted (its own code changed)
+Restart=on-failure
+RestartForceExitStatus=75
+RestartSec=1
+# The server stops its engines itself on SIGTERM; whatever is left in the group goes after the timeout
+KillMode=mixed
+TimeoutStopSec=15
+# Experts outside VRAM sit in locked RAM: as much as this user may lock
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=default.target

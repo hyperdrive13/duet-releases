@@ -1,0 +1,15 @@
+{
+  "name": "duet-matrix",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Duet Matrix — local-first dual-model workbench with an abliteration lab",
+  "engines": {
+    "node": ">=20"
+  },
+  "productName": "Duet Matrix",
+  "main": "electron/main.cjs",
+  "author": "Duet Matrix",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0"
+  }
+}

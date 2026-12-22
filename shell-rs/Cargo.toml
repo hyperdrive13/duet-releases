@@ -1,0 +1,20 @@
+[package]
+name = "duet-shell"
+version = "0.1.0"
+edition = "2021"
+description = "Duet Matrix Grid desktop shell in Rust: starts the local server and shows the UI in the system WebView2 (no Electron)"
+
+[[bin]]
+name = "duet-shell"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0"
+wry = { version = "0", features = ["devtools"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
