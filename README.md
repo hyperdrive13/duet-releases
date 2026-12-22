@@ -80,7 +80,7 @@ depend on card, model and what else uses the GPU.
 - A Rust window instead of Electron, and a 3D station view.
 
 ## Known limits
-- Linux support is written, but the full app has not been run on a Linux PC yet.
+- Linux is in beta: run on one PC so far (CachyOS, RTX 3090). See docs/LINUX.md.
 - Gemini, Claude and Grok need their programs installed and signed in.
 - The bundled README and some documents still describe older builds in places. This page is current.
 - Not signed, no installer and no automatic updates.

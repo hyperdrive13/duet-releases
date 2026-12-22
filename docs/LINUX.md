@@ -1,12 +1,13 @@
 # Duet Matrix Grid on Linux
 
-**State: written, not yet run on a Linux PC.** The shared logic is tested on Windows, the Linux code paths partly (last
-section). Start with `scripts/linux.sh check`, then `scripts/linux.sh test`, before trusting it with real work.
+**State: beta.** Run on one Linux PC so far: CachyOS (kernel 6.18), RTX 3090, driver 620.85, Node.js 26, Python 3.14.
+Start with `scripts/linux.sh check`, then `scripts/linux.sh test`, before trusting it with real work.
 
 ## Needs
 x86-64 CPU with AVX2, FMA and F16C · Node.js 22.13+ (built-in SQLite) · Python 3.10+ with venv · gcc · Rust (rustup) ·
 for the GPU engine an NVIDIA driver. The CUDA toolkit is not needed: `setup` gets NVRTC as a Python package.
-Ubuntu/Debian: `sudo apt install build-essential python3-venv git`.
+Ubuntu/Debian: `sudo apt install build-essential python3-venv git`. Arch/CachyOS: `sudo pacman -S --needed base-devel git nodejs npm python rust`.
+Only CachyOS has been tried.
 
 ## Build and run
 ```
@@ -64,10 +65,14 @@ or hand-written ring code.
 - The network guard's default model path is a Windows one: choose the model in Settings.
 
 ## What has been checked
+- On a Linux PC (2026-12-22): `check`, `setup`, `test`, `window`, `service`; all server suites; the CPU engine, quantization and
+  GPU kernel tests; `libcuda`/NVRTC loading; a 35B GGUF loaded from an NTFS drive (ntfs3) and used in a chat; the native
+  window opens (Wayland). Short replies: about 380 tokens a second with the slim 35B, over three prompts.
+- Not yet on a Linux PC: `linux.sh cuda`, permanent abliteration, phone and outside access, friends, links, compute nodes,
+  models larger than the card, AMD or Intel graphics (not supported by the GPU engine).
 - On Windows: all server suites; `test/direct_io_test.py` (the Linux reader against a stand-in for the os calls that has
   O_DIRECT's rules); `test/linux-port.test.mjs` (the Linux server rules with the platform set to linux); the CPU
   engine's read, repair and cache tests; `linux.sh` run, service and check with stub programs.
-- Only type-checked: the Linux system calls in `drive.rs` and `sys.rs`
-  (`RUSTFLAGS="--cfg duet_check_linux" cargo check` works without the Linux target).
-- Only written: the Linux window setup in `ui-rs`, the Linux file mapping in `core.cu`, `linux.sh cuda`, loading
-  `libcuda`/NVRTC, `O_DIRECT` into CUDA pinned memory, the unit under a real systemd.
+- The Linux system calls in `drive.rs` and `sys.rs` can be type-checked without the Linux target:
+  `RUSTFLAGS="--cfg duet_check_linux" cargo check`.
+- Only written: the Linux file mapping in `core.cu`, `linux.sh cuda`.
