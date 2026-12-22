@@ -862,22 +862,28 @@ class SlotScheduler:
             else:
                 c._eval([t])
 
+    def _choose(self, j):
+        """Next token of a request from the logits, while they are still its own: every slot shares one logits buffer,
+        so this has to happen before another prompt is read. False when the request ended with it."""
+        c, L = self.core, self.lib
+        self._use(j.slot)
+        t = L.dc_sample_cur(*j.samp)
+        if t < 0:
+            raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
+        if j.hidden and c.think_close is not None and j.n_think >= j.budget:
+            t = c.think_close                   # thinking budget spent
+        if self._emit(j, [t]):
+            self._finish(j)
+            return False
+        j.nxt = t
+        return True
+
     def _multi(self, jobs):
         """Two or more requests: their next tokens in one batched pass per sampler setting (8 rows at most)."""
         c, L = self.core, self.lib
         for j in list(jobs):                  # requests whose logits are ready choose their next token first
-            if j.nxt is None:
-                self._use(j.slot)
-                heat, keep, nucleus, floor, echo, win = j.samp
-                t = L.dc_sample_cur(heat, keep, nucleus, floor, echo, win)
-                if t < 0:
-                    raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
-                if j.hidden and c.think_close is not None and j.n_think >= j.budget:
-                    t = c.think_close           # thinking budget spent
-                if self._emit(j, [t]):
-                    self._finish(j); jobs.remove(j)
-                else:
-                    j.nxt = t
+            if j.nxt is None and not self._choose(j):
+                jobs.remove(j)
         groups = {}
         for j in jobs:
             groups.setdefault(j.samp, []).append(j)
@@ -908,6 +914,9 @@ class SlotScheduler:
                     nj = self.q.get()           # idle: wait for work
                     self.q.put(nj)
                 while self.free and not self.q.empty():
+                    for o in list(self.jobs):   # reading the new prompt overwrites the logits they wait on
+                        if o.nxt is None:
+                            self._choose(o)
                     j = self.q.get_nowait()
                     try:
                         self._start(j)
