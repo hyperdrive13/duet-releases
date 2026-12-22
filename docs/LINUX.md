@@ -66,7 +66,7 @@ or hand-written ring code.
 
 ## What has been checked
 - On a Linux PC (2026-12-22): `check`, `setup`, `test`, `window`, `service`; all server suites; the CPU engine, quantization and
-  GPU kernel tests; `libcuda`/NVRTC loading; a 35B GGUF loaded from an NTFS drive (ntfs3) and used in a chat; the native
+  GPU kernel tests; four replies side by side (`test/slots_test.py`); `libcuda`/NVRTC loading; a 35B GGUF loaded from an NTFS drive (ntfs3) and used in a chat; the native
   window opens (Wayland). Short replies: about 380 tokens a second with the slim 35B, over three prompts.
 - Not yet on a Linux PC: `linux.sh cuda`, permanent abliteration, phone and outside access, friends, links, compute nodes,
   models larger than the card, AMD or Intel graphics (not supported by the GPU engine).
