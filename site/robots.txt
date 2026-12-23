@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hyperdrive13.github.io/duet-releases/sitemap.xml

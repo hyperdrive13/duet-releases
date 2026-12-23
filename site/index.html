@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Multi-Agent Desktop App | Duet Matrix Grid</title>
+  <meta name="description" content="Duet Matrix Grid: local multi-agent desktop app for Windows &amp; Linux. Own GPU engine, crew of agents, private memory. Also drives Claude, Gemini, Grok.">
+  <link rel="canonical" href="https://hyperdrive13.github.io/duet-releases/">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#070b12">
+  <meta name="color-scheme" content="dark">
+
+  <!-- Google Search Console verification
+       After GitHub Pages is live, paste the HTML-tag token from Search Console here
+       and uncomment the next line. Or drop the HTML verification file into this site/ folder.
+       <meta name="google-site-verification" content="PASTE_TOKEN_HERE">
+  -->
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Duet Matrix Grid">
+  <meta property="og:title" content="Local Multi-Agent Desktop App | Duet Matrix Grid">
+  <meta property="og:description" content="Duet Matrix Grid: local multi-agent desktop app for Windows &amp; Linux. Own GPU engine, crew of agents, private memory. Also drives Claude, Gemini, Grok.">
+  <meta property="og:url" content="https://hyperdrive13.github.io/duet-releases/">
+  <meta property="og:image" content="https://hyperdrive13.github.io/duet-releases/assets/og-image.png">
+  <meta property="og:image:alt" content="Duet Matrix Grid crew view: a head agent and helper agents working on one desktop">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="en_US">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Local Multi-Agent Desktop App | Duet Matrix Grid">
+  <meta name="twitter:description" content="Duet Matrix Grid: local multi-agent desktop app for Windows &amp; Linux. Own GPU engine, crew of agents, private memory. Also drives Claude, Gemini, Grok.">
+  <meta name="twitter:image" content="https://hyperdrive13.github.io/duet-releases/assets/og-image.png">
+  <meta name="twitter:image:alt" content="Duet Matrix Grid crew view: a head agent and helper agents working on one desktop">
+
+  <link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="assets/icon.png" type="image/png" sizes="256x256">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Duet Matrix Grid",
+    "alternateName": "Duet Matrix",
+    "description": "Local multi-agent desktop app for Windows and Linux. Duet Matrix Grid has its own GPU engine, a head agent with a crew, and private memory on your PC. Claude, Gemini, and Grok can help through their own command-line programs.",
+    "url": "https://hyperdrive13.github.io/duet-releases/",
+    "downloadUrl": "https://github.com/hyperdrive13/duet-releases/releases",
+    "installUrl": "https://github.com/hyperdrive13/duet-releases/releases",
+    "image": "https://hyperdrive13.github.io/duet-releases/assets/og-image.png",
+    "screenshot": [
+      "https://hyperdrive13.github.io/duet-releases/assets/live-crew.webp",
+      "https://hyperdrive13.github.io/duet-releases/assets/live-chat.webp",
+      "https://hyperdrive13.github.io/duet-releases/assets/live-memory.webp"
+    ],
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Windows 10, Windows 11, Linux",
+    "softwareVersion": "0.10.1-beta.2",
+    "releaseNotes": "https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2",
+    "softwareRequirements": "Windows 10/11 x64 with WebView2, or Linux x86-64 with AVX2. GPU engine needs an NVIDIA card with a current driver. No model is included.",
+    "memoryRequirements": "GPU engine is built for NVIDIA cards; published speeds were measured on one RTX 3090.",
+    "featureList": [
+      "Own GPU engine (Duet Core) for GGUF and Hugging Face safetensors on NVIDIA cards",
+      "Head agent with a crew: coders, researcher, reviewer, and doctors",
+      "Private SQLite memory that stays on the PC and belongs to Duet, not the model",
+      "Claude, Gemini, and Grok as helpers through their command-line programs",
+      "Overseer in code that checks every tool call"
+    ],
+    "author": {
+      "@type": "Person",
+      "name": "hyperdrive13",
+      "url": "https://github.com/hyperdrive13"
+    },
+    "publisher": {
+      "@type": "Person",
+      "name": "hyperdrive13",
+      "url": "https://github.com/hyperdrive13"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./">
+        <img src="assets/icon.png" width="36" height="36" alt="">
+        <span>Duet Matrix Grid</span>
+      </a>
+      <nav class="nav" aria-label="Page">
+        <a href="#capabilities">Capabilities</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#requirements">Requirements</a>
+        <a href="#docs">Docs</a>
+      </nav>
+      <a class="btn btn-small" href="https://github.com/hyperdrive13/duet-releases/releases">Download</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <p class="eyebrow">Windows and Linux · early release 0.10.1 beta 2</p>
+      <h1 id="hero-title">Duet Matrix Grid: local multi-agent desktop app for Windows and Linux</h1>
+      <p class="lede">Its own GPU engine, a head agent with a crew, and private memory that stays on your PC. Claude, Gemini, and Grok can help through their own command-line programs. Grid is a separate variant of Duet Matrix and does not replace Duet Matrix 0.3.x.</p>
+      <div class="hero-actions">
+        <a class="btn" href="https://github.com/hyperdrive13/duet-releases/releases">Download from GitHub Releases</a>
+        <a class="btn btn-ghost" href="https://github.com/hyperdrive13/duet-releases">View the repository</a>
+      </div>
+      <p class="hero-note">No model is included. Check each download against <code>SHA256SUMS.txt</code>. The program is not signed, has no installer, and has no automatic updates.</p>
+      <figure class="hero-shot">
+        <img src="assets/live-crew.webp" width="1600" height="954" alt="Crew page in Duet Matrix Grid: SERAVEX, the head agent, working with builder, docs, frontend, backend, researcher, tester, reviewer, and doctor agents" fetchpriority="high">
+        <figcaption>Crew page from the current source, 22 December 2026. Real pictures of a fresh copy with a made-up owner. The speed in the corner is one moment, not the benchmark.</figcaption>
+      </figure>
+    </section>
+
+    <section class="section wrap" id="capabilities" aria-labelledby="cap-title">
+      <h2 id="cap-title">What Duet Matrix Grid does</h2>
+      <p class="section-lead">A local desktop workbench: one owner, an NVIDIA card, a crew of agents, and memory that belongs to the app.</p>
+      <div class="grid cards">
+        <article class="card">
+          <h3>Duet Core, its own engine</h3>
+          <p>Runs GGUF and Hugging Face safetensors on NVIDIA cards. GPU programs are built on your PC at first use. No Visual Studio and no CUDA toolkit needed. A second engine in Rust runs a helper model on the CPU.</p>
+        </article>
+        <article class="card">
+          <h3>A crew of agents</h3>
+          <p>One head agent with front-end and back-end coders, a researcher, a reviewer, and two doctors. A task counts as done only when its check passes. Up to four agents can share one pass on the card.</p>
+        </article>
+        <article class="card">
+          <h3>Memory on your PC</h3>
+          <p>SQLite memory keeps the source, versions, and corrections. It belongs to Duet, not to the model, so changing models loses nothing. Cloud models do not get your memories unless you allow it.</p>
+        </article>
+        <article class="card">
+          <h3>The Matrix</h3>
+          <p>One set of 141 settings that every model follows: how freely it writes, which skills it gets, what agents may touch, and how much it remembers.</p>
+        </article>
+        <article class="card">
+          <h3>Helpers you already use</h3>
+          <p>Claude, Gemini, and Grok through their own command-line programs and your own subscriptions, with their tools switched off. Those programs must be installed and signed in.</p>
+        </article>
+        <article class="card">
+          <h3>Safety you can see</h3>
+          <p>An Overseer in plain code checks every tool call. Risky commands wait for you. Hazard mode is off by default. Emergency stop, audit log, owner PIN, and a network guard are included.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" id="screens" aria-labelledby="screens-title">
+      <h2 id="screens-title">Inside the app</h2>
+      <p class="section-lead">Screens from the current source on 22 December 2026. Taken on a fresh copy with a made-up owner, Sam, and the real model.</p>
+      <div class="shots">
+        <figure>
+          <img src="assets/live-chat.webp" width="1600" height="954" alt="Chat page: the first message was in another chat, and Duet remembered the dog named Rocket" loading="lazy">
+          <figcaption>Chat: the first message was in another chat. It remembered the dog.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/live-memory.webp" width="1600" height="954" alt="Memory page showing stored facts, sources, and a local memory graph" loading="lazy">
+          <figcaption>Memory: what it knows, and where each fact came from.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/live-matrix.webp" width="1600" height="954" alt="The Matrix page with sampling, role overrides, server, and Duet Core engine settings" loading="lazy">
+          <figcaption>The Matrix: every setting of how it thinks.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/live-security.webp" width="1600" height="954" alt="Security page with autonomy switches, owners, grants, audit chain, and Overseer" loading="lazy">
+          <figcaption>Security: what agents may do, audit log, emergency stop.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/live-models.webp" width="1600" height="954" alt="Models page for loading a local model, linking other PCs, and checking engine status" loading="lazy">
+          <figcaption>Models: load a model, link other PCs.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/live-seravex.webp" width="1600" height="954" alt="SERAVEX page: the head agent mission form, Hazard mode switch, and journal" loading="lazy">
+          <figcaption>SERAVEX: the head agent.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section wrap" id="benchmarks" aria-labelledby="bench-title">
+      <h2 id="bench-title">Measured on one RTX 3090</h2>
+      <p class="section-lead">Same card, same evening, same slim Qwen3.6 35B file, same jobs. The better of two runs each. Measured on Linux, 22 December 2026. Your numbers depend on card, model, and what else uses the GPU.</p>
+      <div class="table-wrap">
+        <table>
+          <caption>Token speed, Duet Core and llama.cpp</caption>
+          <thead>
+            <tr>
+              <th scope="col">Job</th>
+              <th scope="col">Duet</th>
+              <th scope="col">llama.cpp, best setting found</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">4 agents at once, all together</th>
+              <td>507 tok/s</td>
+              <td>397 tok/s</td>
+            </tr>
+            <tr>
+              <th scope="row">2 agents at once</th>
+              <td>487 tok/s</td>
+              <td>303 tok/s</td>
+            </tr>
+            <tr>
+              <th scope="row">1 agent</th>
+              <td>398 tok/s</td>
+              <td>237 tok/s</td>
+            </tr>
+            <tr>
+              <th scope="row">Reading a prompt of 8,000 tokens</th>
+              <td>2,203 tok/s</td>
+              <td>4,455 tok/s</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Duet writes faster on this card and model. llama.cpp reads long prompts about twice as fast and runs on far more hardware. On a quiet screen four agents held 522 to 536 tok/s for 45 seconds.</p>
+      <div class="table-wrap">
+        <table>
+          <caption>Memory: finding the right past chat</caption>
+          <thead>
+            <tr>
+              <th scope="col">Test</th>
+              <th scope="col">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Right past chat in the first 5 results (LongMemEval-S, 470 public questions)</th>
+              <td>96.2%</td>
+            </tr>
+            <tr>
+              <th scope="row">Every needed chat in the first 5 / first 10</th>
+              <td>83.0% / 92.3%</td>
+            </tr>
+            <tr>
+              <th scope="row">Look up one of 10,000 memories</th>
+              <td>1.2 ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The memory test measures finding, not answering. Full tables, weak spots, and how to repeat the tests: <a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md">Benchmarks</a> and <a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/COMPARISON.md">Comparison</a>.</p>
+    </section>
+
+    <section class="section wrap" id="requirements" aria-labelledby="req-title">
+      <h2 id="req-title">System requirements and install</h2>
+      <div class="grid two">
+        <article class="card">
+          <h3>Windows</h3>
+          <ul>
+            <li>Windows 10/11 x64 with WebView2 (part of Windows 11)</li>
+            <li>GPU engine: NVIDIA card with a current driver</li>
+            <li>Newest package: 0.10.1 beta 2 Windows zip, with Node.js, Python, and NumPy in the folder</li>
+            <li>0.10.0 remains available if the beta Windows package fails; that package was started under Wine, not on a real Windows PC</li>
+          </ul>
+          <p><a href="https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2">Beta 2 release</a> · <a href="https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.0-grid">0.10.0 Windows</a></p>
+        </article>
+        <article class="card">
+          <h3>Linux (beta)</h3>
+          <ul>
+            <li>x86-64 CPU with AVX2, FMA, and F16C</li>
+            <li>Node.js 22.13+, Python 3.10+ with venv, gcc, and Rust</li>
+            <li>GPU engine: NVIDIA driver; the CUDA toolkit is not needed</li>
+            <li>Run so far on one PC: CachyOS, RTX 3090</li>
+          </ul>
+          <p><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/LINUX.md">Linux guide</a></p>
+        </article>
+      </div>
+      <ol class="steps">
+        <li>Download the Windows zip or Linux archive from <a href="https://github.com/hyperdrive13/duet-releases/releases">GitHub Releases</a> and check it against <code>SHA256SUMS.txt</code>.</li>
+        <li>Windows: unzip to a folder of its own and start <code>Duet Matrix Grid.exe</code>. Windows may warn you because the program is not signed.</li>
+        <li>Linux: unpack, then <code>scripts/linux.sh setup</code>, <code>check</code>, and <code>run</code>.</li>
+        <li>Choose a model in Models. No model is included, and none is loaded without you.</li>
+      </ol>
+    </section>
+
+    <section class="section wrap" id="docs" aria-labelledby="docs-title">
+      <h2 id="docs-title">Docs on GitHub</h2>
+      <ul class="doc-list">
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/README.md">Duet Matrix Grid README</a> — current product page on the source branch</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/HOW-IT-WORKS.md">How it works</a> — Matrix, memory, and the Möbius loop</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md">Benchmarks</a> — measured speeds and memory tests</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/COMPARISON.md">Comparison</a> — Duet beside llama.cpp and other memory tools</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/LINUX.md">Linux</a> — beta setup, needs, and limits</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BUILDING.md">Building</a> — how the Windows and Linux downloads are made</li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases/tree/matrix-grid">Source on matrix-grid</a></li>
+        <li><a href="https://github.com/hyperdrive13/duet-releases">Repository home</a> — also lists Duet Matrix 0.3.6</li>
+      </ul>
+    </section>
+
+    <section class="section wrap" id="limits" aria-labelledby="limits-title">
+      <h2 id="limits-title">Known limits</h2>
+      <ul>
+        <li>Early release, built and tested on one PC (RTX 3090; Windows 11, now CachyOS Linux).</li>
+        <li>Linux is in beta and has been run on one PC so far.</li>
+        <li>The 0.10.1 beta 2 Windows package was not tested on a real Windows PC.</li>
+        <li>The GPU engine needs an NVIDIA card. AMD and Intel graphics are not supported by that engine.</li>
+        <li>Gemma and DeepSeek models are not supported.</li>
+        <li>Not signed, no installer, and no automatic updates.</li>
+        <li>Does not replace or update Duet Matrix 0.3.x.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p><strong>Duet Matrix Grid</strong> · local multi-agent desktop app for Windows and Linux</p>
+      <p>
+        <a href="https://github.com/hyperdrive13/duet-releases/releases">Releases</a>
+        · <a href="https://github.com/hyperdrive13/duet-releases">GitHub</a>
+        · <a href="https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/HOW-IT-WORKS.md">How it works</a>
+      </p>
+      <p class="fine">Facts on this page come from the repository README, docs, and the 0.10.1 beta 2 release notes.</p>
+    </div>
+  </footer>
+</body>
+</html>
