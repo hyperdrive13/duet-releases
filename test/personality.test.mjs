@@ -140,7 +140,7 @@ try {
     for (let i = 0; i < 30; i++) a.pe.reflect({ interaction: 'ok', toneSignals: { warmth: 1 } });
     a.pe.reflect({ milestone: { title: 'Shipped Duet 1.0 together', source: 'release', evidence: 'tag v1.0' } });
     await a.pe.flush(); await sleep(150);
-    ok('the state is a JSON file written atomically (no temp file left)', fs.existsSync(a.file) && !fs.readdirSync(tmp).some((f) => f.endsWith('.tmp')));
+    ok('the state is a JSON file written atomically (no temp file left)', fs.existsSync(a.file) && !fs.readdirSync(tmp).some((f) => f.startsWith(path.basename(a.file)) && f.endsWith('.tmp')));
     const b = createPersonality({ file: a.file });
     ok('traits, habits, milestones and reflections survive a reload', JSON.stringify(b.raw().traits) === JSON.stringify(a.pe.raw().traits) && b.raw().habits.length > 0 && b.view().milestones.some((m) => /Duet 1.0/.test(m.title)) && b.view().milestones.length === a.pe.view().milestones.length && b.raw().reflections.length === a.pe.raw().reflections.length);
     ok('a milestone keeps its source and evidence', b.view().milestones.find((m) => /Duet 1.0/.test(m.title)).evidence === 'tag v1.0');

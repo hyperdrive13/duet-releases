@@ -115,7 +115,9 @@ ok('linux.sh fills in every mark of the unit', marks.length === 4 && marks.every
 if (process.platform === 'linux' && spawnSync('chrt', ['--version']).status === 0) {
   const py = "import sys, os; sys.path.insert(0, 'engine'); import host; print(os.sched_getscheduler(0), os.getpriority(os.PRIO_PROCESS, 0) <= max(0, int(sys.argv[1])))";
   const at = (env) => spawnSync('chrt', ['-i', '0', 'python3', '-B', '-c', py, String(os.getPriority())], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } }).stdout.trim().split(' ')[0];
-  same('the engine leaves the idle class, DUET_ENGINE_NICE=off keeps it', [at({ DUET_ENGINE_NICE: '' }), at({ DUET_ENGINE_NICE: 'off' })], ['0', '5']);
+  // leaving the idle class needs a right (RLIMIT_NICE) that some systems do not give: there the engine must start all the same
+  const may = spawnSync('chrt', ['-i', '0', 'chrt', '-o', '0', 'true']).status === 0;
+  same(`the engine ${may ? 'leaves the idle class' : 'starts in the idle class (this user may not leave it)'}, DUET_ENGINE_NICE=off keeps it`, [at({ DUET_ENGINE_NICE: '' }), at({ DUET_ENGINE_NICE: 'off' })], [may ? '0' : '5', '5']);
   const bad = spawnSync('python3', ['-B', '-c', "import sys; sys.path.insert(0, 'engine'); import host"], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, DUET_ENGINE_NICE: 'abc' } });
   ok('a DUET_ENGINE_NICE that is not a number does not stop the engine from starting', bad.status === 0, (bad.stderr || '').trim().split('\n').pop());
   const fn = sh.slice(sh.indexOf('server_node() {'), sh.indexOf('\n}\n', sh.indexOf('server_node() {')) + 3);

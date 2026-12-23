@@ -4,8 +4,11 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-checkerr-')); process.env.DUET_DATA ||= path.join(dir, 'data'); fs.mkdirSync(process.env.DUET_DATA, { recursive: true });
 let pass = 0, fail = 0; const ok = (n, v, x = '') => { v ? pass++ : fail++; console.log(`${v ? 'ok' : 'FAIL'} ${n}${v ? '' : ` · ${x}`}`); };
 const NL = String.fromCharCode(10);
-const fake = path.join(dir, 'fake-tools'); fs.mkdirSync(path.join(fake, 'bin'), { recursive: true });
-fs.writeFileSync(path.join(fake, 'bin', 'semgrep'), ['#!/bin/sh', 'cat "$FAKE_SEMGREP_OUT"', 'exit $' + '{FAKE_SEMGREP_EXIT:-0}', ''].join(NL), { mode: 0o755 });
+// The stand-in is Node itself under Semgrep's name (Windows starts no scripts): the preload answers before Node looks at the arguments
+const win = process.platform === 'win32', fake = path.join(dir, 'fake-tools'), exe = path.join(fake, win ? 'Scripts' : 'bin', win ? 'semgrep.exe' : 'semgrep'), pre = path.join(dir, 'answer.cjs');
+fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.copyFileSync(process.execPath, exe); fs.chmodSync(exe, 0o755);
+fs.writeFileSync(pre, "if (process.env.FAKE_SEMGREP_OUT) { const fs = require('node:fs'); fs.writeSync(1, fs.readFileSync(process.env.FAKE_SEMGREP_OUT)); process.exit(Number(process.env.FAKE_SEMGREP_EXIT || 0)); }");
+process.env.NODE_OPTIONS = `--require "${pre.replaceAll(path.sep, '/')}"`;
 process.env.DUET_CHECK_DIR = fake;
 const K = await import('../server/checks.js');
 const work = path.join(dir, 'work'); fs.mkdirSync(work); const file = path.join(work, 'jsx.js'); fs.writeFileSync(file, ['const x = <div>;', 'eval(text);', ''].join(NL));
@@ -34,7 +37,7 @@ const real = process.env.DUET_REAL_CHECK_DIR;
 if (real && fs.existsSync(path.join(real, 'bin', 'semgrep'))) {
   const w2 = path.join(dir, 'real'); fs.mkdirSync(w2); const bad2 = path.join(w2, 'jsx.js'); fs.writeFileSync(bad2, ['const x = <div>;', 'const y = eval(text);', 'function ( {', ''].join(NL));
   const script = path.join(dir, 'real.mjs'); fs.writeFileSync(script, `const K = await import(${JSON.stringify(pathToFileURL(path.resolve('server/checks.js')).href)}); const r = await K.checkCode(${JSON.stringify(bad2)}); console.log(JSON.stringify({ ok: r.ok, n: r.findings.length, text: K.findingsText(r) }));`);
-  const o = spawnSync('node', [script], { encoding: 'utf8', env: { ...process.env, DUET_CHECK_DIR: real } }), got = JSON.parse(o.stdout || '{}');
+  const o = spawnSync('node', [script], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', DUET_CHECK_DIR: real } }), got = JSON.parse(o.stdout || '{}');
   ok('real Semgrep: a file it cannot parse is not "nothing found"', got.text && !/^nothing found/.test(got.text), o.stdout + o.stderr);
 } else console.log('(real Semgrep case skipped: set DUET_REAL_CHECK_DIR)');
-fs.rmSync(dir, { recursive: true, force: true }); console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
+try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }); } catch { /* still open: the system clears it */ } console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
