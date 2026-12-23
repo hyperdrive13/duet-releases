@@ -16,6 +16,7 @@ const { extractMemoryOps } = require('./brain');
 const { attachmentNote } = require('./attachments');
 const providers = require('./providers');
 const claudePerm = require('./claude-perm');
+const personality = require('./personality');
 
 // Display order; in Collaborate the first one still answering writes the combined answer.
 const ORDER = providers.IDS;
@@ -194,6 +195,7 @@ function localSystemPrompt({ local, brain, settings, workspace, useBrain = true,
     `You are the local model (${modelLabel(cfg.model)}) running on the user's own Windows PC inside Duet, a desktop app where the user talks to Claude, Gemini and you, separately or together.`,
     brain?.strand ? brain.strand.creatorSection() : '',
     identityLine(brain),
+    personality.promptBlock(settings),
     toolsLine,
     cfg.tools === 'off' ? '' : ENGINEER_SECTION,
     cfg.tools !== 'off' && require('./selfupdate').available() ? `## Updating Duet itself
@@ -365,6 +367,8 @@ class TurnRunner {
     if ((model === 'chatgpt' || model === 'grok') && this.settings.projectDir) {
       body = `[This chat's project folder: ${this.settings.projectDir} — the user's files are there.]\n\n${body}`;
     }
+    const persona = personality.promptBlock(this.settings);
+    if (persona) body = `${persona}\n\n${body}`;
     const opts = {
       exe: this.exes[model],
       model: providers.modelSetting(model, this.settings),
@@ -431,6 +435,7 @@ class TurnRunner {
   apiSystem(model) {
     return [
       `You are ${NAME[model]}, answering inside Duet, a desktop app where the user talks to several AI models (Claude, Gemini, ChatGPT, Grok and a local model), separately or together.`,
+      personality.promptBlock(this.settings),
       'You have no tools in Duet: you cannot open files, run commands or browse. Files the user attaches are included in the message.',
       this.settings.projectDir ? `The user's project folder for this chat is ${this.settings.projectDir}; you cannot open it, so ask them to attach files you need.` : '',
       this.useBrain && this.brain ? this.brain.buildContext(model) : require('./artifacts').ARTIFACT_GUIDE,

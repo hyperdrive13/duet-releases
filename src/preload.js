@@ -24,6 +24,12 @@ contextBridge.exposeInMainWorld('duet', {
   stop: (turnId) => ipcRenderer.invoke('turn:stop', turnId),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  voice: {
+    health: () => ipcRenderer.invoke('voice:health'),
+    speak: (opts) => ipcRenderer.invoke('voice:speak', opts || {}),
+    discordStatus: () => ipcRenderer.invoke('voice:discordStatus'),
+    setDiscordToken: (token) => ipcRenderer.invoke('voice:setDiscordToken', token),
+  },
   checkClis: (over) => ipcRenderer.invoke('cli:check', over),
   galaxy: {
     snapshot: (chatId) => ipcRenderer.invoke('galaxy:snapshot', chatId),
