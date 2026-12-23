@@ -165,6 +165,15 @@ class Store {
       updateLive: true,           // a self-update that changes only the window applies live: the window reloads, Duet does not restart
       remoteEnabled: false,       // phone remote control (src/remote.js, Settings → Phone): off until an owner turns it on
       remotePort: 8766,           // its HTTPS port; discovery answers on the next port (UDP)
+      // Local voice + optional agent personality (off until you turn them on)
+      voiceSpeakReplies: false,   // speak Duet agent replies aloud through the local engine
+      voiceEngineUrl: 'http://127.0.0.1:4190',
+      voiceFormat: 'ogg',         // 'ogg' | 'wav'
+      voiceSpokenStyle: true,     // spoken-only style pass; does not rewrite the stored reply
+      agentPersonality: false,    // cocky, wisecracking Duet-agent personality in written replies
+      discordVoiceEnabled: false, // Discord bot voice channel; needs token + guild + channel
+      discordVoiceGuildId: '',
+      discordVoiceChannelId: '',
       backgroundModelSlots: 1,    // background model requests at once (keeps an engine slot free for interactive turns; 0 = no limit)
       bgActiveMin: 5,             // minutes after your last message that still count as using Duet
       bgMinFreeRamGB: 4,          // no new background work below this much free RAM

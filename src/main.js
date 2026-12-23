@@ -78,6 +78,8 @@ async function takeOverLock() {
 nativeTheme.themeSource = 'dark';
 
 let win, store, brain, usage, local, artifacts, updater, attachments, prompts, limits, keys, strand, handoff, chatMemory, liveUi, ctl;
+let voiceClient = null; // local speech engine client (src/voice.js)
+let discordVoice = null; // Discord bot voice path (src/discord-voice.js), off until configured
 let pulling = null; // { name, controller, progress }
 let loadingModel = null; // promise while the local model is being loaded
 const terms = new Map(); // id -> pty (the Terminal panel's PowerShell)
@@ -373,10 +375,68 @@ const emit = (ev) => {
     // An objective session that ended without done/fail goes back in the queue for its next session.
     try { const objs = brain && sharedOf(brain).objectives; const o = objs?.forChat(ev.chatId); if (o) { objs.endSession(o.id); sendNow({ type: 'objectives-changed' }); } } catch (e) { console.error('objective session end failed', e.message); }
     notifyTurnDone(ev);
+    speakTurnDone(ev).catch((err) => console.error('voice reply failed', err.message));
     autoTitle(ev).catch((err) => console.error('auto title failed', err.message))
       .finally(() => suggestNext(ev).catch((err) => console.error('suggestion failed', err.message)));
   }
 };
+
+/** After a user chat finishes, optionally speak the agent reply locally and/or in Discord. Never throws into the turn. */
+async function speakTurnDone(ev) {
+  const chat = findChat(ev.chatId);
+  if (!chat || isBackgroundChat(chat) || ev.status === 'error') return;
+  const turn = chat.turns.find((t) => t.id === ev.turnId);
+  const reply = require('./voice').pickReply(turn);
+  if (!reply?.text) return;
+  if (store.settings.voiceSpeakReplies) await voiceClient?.speakReply(reply.text);
+  if (store.settings.discordVoiceEnabled) await discordVoice?.speakReply(reply.text);
+}
+
+function playVoiceClip(clip) {
+  if (!clip?.ok || !win || win.isDestroyed()) return;
+  sendNow({
+    type: 'voice-play',
+    contentType: clip.contentType,
+    format: clip.format,
+    audio: clip.bytes.toString('base64'),
+  });
+}
+
+function setupVoice() {
+  const { VoiceClient } = require('./voice');
+  const { DiscordVoiceBot, readToken, tokenStatus } = require('./discord-voice');
+  voiceClient = new VoiceClient({
+    getSettings: () => store.settings,
+    play: playVoiceClip,
+    notice: (msg) => sendNow({ type: 'voice-notice', text: msg }),
+  });
+  discordVoice = new DiscordVoiceBot({
+    getSettings: () => store.settings,
+    getToken: () => readToken({ keys }),
+    voice: voiceClient,
+    notice: (msg) => sendNow({ type: 'voice-notice', text: msg }),
+    log: (msg) => console.error('discord voice:', msg),
+  });
+  ipcMain.handle('voice:health', () => voiceClient.health());
+  ipcMain.handle('voice:speak', async (_e, { chatId, entryId, text } = {}) => {
+    let spoken = String(text || '');
+    if (!spoken && chatId && entryId) {
+      const chat = findChat(chatId);
+      const entry = chat?.turns.flatMap((t) => t.entries || []).find((e) => e.id === entryId);
+      spoken = String(entry?.text || '');
+    }
+    if (!spoken.trim()) return { ok: false, error: 'nothing to speak' };
+    return voiceClient.speakReply(spoken, { force: true });
+  });
+  ipcMain.handle('voice:discordStatus', () => ({ ...discordVoice.status(), token: tokenStatus({ keys }) }));
+  ipcMain.handle('voice:setDiscordToken', (_e, token) => {
+    const t = String(token || '').trim();
+    if (!t) { keys.set('discordBot', ''); discordVoice?.syncSettings?.().catch(() => {}); return tokenStatus({ keys }); }
+    keys.set('discordBot', t);
+    discordVoice?.syncSettings?.().catch(() => {});
+    return tokenStatus({ keys });
+  });
+}
 
 /**
  * A small background question (a chat title, a next-message suggestion), asked of a model that took part: the local
@@ -1357,7 +1417,13 @@ function registerRest() {
   ipcMain.handle('brain:openFolder', () => shell.openPath(brain.dir));
   ipcMain.handle('brain:apply', () => withActivity('Updating the brain in the workspace', { model: 'brain' }, () =>
     store.settings.useBrain !== false ? brain.applyToWorkspace(store.workspace) : (brain.clearWorkspace(store.workspace), null)));
-  ipcMain.handle('settings:set', (_e, patch) => store.saveSettings(patch));
+  ipcMain.handle('settings:set', (_e, patch) => {
+    const next = store.saveSettings(patch);
+    if (patch && ['discordVoiceEnabled', 'discordVoiceGuildId', 'discordVoiceChannelId'].some((k) => k in patch)) {
+      discordVoice?.syncSettings?.().catch(() => {});
+    }
+    return next;
+  });
   // The model picker checks apps for models that aren't switched on yet.
   ipcMain.handle('cli:check', (_e, over) => {
     const o = over && typeof over === 'object' ? over : {};
@@ -1599,6 +1665,7 @@ app.whenReady().then(async () => {
   brain.getSettings = () => store.settings;
   usage = new Usage(app.getPath('userData'), { brain });
   keys = new Keys(app.getPath('userData'), safeStorage);
+  setupVoice();
   limits = new Limits(app.getPath('userData'), { getSettings: () => store.settings, todayTokens: (mdl) => usage.todayTokens(mdl), notify: notifyLimit });
   handoff = new (require('./handoff').Handoff)({ dataDir: app.getPath('userData'), getSettings: () => store.settings, brainDir: brain.dir, emit });
   handoff.installSkill();

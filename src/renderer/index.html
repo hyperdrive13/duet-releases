@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: duet-attach:; font-src 'self' data:; frame-src duet-artifact: http://localhost:* http://127.0.0.1:*;" />
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: duet-attach:; font-src 'self' data:; media-src 'self' blob: data:; frame-src duet-artifact: http://localhost:* http://127.0.0.1:*;" />
   <title>Duet</title>
   <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
   <link rel="stylesheet" href="styles.css" />
@@ -327,6 +327,7 @@
           <button type="button" data-stab="models" class="active">Models</button>
           <button type="button" data-stab="chats">Chats</button>
           <button type="button" data-stab="general">General</button>
+          <button type="button" data-stab="voice">Voice</button>
           <button type="button" data-stab="phone">Phone</button>
           <button type="button" data-stab="data">Your data</button>
           <button type="button" data-stab="updates">Updates<span class="tab-dot hidden" id="updateDot"></span></button>
@@ -396,6 +397,35 @@
         <div class="pref-row zoom-row"><span>Text size</span>
           <button type="button" id="zoomDown" aria-label="Smaller text">A−</button><output id="zoomVal">100%</output><button type="button" id="zoomUp" aria-label="Larger text">A+</button>
           <button type="button" id="zoomReset" class="ghost-link">Reset</button><small>Ctrl + and Ctrl − work anywhere</small></div>
+      </div>
+      </section>
+      <section class="tab-pane s-pane hidden" data-spane="voice">
+        <p class="pane-note">Optional local voice for Duet agent replies. Off by default. The speech engine stays on this PC; if it is down, chat keeps working.</p>
+      <div class="pref-grid">
+        <label class="check-inline pref-row"><input type="checkbox" id="voiceSpeakReplies" /> Speak Duet agent replies aloud</label>
+        <label class="check-inline pref-row"><input type="checkbox" id="voiceSpokenStyle" /> Restyle spoken wording (quick, cocky, wisecracking). The stored reply stays as written.</label>
+        <label class="check-inline pref-row"><input type="checkbox" id="agentPersonality" /> Duet agent personality in written replies (easy to turn off)</label>
+        <label>Voice engine URL <small>loopback speech engine</small>
+          <input id="voiceEngineUrl" name="voiceEngineUrl" placeholder="http://127.0.0.1:4190" />
+        </label>
+        <div class="pref-row">
+          <button type="button" id="voiceHealth" class="small-btn">Check engine</button>
+          <button type="button" id="voiceSpeakLast" class="small-btn">Speak last reply</button>
+          <small class="muted-note" id="voiceHealthNote">Engine not checked yet.</small>
+        </div>
+      </div>
+      <div class="data-box" style="margin-top:14px">
+        <div class="update-line"><b>Discord voice channel</b><span id="discordVoiceState">Off</span></div>
+        <p class="pane-note">A webhook cannot speak in a voice channel, so this uses a private Discord bot. Leave it off until you create the bot yourself. Duet never creates an application or joins a channel unless you enable this and fill in the IDs.</p>
+        <label class="check-inline pref-row"><input type="checkbox" id="discordVoiceEnabled" /> Allow the Discord bot to join a voice channel and speak replies</label>
+        <div class="two">
+          <label>Server (guild) ID<input id="discordVoiceGuildId" placeholder="optional until enabled" /></label>
+          <label>Voice channel ID<input id="discordVoiceChannelId" placeholder="optional until enabled" /></label>
+        </div>
+        <label>Bot token <small>or set DUET_DISCORD_BOT_TOKEN. Stored encrypted; never shown again.</small>
+          <div class="field-row"><input id="discordVoiceToken" type="password" autocomplete="off" spellcheck="false" placeholder="paste token to save" /><button type="button" id="discordVoiceTokenSave" class="small">Save token</button></div>
+        </label>
+        <small class="muted-note" id="discordVoiceTokenNote">Token not set.</small>
       </div>
       </section>
       <section class="tab-pane s-pane" data-spane="phone">
@@ -967,5 +997,6 @@
   <script src="nav-ui.js"></script>
   <script src="chat-tools-ui.js"></script>
   <script src="remote-ui.js"></script>
+  <script src="voice-ui.js"></script>
 </body>
 </html>

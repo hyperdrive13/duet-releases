@@ -685,7 +685,7 @@ function buildEntry(turn, entry, turnEl) {
   el.innerHTML =
     '<div class="msg-head"></div><div class="handoff-note"></div><div class="tools"></div><div class="selfcheck-box"></div>' +
     '<div class="md"></div>' +
-    (isDebate ? '' : '<div class="msg-actions"><button data-act="copy">Copy</button><button data-act="reuse">Edit prompt</button><button data-act="retry" aria-haspopup="menu">Retry…</button></div>');
+    (isDebate ? '' : '<div class="msg-actions"><button data-act="copy">Copy</button><button data-act="speak">Speak</button><button data-act="reuse">Edit prompt</button><button data-act="retry" aria-haspopup="menu">Retry…</button></div>');
 
   renderEntryHead(turn, entry, el);
   if (isDebate) {
@@ -703,6 +703,16 @@ function buildEntry(turn, entry, turnEl) {
       navigator.clipboard.writeText(entry.text || '');
       ev.target.textContent = 'Copied';
       setTimeout(() => (ev.target.textContent = 'Copy'), 1200);
+    };
+    el.querySelector('[data-act="speak"]').onclick = async (ev) => {
+      const btn = ev.target;
+      btn.disabled = true;
+      try {
+        const r = await api.voice.speak({ chatId: state.currentId, entryId: entry.id, text: entry.text || '' });
+        if (!r?.ok) toast(r?.error ? `Could not speak that reply (${r.error}).` : 'Could not speak that reply.');
+      } catch (err) {
+        toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      } finally { btn.disabled = false; }
     };
     el.querySelector('[data-act="reuse"]').onclick = () => {
       const input = $('#input');
