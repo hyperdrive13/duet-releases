@@ -431,8 +431,9 @@ function setupVoice() {
   ipcMain.handle('voice:discordStatus', () => ({ ...discordVoice.status(), token: tokenStatus({ keys }) }));
   ipcMain.handle('voice:setDiscordToken', (_e, token) => {
     const t = String(token || '').trim();
-    if (!t) { keys.set('discordBot', ''); return tokenStatus({ keys }); }
+    if (!t) { keys.set('discordBot', ''); discordVoice?.syncSettings?.().catch(() => {}); return tokenStatus({ keys }); }
     keys.set('discordBot', t);
+    discordVoice?.syncSettings?.().catch(() => {});
     return tokenStatus({ keys });
   });
 }
@@ -1416,7 +1417,13 @@ function registerRest() {
   ipcMain.handle('brain:openFolder', () => shell.openPath(brain.dir));
   ipcMain.handle('brain:apply', () => withActivity('Updating the brain in the workspace', { model: 'brain' }, () =>
     store.settings.useBrain !== false ? brain.applyToWorkspace(store.workspace) : (brain.clearWorkspace(store.workspace), null)));
-  ipcMain.handle('settings:set', (_e, patch) => store.saveSettings(patch));
+  ipcMain.handle('settings:set', (_e, patch) => {
+    const next = store.saveSettings(patch);
+    if (patch && ['discordVoiceEnabled', 'discordVoiceGuildId', 'discordVoiceChannelId'].some((k) => k in patch)) {
+      discordVoice?.syncSettings?.().catch(() => {});
+    }
+    return next;
+  });
   // The model picker checks apps for models that aren't switched on yet.
   ipcMain.handle('cli:check', (_e, over) => {
     const o = over && typeof over === 'object' ? over : {};

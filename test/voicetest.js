@@ -144,6 +144,45 @@ function addr(server) {
   const spoke = await enabledBot.speakReply('Ship it.');
   ok(spoke.ok && joins === 1 && plays === 1, 'enabled Discord path joins through the mock transport and speaks');
   ok(!JSON.stringify(enabledBot.status()).includes('test-token'), 'Discord status does not include the token');
+
+  let disconnects = 0;
+  const failing = {
+    connect: async () => { throw new Error('join failed'); },
+    play: async () => {},
+    disconnect: async () => { disconnects++; },
+  };
+  const failBot = new discord.DiscordVoiceBot({
+    getSettings: () => ({ discordVoiceEnabled: true, discordVoiceGuildId: 'guild', discordVoiceChannelId: 'chan' }),
+    getToken: () => 'test-token',
+    voice: liveClient,
+    transport: failing,
+  });
+  const failed = await failBot.speakReply('Nope');
+  ok(!failed.ok && disconnects === 1 && !failBot.status().connected, 'a failed Discord connect is cleaned up');
+
+  let stops = 0, reconnects = 0;
+  let liveSettings = { discordVoiceEnabled: true, discordVoiceGuildId: 'guild', discordVoiceChannelId: 'chan', voiceSpokenStyle: false };
+  const tracking = {
+    connect: async ({ channelId }) => { reconnects++; tracking.channelId = channelId; return { ok: true }; },
+    play: async () => { plays++; },
+    disconnect: async () => { stops++; },
+  };
+  const liveBot = new discord.DiscordVoiceBot({
+    getSettings: () => liveSettings,
+    getToken: () => 'test-token',
+    voice: liveClient,
+    transport: tracking,
+  });
+  await liveBot.speakReply('One');
+  liveSettings = { ...liveSettings, discordVoiceEnabled: false };
+  const afterOff = await liveBot.speakReply('Two');
+  ok(afterOff.skipped && stops === 1 && !liveBot.status().connected, 'turning Discord voice off leaves the channel');
+  liveSettings = { discordVoiceEnabled: true, discordVoiceGuildId: 'guild', discordVoiceChannelId: 'chan', voiceSpokenStyle: false };
+  await liveBot.speakReply('Three');
+  liveSettings = { ...liveSettings, discordVoiceChannelId: 'other' };
+  await liveBot.syncSettings();
+  await liveBot.speakReply('Four');
+  ok(reconnects === 3 && tracking.channelId === 'other', 'changing the voice channel leaves the old one and joins the new one');
   liveServer.close();
 
   console.log(`\n${pass} passed, ${fail} failed`);

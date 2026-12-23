@@ -51,6 +51,7 @@ class DiscordTransport {
     this.udp = null;
     this.seq = null;
     this.heartbeat = null;
+    this.voiceHeartbeat = null;
     this.sessionId = null;
     this.userId = null;
     this.voice = null;
@@ -64,11 +65,16 @@ class DiscordTransport {
     if (!token) throw new Error('Discord bot token is not set.');
     this.guildId = guildId;
     this.channelId = channelId;
-    const me = await this.rest(token, 'GET', '/users/@me');
-    this.userId = me.id;
-    await this.openGateway(token);
-    await this.joinVoice(token);
-    return { ok: true, userId: this.userId };
+    try {
+      const me = await this.rest(token, 'GET', '/users/@me');
+      this.userId = me.id;
+      await this.openGateway(token);
+      await this.joinVoice(token);
+      return { ok: true, userId: this.userId };
+    } catch (e) {
+      await this.disconnect();
+      throw e;
+    }
   }
 
   async rest(token, method, path, body) {
@@ -86,28 +92,32 @@ class DiscordTransport {
     return new Promise((resolve, reject) => {
       const ws = new this.WebSocket('wss://gateway.discord.gg/?v=10&encoding=json');
       this.gw = ws;
-      const fail = (e) => { this.note('Discord gateway failed'); reject(e instanceof Error ? e : new Error('Discord gateway failed')); };
+      let settled = false;
+      const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
+      const fail = (e) => { this.note('Discord gateway failed'); finish(reject, e instanceof Error ? e : new Error('Discord gateway failed')); };
+      const timer = setTimeout(() => fail(new Error('Discord gateway timed out')), 12000);
       ws.addEventListener('error', fail);
+      ws.addEventListener('close', () => { if (!settled) fail(new Error('Discord gateway closed')); });
       ws.addEventListener('message', (ev) => {
         let msg;
         try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString()); } catch { return; }
         if (msg.s != null) this.seq = msg.s;
         if (msg.op === 10) {
           const ms = msg.d.heartbeat_interval;
+          clearInterval(this.heartbeat);
           this.heartbeat = setInterval(() => { try { ws.send(JSON.stringify({ op: 1, d: this.seq })); } catch { /* closed */ } }, ms);
           ws.send(JSON.stringify({
             op: 2,
             d: { token, intents: (1 << 0) | (1 << 7), properties: { os: process.platform, browser: 'duet', device: 'duet' } },
           }));
         } else if (msg.op === 0 && msg.t === 'READY') {
-          resolve();
+          finish(resolve);
         } else if (msg.op === 0 && msg.t === 'VOICE_SERVER_UPDATE' && msg.d?.guild_id === this.guildId) {
           this.voice = { ...(this.voice || {}), token: msg.d.token, endpoint: msg.d.endpoint, guildId: msg.d.guild_id };
         } else if (msg.op === 0 && msg.t === 'VOICE_STATE_UPDATE' && msg.d?.user_id === this.userId) {
           this.sessionId = msg.d.session_id;
         }
       });
-      setTimeout(() => { if (ws.readyState !== 1) fail(new Error('Discord gateway timed out')); }, 12000);
     });
   }
 
@@ -137,33 +147,41 @@ class DiscordTransport {
       const ws = new this.WebSocket(`wss://${endpoint}/?v=4`);
       this.voiceWs = ws;
       let ssrc, udpPort, address;
-      const fail = (e) => reject(e instanceof Error ? e : new Error('Discord voice socket failed'));
+      let settled = false;
+      const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
+      const fail = (e) => finish(reject, e instanceof Error ? e : new Error('Discord voice socket failed'));
+      const timer = setTimeout(() => fail(new Error('Discord voice handshake timed out')), 12000);
       ws.addEventListener('error', fail);
+      ws.addEventListener('close', () => { if (!settled) fail(new Error('Discord voice socket closed')); });
       ws.addEventListener('message', async (ev) => {
         let msg;
         try { msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString()); } catch { return; }
-        if (msg.op === 8) {
-          setInterval(() => { try { ws.send(JSON.stringify({ op: 3, d: Date.now() })); } catch { /* closed */ } }, msg.d.heartbeat_interval);
-          ws.send(JSON.stringify({
-            op: 0,
-            d: { server_id: this.guildId, user_id: this.userId, session_id: this.sessionId, token: this.voice.token },
-          }));
-        } else if (msg.op === 2) {
-          ssrc = msg.d.ssrc; udpPort = msg.d.port; address = msg.d.ip;
-          this.voice.ip = address;
-          this.voice.port = udpPort;
-          this.udp = dgram.createSocket('udp4');
-          const discovered = await discoverIp(this.udp, address, udpPort, ssrc);
-          ws.send(JSON.stringify({
-            op: 1,
-            d: { protocol: 'udp', data: { address: discovered.ip, port: discovered.port, mode: 'aead_aes256_gcm_rtpsize' } },
-          }));
-        } else if (msg.op === 4) {
-          this.voice.secret = msg.d.secret_key;
-          this.voice.ssrc = ssrc;
-          this.voice.mode = msg.d.mode;
-          resolve();
-        }
+        try {
+          if (msg.op === 8) {
+            clearInterval(this.voiceHeartbeat);
+            this.voiceHeartbeat = setInterval(() => { try { ws.send(JSON.stringify({ op: 3, d: Date.now() })); } catch { /* closed */ } }, msg.d.heartbeat_interval);
+            ws.send(JSON.stringify({
+              op: 0,
+              d: { server_id: this.guildId, user_id: this.userId, session_id: this.sessionId, token: this.voice.token },
+            }));
+          } else if (msg.op === 2) {
+            ssrc = msg.d.ssrc; udpPort = msg.d.port; address = msg.d.ip;
+            this.voice.ip = address;
+            this.voice.port = udpPort;
+            this.udp = dgram.createSocket('udp4');
+            this.udp.on('error', (err) => { this.note(err.message || 'Discord UDP error'); });
+            const discovered = await discoverIp(this.udp, address, udpPort, ssrc);
+            ws.send(JSON.stringify({
+              op: 1,
+              d: { protocol: 'udp', data: { address: discovered.ip, port: discovered.port, mode: 'aead_aes256_gcm_rtpsize' } },
+            }));
+          } else if (msg.op === 4) {
+            this.voice.secret = msg.d.secret_key;
+            this.voice.ssrc = ssrc;
+            this.voice.mode = msg.d.mode;
+            finish(resolve);
+          }
+        } catch (e) { fail(e); }
       });
     });
   }
@@ -181,7 +199,7 @@ class DiscordTransport {
       header.writeUInt32BE(this.voice.ssrc >>> 0, 8);
       timestamp += 960;
       const packet = encryptPacket(header, frame, this.voice.secret, nonce++);
-      this.udp.send(packet, this.voice.port, this.voice.ip);
+      this.udp.send(packet, this.voice.port, this.voice.ip, (err) => { if (err) this.note(err.message || 'Discord UDP send failed'); });
       await wait(20);
     }
     this.voiceWs.send(JSON.stringify({ op: 5, d: { speaking: 0, delay: 0, ssrc: this.voice.ssrc } }));
@@ -191,10 +209,15 @@ class DiscordTransport {
   async disconnect() {
     try { this.gw?.send(JSON.stringify({ op: 4, d: { guild_id: this.guildId, channel_id: null, self_mute: true, self_deaf: true } })); } catch { /* closed */ }
     clearInterval(this.heartbeat);
+    clearInterval(this.voiceHeartbeat);
+    this.heartbeat = null;
+    this.voiceHeartbeat = null;
     try { this.voiceWs?.close(); } catch { /* closed */ }
     try { this.gw?.close(); } catch { /* closed */ }
     try { this.udp?.close(); } catch { /* closed */ }
     this.gw = this.voiceWs = this.udp = null;
+    this.sessionId = null;
+    this.voice = null;
   }
 }
 
@@ -206,13 +229,15 @@ function discoverIp(udp, address, port, ssrc) {
     packet.writeUInt16BE(1, 0);
     packet.writeUInt16BE(70, 2);
     packet.writeUInt32BE(ssrc >>> 0, 4);
+    let done = false;
+    const finish = (fn, value) => { if (done) return; done = true; clearTimeout(timer); fn(value); };
+    const timer = setTimeout(() => finish(reject, new Error('Discord UDP discovery timed out')), 5000);
     udp.once('message', (msg) => {
       const ip = msg.subarray(8, msg.indexOf(0, 8)).toString();
       const discoveredPort = msg.readUInt16BE(msg.length - 2);
-      resolve({ ip, port: discoveredPort });
+      finish(resolve, { ip, port: discoveredPort });
     });
-    udp.send(packet, port, address, (err) => { if (err) reject(err); });
-    setTimeout(() => reject(new Error('Discord UDP discovery timed out')), 5000);
+    udp.send(packet, port, address, (err) => { if (err) finish(reject, err); });
   });
 }
 
@@ -291,6 +316,8 @@ class DiscordVoiceBot {
     this.log = log || (() => {});
     this.connected = false;
     this.connecting = null;
+    this.joinedGuild = null;
+    this.joinedChannel = null;
   }
 
   status() {
@@ -310,14 +337,26 @@ class DiscordVoiceBot {
   async ensureConnected() {
     const settings = this.getSettings() || {};
     const token = this.getToken();
-    if (!readyToConnect(settings, token)) return { ok: false, skipped: true, reason: 'disabled-or-unconfigured' };
-    if (this.connected) return { ok: true };
-    if (this.connecting) return this.connecting;
     const cfg = configOf(settings);
+    if (!readyToConnect(settings, token)) {
+      if (this.connected || this.connecting) await this.stop();
+      return { ok: false, skipped: true, reason: 'disabled-or-unconfigured' };
+    }
+    if (this.connected && this.joinedGuild === cfg.guildId && this.joinedChannel === cfg.channelId) return { ok: true };
+    if (this.connected) await this.stop();
+    if (this.connecting) return this.connecting;
     this.connecting = this.transport.connect({ token, guildId: cfg.guildId, channelId: cfg.channelId })
-      .then(() => { this.connected = true; return { ok: true }; })
-      .catch((e) => {
+      .then(() => {
+        this.connected = true;
+        this.joinedGuild = cfg.guildId;
+        this.joinedChannel = cfg.channelId;
+        return { ok: true };
+      })
+      .catch(async (e) => {
         this.connected = false;
+        this.joinedGuild = null;
+        this.joinedChannel = null;
+        try { await this.transport.disconnect?.(); } catch { /* already down */ }
         this.notice('Discord voice could not connect. Duet keeps working.');
         this.log(redact(e.message || 'connect failed'));
         return { ok: false, error: redact(e.message || 'connect failed') };
@@ -329,7 +368,10 @@ class DiscordVoiceBot {
   /** Speak a reply in the configured voice channel. No-op unless enabled and configured. */
   async speakReply(text) {
     const settings = this.getSettings() || {};
-    if (!settings.discordVoiceEnabled) return { ok: false, skipped: true, reason: 'off' };
+    if (!settings.discordVoiceEnabled) {
+      if (this.connected || this.connecting) await this.stop();
+      return { ok: false, skipped: true, reason: 'off' };
+    }
     const joined = await this.ensureConnected();
     if (!joined.ok) return joined;
     if (!this.voice) return { ok: false, error: 'voice engine missing' };
@@ -350,10 +392,25 @@ class DiscordVoiceBot {
 
   async stop() {
     this.connected = false;
+    this.joinedGuild = null;
+    this.joinedChannel = null;
     try { await this.transport.disconnect?.(); } catch { /* already down */ }
+  }
+
+  /** Apply a settings change: leave the channel when Discord voice is off or the target changed. */
+  async syncSettings() {
+    const settings = this.getSettings() || {};
+    const token = this.getToken();
+    if (!readyToConnect(settings, token)) {
+      if (this.connected || this.connecting) await this.stop();
+      return this.status();
+    }
+    const cfg = configOf(settings);
+    if (this.connected && (this.joinedGuild !== cfg.guildId || this.joinedChannel !== cfg.channelId)) await this.stop();
+    return this.status();
   }
 }
 
 module.exports = {
-  TOKEN_ENV, KEY_ID, DiscordVoiceBot, DiscordTransport, readToken, tokenStatus, configOf, readyToConnect, redact,
+  TOKEN_ENV, KEY_ID, DiscordVoiceBot, DiscordTransport, readToken, tokenStatus, configOf, readyToConnect, redact, discoverIp,
 };
