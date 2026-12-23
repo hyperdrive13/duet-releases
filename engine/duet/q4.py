@@ -1104,9 +1104,10 @@ class Q4(Engine):
         slots, toks, keys, tune = ([v[j] for j in at] for v in (slots, toks, keys, tune))
         poss = [self._slot_pos(s) for s in slots]
         for s, p in zip(slots, poss):
-            if p + 3 >= self.ctx: raise RuntimeError(f"slot {s}: context full")
+            if p + 1 >= self.ctx: raise RuntimeError(f"slot {s}: context full")      # the scheduler goes on until there
             if self.kv_elastic and p + 16 > self.kv_rooms[s]: self.kv_need(min(self.ctx, p + 16), s)
         g = {2: 2, 3: 1}.get(n, 0) if guess and self.spec_on and self._sp_rows(2) else 0
+        if any(p + 3 >= self.ctx for p in poss[:g]): g = 0      # no room for a guess: this pass goes without
         for j, s in enumerate(slots):                       # more kept tokens than fit beside the others: written before
             if self._st(s).get("hprev_ok") and len(self._st(s).get("pending") or []) > (1 if n == 2 or n == 3 and not j else 0):
                 was = self.slot; self.activate(s); self._mtp_catchup(); self.activate(was)
@@ -1188,6 +1189,7 @@ class Q4(Engine):
         for j, s in enumerate(slots):
             if poss[j] + 1 >= self.ctx:
                 raise RuntimeError(f"slot {s}: context full")
+            if self.kv_elastic and poss[j] + 16 > self.kv_rooms[s]: self.kv_need(min(self.ctx, poss[j] + 16), s)
             mt[j], mt[8 + j] = int(toks[j]), poss[j]
             if self.ple_table is not None:
                 st = self.slot_state[s] if s != self.slot else None

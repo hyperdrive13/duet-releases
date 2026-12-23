@@ -28,6 +28,12 @@ function start(cmd, args, { signal, seconds = 60 } = {}) {
     p.on('error', (e) => { err += e.message; end(-1); }); p.on('close', end);
   });
 }
+/* Windows takes at most 32767 characters on one command line */
+export function batches(files, max = 24000, most = 400) {
+  const out = []; let size = Infinity;
+  for (const f of files) { if (size + f.length + 3 > max || out.at(-1).length >= most) { out.push([]); size = 0; } out.at(-1).push(f); size += f.length + 3; }
+  return out;
+}
 function filesIn(target, want, max) {
   if (fs.statSync(target).isFile()) return want.test(target) ? [target] : [];
   const out = [], walk = (d, depth) => {
@@ -45,8 +51,9 @@ export async function checkCode(targets, { signal } = {}) {
   const files = [...new Set([].concat(targets).flatMap((t) => { try { return filesIn(t, CODE, 2000); } catch { return []; } }))];
   if (!files.length) return { ok: true, findings: [], files: 0 };
   const r = { out: [], errs: [], why: '' };
-  for (let i = 0; i < files.length && !r.why; i += 400) {
-    const got = await start(bin('semgrep'), ['scan', '--config', path.join(ROOT, 'server', 'rules', 'duet.yaml'), '--json', '--quiet', '--metrics=off', '--disable-version-check', '--no-git-ignore', '--jobs', '4', '--timeout', '10', '--max-target-bytes', '1000000', ...files.slice(i, i + 400)], { signal, seconds: 90 });
+  for (const some of batches(files)) {
+    if (r.why) break;
+    const got = await start(bin('semgrep'), ['scan', '--config', path.join(ROOT, 'server', 'rules', 'duet.yaml'), '--json', '--quiet', '--metrics=off', '--disable-version-check', '--no-git-ignore', '--jobs', '4', '--timeout', '10', '--max-target-bytes', '1000000', ...some], { signal, seconds: 90 });
     try { if (got.code > 1 || got.late) throw 0; const doc = JSON.parse(got.out); r.out.push(...doc.results); if (Array.isArray(doc.errors)) r.errs.push(...doc.errors); } catch { r.why = got.late ? 'the check took too long and was stopped' : `the check did not run: ${String(got.err || got.out).slice(-400)} (exit ${got.code})`; }
   }
   // Semgrep exits 0 with "results": [] for a file it could not parse (or a rule that timed out) and says so only in "errors":
@@ -79,7 +86,8 @@ export async function shrinkImages(target, { mode = 'same', signal, put }) {
   if (!files.length) return { ok: true, text: 'no PNG or JPEG there' };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-shrink-'));
   try {
-    const r = await start(bin('python'), [path.join(ROOT, 'engine', 'shrink.py'), dir, mode === 'web' ? 'web' : 'same', ...files], { signal, seconds: 240 });
+    const list = path.join(dir, 'files.json'); fs.writeFileSync(list, JSON.stringify(files));      // as a file: too long for a Windows command line
+    const r = await start(bin('python'), [path.join(ROOT, 'engine', 'shrink.py'), dir, mode === 'web' ? 'web' : 'same', `@${list}`], { signal, seconds: 240 });
     const rows = r.out.split('\n').filter(Boolean).map((l) => JSON.parse(l)), lines = []; let was = 0, now = 0;
     for (const x of rows) {
       const no = x.made ? await put(x.file, fs.readFileSync(x.made), x.was) : x.why;

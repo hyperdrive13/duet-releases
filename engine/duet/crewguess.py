@@ -166,6 +166,11 @@ class CrewGuess:
         poss = [e._slot_pos(s) for s in slots]
         for s, p in zip(slots, poss):
             if e.kv_elastic and p + 16 > e.kv_rooms[s]: e.kv_need(min(e.ctx, p + 16), s)
+        # Before the pass: fill() works in the prompt buffers, and after a wrong guess those hold a conversation's only good state
+        for j, s in enumerate(slots):
+            r = self.run.get(s)
+            if r and (len(r[1]) >= len(self.kept[s][1]) if j < g else len(r[1]) >= self.N):      # a guessing one: tokens from passes without a guess
+                self.settle(); self.fill(s)
         at, rows = [], []                                # first row of each conversation; conversation of each row
         for j in range(n):
             at.append(len(rows)); rows += [j] * (2 if j < g else 1)
@@ -212,7 +217,6 @@ class CrewGuess:
             rest = {s: kept[s] for s in slots[g:]}
             for s, (p, have) in rest.items():
                 r = self.run.get(s)
-                if r and len(r[1]) >= self.N: self.fill(s); r = self.run[s]
                 r = (r[0], r[1] + [have[0][1]]) if r else (p - 1, [])
                 cu.dtod(self._row(s, len(r[1])), self.HID + 4 * have[0][0] * e.n_embd, 4 * e.n_embd, stream=e.d.stream)
                 self.run[s] = r

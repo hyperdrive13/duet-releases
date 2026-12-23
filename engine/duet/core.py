@@ -768,6 +768,7 @@ class SlotScheduler:
         self.ckpt = {s: [] for s in range(self.n)}
         self.cur = 0
         self.lib.dc_multi.argtypes = None
+        if getattr(self.lib, "E", None) is not None: self.lib.E.kv_spill = self._spill
         self.th = threading.Thread(target=self._loop, name="duet-slots", daemon=True)
         self.th.start()
 
@@ -792,6 +793,29 @@ class SlotScheduler:
                 raise RuntimeError("Duet Core: " + self.lib.dc_error().decode("utf-8", "replace"))
             self.cur = s
             self.core.live, self.core.ckpt = self.live[s], self.ckpt[s]
+
+    def _spill(self, s):
+        """Slot s needs room: the free slot unused for longest that holds some, its conversation forgotten here; None when there is none."""
+        rooms = self.lib.E.kv_rooms
+        q = next((q for q in self.free if q != s and rooms[q] > 0), None)
+        if q is not None:
+            self.live[q], self.ckpt[q] = [], []
+            if q == self.cur: self.core.live, self.core.ckpt = [], []
+        return q
+
+    def _scrub(self, slots, e):
+        """After an engine error: a pass may have moved on some states and not others, so these slots start again empty."""
+        c = self.core
+        for s in slots:
+            if s is None: continue
+            try:
+                self._use(s); self.lib.dc_reset()
+            except Exception: pass  # noqa: BLE001  (the engine is gone: only forget)
+            self.live[s], self.ckpt[s] = [], []
+            if s == self.cur: c.live, c.ckpt = [], []
+        if "not a number" in str(e):      # a damaged state may have been kept, too
+            try: c._drop_slots()
+            except Exception: pass  # noqa: BLE001
 
     def _pick_slot(self, ids):
         """A free slot whose state is the longest prefix of this prompt (the same conversation), else the emptiest."""
@@ -1072,6 +1096,7 @@ class SlotScheduler:
                             self._start(j)
                         self.jobs.append(j)
                     except Exception as e:  # noqa: BLE001
+                        self._scrub([j.slot], e)
                         self._finish(j, e)
                 if not self.jobs:
                     continue
@@ -1096,11 +1121,13 @@ class SlotScheduler:
                     try:
                         self._prefill_step(pj, slice_sz, use_staging=not ready)
                     except Exception as e:  # noqa: BLE001
+                        self._scrub([pj.slot], e)
                         self._finish(pj, e)
                 c.busy = bool(self.jobs)
             except queue.Empty:
                 continue
             except Exception as e:  # noqa: BLE001  (an engine error fails the running requests, the loop lives on)
+                self._scrub([j.slot for j in self.jobs], e)
                 for j in list(self.jobs):
                     self._finish(j, e)
                 self.core.busy = False

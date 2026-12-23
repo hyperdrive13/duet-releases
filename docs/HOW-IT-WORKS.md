@@ -85,6 +85,7 @@ flowchart LR
 
 ### Who sees what
 - Each agent's private notes stay with that agent.
+- An agent that is locked into its sandbox, for reading web pages, is not sent your memories at all.
 - Each invited friend has a separate database. Friends never see yours or each other's.
 - Two of your own PCs can sync. Forgetting on one also forgets on the other, and if both changed the same fact you are asked.
 

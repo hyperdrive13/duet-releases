@@ -1,4 +1,4 @@
-"""Smaller picture files: shrink.py <out folder> <mode> <file>...   prints one JSON line a file.
+"""Smaller picture files: shrink.py <out folder> <mode> <file>... or @<list.json>   prints one JSON line a file.
 mode "same": every pixel stays as it is (PNG packed again and compared, JPEG tables rebuilt by mozjpeg).
 mode "web": for pages, longest side at most 1920 and JPEG at quality 82. The originals are never touched here."""
 import io
@@ -33,8 +33,10 @@ def shrink(data, mode):
     return out, ""
 
 
-out, mode = sys.argv[1:3]
-for n, f in enumerate(sys.argv[3:]):
+out, mode, *files = sys.argv[1:]
+if len(files) == 1 and files[0].startswith("@"):
+    with open(files[0][1:], encoding="utf-8") as h: files = json.load(h)
+for n, f in enumerate(files):
     row = {"file": f}
     try:
         with open(f, "rb") as h: data = h.read()

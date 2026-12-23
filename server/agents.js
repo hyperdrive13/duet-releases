@@ -189,6 +189,7 @@ function headTools({ pod, task, depth, privateMem }) {
   if (profileOf(pod?.id, podSandbox(pod)).sandboxed) names = names.filter((t) => SANDBOX_TOOLS.has(t));      // a jailed agent is offered its folder, the public web and skills only (sandbox.js)
   return names;
 }
+const inherited = (actor, pod) => { const p = profileOf(actor, podSandbox(pod)); return { sandboxed: p.sandboxed, requireHumanApproval: p.human }; };      // a clone is held as tightly as its original
 const podSandbox = (pod) => (pod ? { sandboxed: pod.sandboxed === true, requireHumanApproval: pod.requireHumanApproval === true } : undefined);
 const READS = new Set(['read_file', 'list_dir', 'search_files', 'project_map', 'check_code', 'search_memory', 'library_search', 'library_read', 'search_skills', 'load_skill', 'plan', 'run_script']);      // a script may call only these, too
 
@@ -244,12 +245,14 @@ async function gateRun(task, actor, signal) {
 
 /* Runs one agent loop to its final text. Everyone but the agent the owner is chatting with works in the crew's lane. */
 const runAgent = (o) => (o.query && !o.depth ? asChat : asCrew)(() => agentLoop(o));
+const callsOf = new WeakMap();      // task -> its successful calls
 async function agentLoop({ task, prompt, source, model, pod, actor, signal, depth = 0, query, worker }) {
   const run = { id: randomUUID().slice(0, 8), at: Date.now() };
   ({ source, model } = pinned(pod, source, model));
   const allowed = pod?.tools?.length ? pod.tools : TOOL_NAMES;
   // Private memory: cloud bays and peers get neither recalled memories nor the memory tools
-  const privateMem = knobs.settings.privacy !== false && !isLocalSource(source);
+  // ... nor does a jailed agent, which reads web pages: nothing private for a page to talk it out of (sandbox.js)
+  const privateMem = (knobs.settings.privacy !== false && !isLocalSource(source)) || profileOf(pod?.id, podSandbox(pod)).sandboxed;
   const SPAWN = ['spawn_agent', 'spawn_clone', 'summon_agent'];
   const names = headTools({ pod, task, depth, privateMem });
   const tools = toolList(names);
@@ -291,7 +294,9 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
   if (task?.parent) graphLink('task', task.parent, 'delegated', 'task', task.id, who);
   for (const mid of recalled) graphLink('memory', mid, 'informed', 'task', task?.id, who);
   let finalText = '', claimRetries = 0;
-  const called = new Set(), done = [];                  // names of the calls that worked, and the calls themselves
+  // names of the calls that worked, and the calls themselves; the stages of one task (pipeline, debate) share them
+  if (!worker && task && !callsOf.has(task)) callsOf.set(task, { called: new Set(), done: [] });
+  const { called, done } = (!worker && task && callsOf.get(task)) || { called: new Set(), done: [] };
   const failed = new Map(), move = () => moves.get(task) || 0;      // call -> how it failed last, how often, and what had changed until then
   const runGate = () => gateRun(task, actor, signal);
   for (let turn = 0; ; turn++) {
@@ -326,7 +331,7 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
           claimRetries++;
           const desc = missing.map((m) => `${m.label} (${m.tools.join(' or ')})`).join(', ');
           log(actor, `claim guard · nudging missing tool call: ${desc}`, 'ye');
-          convo.user(`Wait: your answer claims you completed ${desc}, but you did not actually call ${missing.map((m) => m.tools.join('/')).join(', ')} in this run. Call the tool now to perform it, or if you cannot, say plainly that it was not done.`);
+          convo.user(`Wait: your answer claims you completed ${desc}, but you did not actually call ${missing.map((m) => m.tools.join('/')).join(', ')} in this run. If it was done before this message, say so and do not do it again. If not, call the tool now, or say plainly that it was not done.`);
           continue;
         }
       }
@@ -369,9 +374,9 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
       const r = await runTool(call.name, call.args, {
         actor, task, holder, signal, names, run, sandbox: podSandbox(pod), window: ['dmx', 'cpu'].includes(convo.conn?.kind) ? 'small' : 'large',
         log: (line) => log(actor, line, 'cy'),
-        crew: depth === 0 ? (parts, how = {}) => (how.mode === 'build' ? buildRun(parts, how.check, { parent: task, source, model, signal, actor }) : crewRun(parts, { parent: task, source, model, signal, actor })) : undefined,
+        crew: depth === 0 ? (parts, how = {}) => waitFor(pod, () => (how.mode === 'build' ? buildRun(parts, how.check, { parent: task, source, model, signal, actor }) : crewRun(parts, { parent: task, source, model, signal, actor }))) : undefined,
         spawn: (podName, sub) => spawnSub({ parent: task, podName, prompt: sub, source, model, signal, depth: depth + 1, kind: 'dispatch' }),
-        clone: (sub) => spawnSub({ parent: task, podName: null, clone: { name: `${actor}-clone`, role: `clone of ${actor}`, tools: allowed.filter((t) => !SPAWN.includes(t)), personality: pod?.personality, class: pod?.class }, prompt: sub, source, model, signal, depth: depth + 1, kind: 'spawn' }),
+        clone: (sub) => spawnSub({ parent: task, podName: null, clone: { name: `${actor}-clone`, role: `clone of ${actor}`, tools: allowed.filter((t) => !SPAWN.includes(t)), personality: pod?.personality, class: pod?.class, ...inherited(actor, pod) }, prompt: sub, source, model, signal, depth: depth + 1, kind: 'spawn' }),
         summon: (spec, sub) => {
           let np = pods.value.items.find((p) => p.name === String(spec.name || '').toLowerCase());
           if (!np) np = recruit({ name: spec.name, role: spec.role, tools: spec.tools, klass: spec.class });
@@ -461,6 +466,7 @@ export function mayHaveWritten(call) {
 }
 /* Detect first-person past-tense claims of tool actions that never succeeded in this run.
    done: the successful calls ({name, args}); with it a command or helper that could not have written a file does not excuse a file claim. */
+const EARLIER = /\b(?:previous(?:ly)?|earlier|last (?:task|time|turn|message|run|session)|yesterday|(?:first|builder|earlier|previous) stage)\b/i;
 export function unbackedClaims(text, calledTools, availableTools, done) {
   const s = String(text || '');
   if (!s.trim()) return [];
@@ -477,6 +483,8 @@ export function unbackedClaims(text, calledTools, availableTools, done) {
     const start = Math.max(0, m.index - 40);
     const snippet = s.slice(start, m.index + m[0].length);
     if (NEGATED.test(snippet)) continue;
+    // "I created notes.md in the previous task" is about another run
+    if (EARLIER.test(s.slice(start, m.index + m[0].length) + (s.slice(m.index + m[0].length).match(/^(?:[^.!?\n]|[.](?=\S))*/)?.[0] || ''))) continue;
     out.push({ label: rule.label, tools: offer });
   }
   return out;
@@ -484,7 +492,9 @@ export function unbackedClaims(text, calledTools, availableTools, done) {
 
 const places = () => Math.max(1, Number(knobs.settings.max_pods) || 4);
 /* Count only active crew workers; seravex is the coordinator awaiting crewRun and must not starve or deadlock max_pods. */
-export const atWork = () => pods.value.items.reduce((a, p) => a + (p.id === 'seravex' ? 0 : (p.working || 0)), 0);
+let waitingLeads = 0;      // agents that only wait for their crew: with one place they would wait for themselves
+const waitFor = async (pod, fn) => { const n = pod && pod.id !== 'seravex' && pod.working ? 1 : 0; waitingLeads += n; try { return await fn(); } finally { waitingLeads -= n; } };
+export const atWork = () => pods.value.items.reduce((a, p) => a + (p.id === 'seravex' ? 0 : (p.working || 0)), 0) - waitingLeads;
 
 /* Parts of one job, worked on side by side by the crew, as many at a time as there are places. */
 async function crewRun(raw, { parent, source, model, signal, actor }) {

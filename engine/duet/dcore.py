@@ -472,11 +472,26 @@ class Engine:
             if s != skip_slot and self.kv_rooms[s] > 0 and self._slot_pos(s) == 0:
                 self._kv_shrink(0, s)
 
+    kv_spill = None      # set by the scheduler: names a slot nobody uses and forgets what it holds, or None
+
+    def slot_clear(self, s):
+        """Slot s holds an empty conversation afterwards."""
+        if getattr(self.sp, "crew", None): self.sp.crew.forget(s)
+        if s == self.slot:
+            self.reset(); self.ck = None
+        else:
+            self.slot_state[s] = None      # activate() starts it afresh
+
     def _kv_grow(self, room, slot=None):
         s = getattr(self, "slot", 0) if slot is None else int(slot)
         miss = self._kv_missing(room, s)
         if self.nslots > 1 and miss and self.xpg and len(miss) > len(self.xpg.have):
             self._kv_reclaim_idle(s)
+            # still short: conversations that ended give their window back, the longest unused first (they are read again if they go on)
+            while len(miss) > len(self.xpg.have):
+                q = self.kv_spill(s) if self.kv_spill else None
+                if q is None: break
+                self.slot_clear(q); self._kv_shrink(0, q)
         if miss:
             self._pool_give(miss)
             self.kv_lent += len(miss)

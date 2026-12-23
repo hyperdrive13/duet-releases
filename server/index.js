@@ -373,7 +373,7 @@ function readBody(req, limit = 4 * 1024 * 1024) {
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) {
-        reject(new Error('payload too large'));
+        reject(Object.assign(new Error('payload too large'), { status: 413 }));
         req.destroy();
         return;
       }
@@ -383,9 +383,9 @@ function readBody(req, limit = 4 * 1024 * 1024) {
       const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
       try {
-        resolve(JSON.parse(raw));
+        resolve(JSON.parse(raw) ?? {});
       } catch {
-        reject(new Error('invalid json'));
+        reject(Object.assign(new Error('invalid json'), { status: 400 }));
       }
     });
     req.on('error', reject);
@@ -1492,8 +1492,9 @@ const server = http.createServer(async (req, res) => {
   try {
     return await appHandler(req, res, { url });
   } catch (err) {
-    console.error(err);
-    if (!res.headersSent) send(res, 500, { error: err.message });
+    const bad = err.status === 400 || err.status === 413 ? err.status : 0;      // the caller's mistake, not a fault here
+    if (!bad) console.error(err);
+    if (!res.headersSent) send(res, bad || 500, { error: err.message });
     else res.end();
   }
 });

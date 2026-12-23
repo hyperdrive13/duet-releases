@@ -16,7 +16,9 @@ import path from 'node:path';
 import { store, audit } from './core.js';
 
 
-const SMALL_MODEL_RE = /(0\.5b|1\.5b|1\.7b|2b|3b|4b|guard|small|tiny|mini)/i;
+// 72B is not 2B, 35B-A3B is not 3B, MiniMax is not mini; and a folder may hold 5 GB of weights at most, like a file
+const SMALL_MODEL_RE = /(?<!-a)(?<![\d.])(?:0\.5|1\.5|1\.7|2|3|4)b(?![a-z])|(?<![a-z])(?:guard|small|tiny|mini)(?![a-z])/i;
+const light = (dir) => fs.readdirSync(dir).filter((f) => /\.(safetensors|bin|gguf)$/i.test(f)).reduce((a, f) => a + fs.statSync(path.join(dir, f)).size, 0) <= 5 * 1024 ** 3;
 export function defaultGuardModel({ env = process.env, platform = process.platform, home = os.homedir(), dirs } = {}) {
   const fromEnv = String(env.DUET_GUARD_MODEL || '').trim();
   if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
@@ -33,7 +35,7 @@ export function defaultGuardModel({ env = process.env, platform = process.platfo
       const entries = fs.readdirSync(r, { withFileTypes: true });
       for (const e of entries) {
         const full = path.join(r, e.name);
-        if (e.isDirectory() && SMALL_MODEL_RE.test(e.name) && fs.existsSync(path.join(full, 'config.json'))) return full;
+        if (e.isDirectory() && SMALL_MODEL_RE.test(e.name) && fs.existsSync(path.join(full, 'config.json')) && light(full)) return full;
         if (e.isFile() && e.name.toLowerCase().endsWith('.gguf') && !/mmproj/i.test(e.name) && SMALL_MODEL_RE.test(e.name)) {
           try { if (fs.statSync(full).size <= 5 * 1024 ** 3) return full; } catch {}
         }

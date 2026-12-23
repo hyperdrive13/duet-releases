@@ -257,6 +257,55 @@ if (!TODAY) {
   ok('a chat can use the crew without blocking itself', t.output === 'lead done' && t.ms < 6000, `${t.ms} ms ${t.output}`);
 }
 
+/* ---------------------------------------------------------------- found in the bug check of 2026-12-22 */
+if (!TODAY) {
+  const SB = await import('../server/sandbox.js'), MEM = await import('../server/memory.js');
+  const pod = (id, more = {}) => { const p = { id, name: id, role: 'tester', on: true, beliefs: [], personality: '', ...more }; A.pods.value.items.push(p); return p; };
+  // with one place the lead must not wait for itself
+  pod('leadpod'); knobs.settings.max_pods = 1;
+  const stage = (m) => (m.some((x) => x.role === 'assistant') ? 'stage done' : [['crew_run', { parts: [{ name: 'p', task: 'small [[tiny1]]', pod: 'docs' }] }]]);
+  scripts.pipe1 = [stage, stage]; scripts.tiny1 = ['tiny finished'];
+  const pt = A.dispatch({ text: 'do it [[pipe1]]', bay: 'local', mode: 'pipeline' });
+  let pr = await Promise.race([A.waitTask(pt.id), wait(9000)]); if (!pr) { A.stopTask(pt.id); await A.waitTask(pt.id); }
+  ok('one place: a pipeline stage can still use its crew', pr?.status === 'done' && pr.workers?.length > 0 && pr.workers.every((w) => w.status === 'done'), pr?.workers || 'still waiting');
+  ok('...and no place stays taken', A.atWork() === 0, A.atWork());
+  knobs.settings.max_pods = 4;
+  // a clone is held as tightly as its original
+  pod('gatedpod', { requireHumanApproval: true }); const cf = f('clone.txt');
+  scripts.gated = [[['spawn_clone', { task: 'write it [[clonejob]]' }]], 'ok']; scripts.clonejob = [[['write_file', { path: cf, content: 'x' }]], 'ok'];
+  const gt = A.dispatch({ text: 'do it [[gated]]', bay: 'local', pod: 'gatedpod' }), askedFor = [];
+  const eye = setInterval(() => { for (const a of SB.listPending()) { askedFor.push(a.tool); SB.decideApproval(a.id, a.tool === 'spawn_clone'); } }, 20);
+  await Promise.race([A.waitTask(gt.id), wait(8000)]); clearInterval(eye);
+  ok('a clone of an agent that must ask has to ask too', askedFor.includes('spawn_clone') && askedFor.includes('write_file') && !fs.existsSync(cf), askedFor);
+  // a jailed agent reads web pages: the owner's private facts are not in what it is sent
+  pod('jailpod', { sandboxed: true }); pod('freepod');
+  MEM.addMemory('fact', 'The owner keeps the spare zebra key under the flowerpot', 'owner', { scope: 'owner_private' });
+  scripts.zeb1 = ['ok']; scripts.zeb2 = ['ok'];
+  await A.waitTask(A.dispatch({ text: 'where is the spare zebra key [[zeb1]]', bay: 'local', pod: 'freepod' }).id); await A.waitTask(A.dispatch({ text: 'where is the spare zebra key [[zeb2]]', bay: 'local', pod: 'jailpod' }).id);
+  const sent = (k) => JSON.stringify(seen.filter((s) => s.key === k).map((s) => s.messages));
+  ok('a jailed agent is not sent private memories, others are', sent('zeb1').includes('flowerpot') && !sent('zeb2').includes('flowerpot'), [sent('zeb1').includes('flowerpot'), sent('zeb2').includes('flowerpot')]);
+  ok('a jailed agent can name a file of a skill', SB.jailArgs('jailpod', 'load_skill', { name: 'x', file: 'SKILL.md' }).file === 'SKILL.md' && SB.jailArgs('jailpod', 'read_file', { file: 'a' }).file !== 'a');
+  // the claim guard: earlier work is not a false claim, and stages of one task share what was done
+  const av = ['write_file', 'edit_file'];
+  ok('work from an earlier task is not called a false claim', A.unbackedClaims("Yes, I've created notes.md in the previous task.", [], av).length === 0);
+  ok('a false claim is still caught', A.unbackedClaims("I've created notes.md for you. The previous version was bad.", [], av).length === 1);
+  const pf = f('stage.md'); let first = true;
+  scripts.stages = [(m) => { if (first) { first = false; return [['write_file', { path: pf, content: 'x' }]]; } return "I've updated stage.md and it is fine."; }, "I've updated stage.md and it is fine."];
+  const n0 = seen.length; await A.waitTask(A.dispatch({ text: 'do it [[stages]]', bay: 'local', mode: 'pipeline' }).id);
+  ok('a later stage is not told to repeat the work of an earlier one', !seen.slice(n0).some((s) => s.messages.some((x) => /you did not actually call/.test(String(x.content)))));
+  // small guard models: by whole numbers
+  const { defaultGuardModel } = await import('../server/guard.js'), gd = f('gm');
+  for (const n of ['Qwen2.5-72B-Instruct', 'Qwen3.6-35B-A3B', 'MiniMax-M2']) { fs.mkdirSync(path.join(gd, n), { recursive: true }); fs.writeFileSync(path.join(gd, n, 'config.json'), '{}'); }
+  ok('a huge model is not taken for a small guard model', defaultGuardModel({ env: {}, dirs: [gd] }) === '', defaultGuardModel({ env: {}, dirs: [gd] }));
+  fs.mkdirSync(path.join(gd, 'zz-Qwen2.5-0.5B-Instruct')); fs.writeFileSync(path.join(gd, 'zz-Qwen2.5-0.5B-Instruct', 'config.json'), '{}');
+  ok('...and the small one is', /zz-Qwen2\.5-0\.5B/.test(defaultGuardModel({ env: {}, dirs: [gd] })));
+  // command lines for Windows
+  const { batches } = await import('../server/checks.js'), many = Array.from({ length: 900 }, (_, i) => `C:\\${'x'.repeat(90)}\\${i}.js`), bs = batches(many);
+  ok('long file lists are split to fit a Windows command line', bs.flat().length === 900 && bs.every((x) => x.length <= 400 && x.join('" "').length < 30000) && !batches([]).length, bs.map((x) => x.length));
+  // every page gets a new element, else its handlers pile up and one click acts once per visit
+  ok('a page change replaces the page element', /old\.cloneNode\(false\); old\.replaceWith\(el\)/.test(fs.readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8')));
+}
+
 engine.close();
 console.log(`\n${pass} passed, ${fail} failed`);
 setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } process.exit(fail ? 1 : 0); }, 100);

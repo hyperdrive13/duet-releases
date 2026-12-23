@@ -322,11 +322,12 @@ export function assertPathInJail(target, jailRoot) {
   return r.path;
 }
 const PATH_KEYS = ['path', 'cwd', 'file', 'target', 'dir'];
+const notAPath = (tool, k) => tool === 'load_skill' && k === 'file';      // a name from the skill's own list, checked by loadSkill
 const hasDots = (s) => s.split(/[\\/]+/).includes('..');
 /* Relative paths mean the jail, not the workspace. A path with .. stays as it is and is refused by the gate. */
 export function jailArgs(actor, tool, args) {
   const root = ensureJail(actor), out = { ...(args || {}) };
-  for (const k of PATH_KEYS) if (typeof out[k] === 'string' && out[k] && !path.isAbsolute(out[k]) && !hasDots(out[k]) && !out[k].includes('\0')) out[k] = path.join(root, out[k]);
+  for (const k of PATH_KEYS) if (!notAPath(tool, k) && typeof out[k] === 'string' && out[k] && !path.isAbsolute(out[k]) && !hasDots(out[k]) && !out[k].includes('\0')) out[k] = path.join(root, out[k]);
   if ((tool === 'list_dir' || tool === 'search_files') && (out.path === undefined || out.path === '')) out.path = root;
   return out;
 }
@@ -340,7 +341,7 @@ export function sandboxGate(actor, tool, args = {}, hint) {
   if (!SANDBOX_TOOLS.has(tool)) return blocked('tool', { ...base, why: tool + ' is not available inside the sandbox' });
   const root = jailRootOf(p.id);
   for (const k of PATH_KEYS) {
-    if (args[k] === undefined || args[k] === null) continue;
+    if (notAPath(tool, k) || args[k] === undefined || args[k] === null) continue;
     const r = pathInJail(String(args[k]), root);
     if (!r.ok) return blocked('jail', { ...base, why: r.why, path: String(args[k]).slice(0, 200), reason: r.code });
   }

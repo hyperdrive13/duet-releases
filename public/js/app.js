@@ -101,8 +101,8 @@ async function go(id) {
   $('#rail').classList.remove('open');
   currentCleanup.forEach((fn) => { try { fn(); } catch {} });
   currentCleanup = [];
-  const el = $('#view');
-  el.innerHTML = '';
+  // a new element every time: the handlers a page put on the old one go with it (else one click acts once per visit)
+  const old = $('#view'), el = old.cloneNode(false); old.replaceWith(el);
   const mod = VIEWS[id];
   let body;
   try { body = mod.render(ctx); } catch (err) {
