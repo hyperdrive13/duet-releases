@@ -1,6 +1,6 @@
 /* Welcome: what a new install (yours, or a friend's) sees first.
    1 scan the PC · 2 models that fit it · 3 name the head agent · 4 this PC's role · 5 connect with other Duets. */
-import { $, $$, esc, icon, toast } from './lib.js';
+import { $, $$, esc, toast } from './lib.js';
 
 export async function maybeWelcome(ctx, force = false) {
   if (!force) {

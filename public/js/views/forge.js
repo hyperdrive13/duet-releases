@@ -1,5 +1,4 @@
 import { $, $$, esc, icon, toast, copy } from '../lib.js';
-import { lineChart } from '../lib.js';
 
 let stop = null;
 let lastJob = null;
@@ -87,7 +86,7 @@ function reportHTML() {
 }
 
 export function render(ctx) {
-  const datasets = (ctx.state.datasets = ctx.state.datasets || []);
+  ctx.state.datasets ||= [];
   return `
   <div class="page-head">
     <div>

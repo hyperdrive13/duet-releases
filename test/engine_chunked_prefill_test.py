@@ -1,11 +1,9 @@
 """CPU-only unit tests for interleaved SJF chunked prefill in SlotScheduler."""
-import os
 import sys
 import types
 import unittest
 from collections import OrderedDict
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine"))

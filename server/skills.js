@@ -73,15 +73,21 @@ function readSkill(dir, source) {
   return { slug, from, name: meta.name && meta.name !== slug ? meta.name : source === 'imported' ? slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : pm[1] || meta.name || slug, description: meta.description || '', category: meta.category || '', requires, author: meta.author || (source === 'imported' ? 'this PC' : pm[3]) || (source === 'builtin' ? 'Duet' : source === 'mine' ? 'you' : ''), license: meta.license || pm[4] || '', version: meta.version || (source === 'imported' ? '' : pm[2]) || '', source, files: files.filter((f) => !f.startsWith('.')), enabled: known && !state.value.disabled.includes(slug), ...(known ? {} : { news: state.value.approved?.[slug] ? 'changed since your yes' : 'waits for your yes' }), mark, dir };
 }
 
+const sourceOf = (dir) => fs.existsSync(path.join(dir, '.mine')) ? 'mine' : fs.existsSync(path.join(dir, '.imported')) ? 'imported' : 'installed';
+/* One skill as listSkills has it, without reading the thousands of others (170 ms of a busy server). An installed one stands before a built-in one. */
+function skillOf(slug) {
+  const sl = slugOf(slug); if (!sl) return null;
+  const own = path.join(INSTALLED, sl);
+  return readSkill(own, sourceOf(own)) || readSkill(path.join(BUILTIN, sl), 'builtin');
+}
+const publicSkill = (slug) => { const s = skillOf(slug); if (!s) return undefined; const { dir, mark, ...pub } = s; return pub; };
 export function listSkills() {
   const out = new Map();
   for (const [base, src] of [[BUILTIN, 'builtin'], [INSTALLED, null]]) {
     if (!fs.existsSync(base)) continue;
     for (const d of fs.readdirSync(base, { withFileTypes: true })) {
       if (!d.isDirectory()) continue;
-      const dir = path.join(base, d.name);
-      const source = src || (fs.existsSync(path.join(dir, '.mine')) ? 'mine' : fs.existsSync(path.join(dir, '.imported')) ? 'imported' : 'installed');
-      const s = readSkill(dir, source);
+      const dir = path.join(base, d.name), s = readSkill(dir, src || sourceOf(dir));
       if (s) out.set(s.slug, s);
     }
   }
@@ -112,8 +118,8 @@ export function skillsBlock(allowedTools) {
 }
 /* any: also one that is off, for the owner to read before the yes. */
 export function loadSkill(slug, file = 'SKILL.md', { any = false } = {}) {
-  const s = listSkills().find((x) => x.slug === slugOf(slug) && (x.enabled || any));
-  if (!s) throw new Error(`no enabled skill named ${slug}`);
+  const s = skillOf(slug);
+  if (!s || !(s.enabled || any)) throw new Error(`no enabled skill named ${slug}`);
   touchSkill(s);
   const rel = String(file || 'SKILL.md').replace(/\\/g, '/');
   if (!s.files.includes(rel)) throw new Error(`${slug} has no file ${rel} · files: ${s.files.join(', ')}`);
@@ -128,7 +134,7 @@ export function setSkillEnabled(slug, on) {
   state.value.disabled = [...d];
   changed();
 }
-export function saveOwnSkill(skill) { const sl = writeSkill(skill); approve(sl); audit('owner', 'skill saved', sl); return publicSkills().find((s) => s.slug === sl); }
+export function saveOwnSkill(skill) { const sl = writeSkill(skill); approve(sl); audit('owner', 'skill saved', sl); return publicSkill(sl); }
 function writeSkill({ slug, name, description, requires = [], body }) {
   const sl = slugOf(slug || name);
   if (!sl) throw new Error('a skill needs a name');
@@ -155,7 +161,7 @@ export function draftSkill({ name, when, steps, pitfalls = '', check = '' }, act
   fs.writeFileSync(path.join(dir, '.draft'), actor); fs.writeFileSync(path.join(dir, '.agent'), actor);
   setSkillEnabled(sl, false);
   audit(actor, 'skill drafted', sl);
-  return publicSkills().find((s) => s.slug === sl);
+  return publicSkill(sl);
 }
 /* A skill version the owner approved in the registry (registry.js). An own skill goes back to its place; one from a
    partner gets its own folder, never the place of a skill that is already here. Returns the slug it is stored under. */
@@ -243,7 +249,7 @@ export async function installSkill(registry, slug) {
   fs.writeFileSync(path.join(dir, 'SOURCE.txt'), `${s.name} ${s.version} · ${s.author} · ${s.license}\nfrom ${registry}\n`);
   approve(sl);
   audit('owner', 'skill installed', `${sl} ${s.version} from ${new URL(registry).host}`);
-  return publicSkills().find((x) => x.slug === sl);
+  return publicSkill(sl);
 }
 
 /* ------------------------------------------------------------ recipes */

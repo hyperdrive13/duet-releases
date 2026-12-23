@@ -1,6 +1,6 @@
 /* Hardware: a live, animated map of this PC and its network (GPU gauges, network cards, links to compute nodes with
    packets flowing at the measured speed) and every tuning option, with apply / revert. */
-import { $, $$, esc, icon, toast } from '../lib.js';
+import { $, esc, icon, toast } from '../lib.js';
 
 let liveTimer = null;
 
@@ -76,7 +76,6 @@ function mapSvg(s, links) {
   });
   if (!nodes.length) svg += `<text x="790" y="${cy}" text-anchor="middle" class="hw-lbl">no compute node paired yet</text>`;
   // this PC
-  const g = (s.gpus || [])[0];
   svg += `<g class="hw-core"><rect x="${cx - 70}" y="${cy - 52}" width="140" height="104" rx="16"/>
     <text x="${cx}" y="${cy - 26}" text-anchor="middle" class="t1">${esc(s.host || 'this PC')}</text>
     <text x="${cx}" y="${cy - 8}" text-anchor="middle" class="t2">${esc((s.cpu?.name || '').replace(/\(R\)|\(TM\)|CPU|@.*$/g, '').trim().slice(0, 22))}</text>

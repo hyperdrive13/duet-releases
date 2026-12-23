@@ -1,7 +1,5 @@
 import { $, esc, icon, toast, lookName } from './lib.js';
 
-let timer = null;
-let seconds = 7;
 
 export async function maybeFirstRun(ctx) {
   let boot;
@@ -73,25 +71,13 @@ function show(ctx, boot) {
   const sim = $('#frSim', el);
   const bar = $('#frBar', el);
 
-  const tick = () => {
-    seconds--;
-    const c = $('#frCount', el);
-    if (c) c.textContent = String(seconds);
-    if (bar) bar.style.width = `${100 - (seconds / 7) * 100}%`;
-    // nothing starts on its own: the owner chooses the model (and whether to
-    // build at all) with BUILD NOW
-    if (seconds <= 0) { clearInterval(timer); const c2 = $('#frCount', el); if (c2) c2.textContent = '—'; const lbl = $('.fr-count .mono-sm', el); if (lbl) lbl.textContent = 'WAITING FOR YOU'; }
-  };
   const reset = () => {
-    clearInterval(timer);
-    seconds = 7;
     if (bar) bar.style.width = '0%';
     // no countdown: a build only starts when the owner presses BUILD NOW
   };
 
   let starting = false;
   const start = async () => {
-    clearInterval(timer);
     if (starting) return; // the countdown and a click could both start a build
     starting = true;
     startBtn.disabled = true;
@@ -126,7 +112,6 @@ function show(ctx, boot) {
 
   $('#frStart', el).onclick = start;
   $('#frSkip', el).onclick = async () => {
-    clearInterval(timer);
     el.remove();
     await fetch('/api/firstrun/skip', { method: 'POST' }).catch(() => {});
     toast('first boot skipped · run the Forge any time', { title: 'DUET MATRIX' });

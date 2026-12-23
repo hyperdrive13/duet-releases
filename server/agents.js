@@ -10,7 +10,7 @@ import { toolList, runTool, TOOL_NAMES } from './tools.js';
 import { profileOf, SANDBOX_TOOLS } from './sandbox.js';
 import { gov } from './governance.js';
 import { moreAgents } from './overseer.js';
-import { recallBlock, isLocalSource, graphNode, graphLink } from './memory.js';
+import { isLocalSource, graphNode, graphLink } from './memory.js';
 import * as MEM from './memory.js';
 import { rulesBlock } from './evolution.js';
 import { knowledgeBlock } from './skills.js';

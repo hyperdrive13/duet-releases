@@ -60,21 +60,6 @@ pub unsafe fn axpy(a: *mut f32, w: f32, b: *const f32, n: usize) {
     while i < n { *a.add(i) += w * *b.add(i); i += 1; }
 }
 
-/// dot of an f32 vector with an fp16 vector (n % 8 == 0)
-#[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn dot_h(a: *const f32, h: *const u16, n: usize) -> f32 {
-    let mut s = _mm256_setzero_ps();
-    let mut i = 0;
-    while i < n { s = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(i)), _mm256_cvtph_ps(_mm_loadu_si128(h.add(i) as *const __m128i)), s); i += 8; }
-    hsum(s)
-}
-/// a += w * fp16 vector (n % 8 == 0)
-#[target_feature(enable = "avx2,fma,f16c")]
-pub unsafe fn axpy_h(a: *mut f32, w: f32, h: *const u16, n: usize) {
-    let vw = _mm256_set1_ps(w);
-    let mut i = 0;
-    while i < n { _mm256_storeu_ps(a.add(i), _mm256_fmadd_ps(vw, _mm256_cvtph_ps(_mm_loadu_si128(h.add(i) as *const __m128i)), _mm256_loadu_ps(a.add(i)))); i += 8; }
-}
 /// fp16 vector -> f32 (n % 8 == 0)
 #[target_feature(enable = "avx2,f16c")]
 pub unsafe fn h_to_f(h: *const u16, x: *mut f32, n: usize) {

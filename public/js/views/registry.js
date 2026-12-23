@@ -1,6 +1,6 @@
 /* The registry and sparring inside Settings → Partner links (server: registry.js, spar.js). Everything a partner wrote
    goes through esc(); the yes to an item is only offered next to its content and the reasons of every check. */
-import { $, $$, esc, icon, toast, modal, relTime, every } from '../lib.js';
+import { $, $$, esc, toast, modal, relTime, every } from '../lib.js';
 
 const small = (t) => `<div class="mono-sm" style="font-size:7px">${t}</div>`;
 const head = (t) => `<div class="mono-sm" style="color:var(--pink);margin-top:10px">// ${t}</div>`;

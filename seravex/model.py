@@ -11,7 +11,6 @@ initialisation on the repository's own seed corpus.
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, asdict
 from pathlib import Path
 

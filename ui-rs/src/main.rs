@@ -302,11 +302,11 @@ fn style(ctx: &egui::Context) {
     v.panel_fill = BG; v.window_fill = PANEL; v.extreme_bg_color = Color32::from_rgb(14, 13, 19); v.faint_bg_color = PANEL;
     v.override_text_color = Some(TEXT);
     v.hyperlink_color = CYAN;
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(70, 232, 255, 60); v.selection.stroke = Stroke::new(1.0, CYAN);
-    v.widgets.noninteractive.bg_fill = PANEL; v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    v.widgets.inactive.bg_fill = PANEL2; v.widgets.inactive.weak_bg_fill = PANEL2; v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(44, 42, 60); v.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 42, 60); v.widgets.hovered.bg_stroke = Stroke::new(1.0, CYAN);
-    v.widgets.active.bg_fill = Color32::from_rgb(30, 70, 84); v.widgets.active.bg_stroke = Stroke::new(1.0, CYAN);
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(70, 232, 255, 60); v.selection.stroke = Stroke::new(1.0_f32, CYAN);
+    v.widgets.noninteractive.bg_fill = PANEL; v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    v.widgets.inactive.bg_fill = PANEL2; v.widgets.inactive.weak_bg_fill = PANEL2; v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(44, 42, 60); v.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 42, 60); v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, CYAN);
+    v.widgets.active.bg_fill = Color32::from_rgb(30, 70, 84); v.widgets.active.bg_stroke = Stroke::new(1.0_f32, CYAN);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.rounding = egui::Rounding::same(7.0); }
     v.window_rounding = egui::Rounding::same(10.0);
     ctx.set_visuals(v);
@@ -318,7 +318,7 @@ fn md(ui: &mut egui::Ui, text: &str) {
     for (i, part) in text.split("```").enumerate() {
         if i % 2 == 1 {
             let code = part.split_once('\n').map(|(first, rest)| if first.trim().chars().all(|c| c.is_alphanumeric() || c == '+' || c == '#') { rest } else { part }).unwrap_or(part);
-            egui::Frame::none().fill(Color32::from_rgb(12, 11, 17)).rounding(6.0).stroke(Stroke::new(1.0, LINE)).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+            egui::Frame::none().fill(Color32::from_rgb(12, 11, 17)).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().color(Color32::from_rgb(190, 240, 255))).selectable(true));
             });
             continue;
@@ -341,7 +341,7 @@ fn md(ui: &mut egui::Ui, text: &str) {
 }
 
 fn chip(ui: &mut egui::Ui, t: &str, c: Color32) {
-    egui::Frame::none().stroke(Stroke::new(1.0, c)).rounding(9.0).inner_margin(egui::Margin::symmetric(7.0, 1.0)).show(ui, |ui| { ui.label(RichText::new(t).size(11.5).color(c)); });
+    egui::Frame::none().stroke(Stroke::new(1.0_f32, c)).rounding(9.0).inner_margin(egui::Margin::symmetric(7.0, 1.0)).show(ui, |ui| { ui.label(RichText::new(t).size(11.5).color(c)); });
 }
 
 const WEB: [(&str, &str); 13] = [("duet", "Duet A/B"), ("seravex", "SERAVEX"), ("hardware", "Hardware"), ("workbench", "Workbench"), ("artifacts", "Artifacts"), ("skills", "Skills"), ("forge", "Forge"),
@@ -376,7 +376,7 @@ impl eframe::App for App {
         });
 
         // top bar: the model and the CPU helper, at a glance
-        egui::TopBottomPanel::top("top").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 9.0)).stroke(Stroke::new(1.0, LINE))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("top").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 9.0)).stroke(Stroke::new(1.0_f32, LINE))).show(ctx, |ui| {
             let st = self.s.lock().unwrap();
             ui.horizontal(|ui| {
                 let state = st.engine["state"].as_str().unwrap_or(if st.health.is_null() { "offline" } else { "idle" });
@@ -419,7 +419,7 @@ impl App {
     fn chat_view(&mut self, ctx: &egui::Context) {
         let busy = self.s.lock().unwrap().busy;
         egui::TopBottomPanel::bottom("composer").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(16.0, 10.0))).show(ctx, |ui| {
-            egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0, if busy { MAGENTA } else { LINE })).rounding(10.0).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+            egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, if busy { MAGENTA } else { LINE })).rounding(10.0).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                 let name = self.s.lock().unwrap().settings["agent_name"].as_str().unwrap_or("SERAVEX").to_string();
                 let r = ui.add(egui::TextEdit::multiline(&mut self.input).desired_rows(2).desired_width(f32::INFINITY).frame(false)
                     .hint_text(format!("Message {name}…   Enter to send · Shift+Enter for a new line")));
@@ -460,7 +460,7 @@ impl App {
                 }
                 for m in &chat {
                     let (fill, edge, who) = if m.user { (PANEL2, LINE, "YOU") } else { (PANEL, if m.failed { RED } else { CYAN }, "SERAVEX") };
-                    egui::Frame::none().fill(fill).stroke(Stroke::new(1.0, edge)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                    egui::Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, edge)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(who).size(11.0).strong().color(if m.user { YELLOW } else { CYAN }));
@@ -479,7 +479,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(18.0, 12.0))).show(ctx, |ui| {
             ui.horizontal(|ui| { ui.label(RichText::new("Models").size(22.0).strong()); if ui.button("↻ Rescan").clicked() { self.load_models(ctx); } });
             let (engine, guard, models) = { let st = self.s.lock().unwrap(); (st.engine.clone(), st.guard.clone(), st.models.clone()) };
-            egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0, LINE)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+            egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("// GPU · DUET CORE").size(11.0).color(MAGENTA));
                 ui.horizontal(|ui| {
@@ -543,7 +543,7 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 for m in &items {
                     let id = m["id"].as_str().unwrap_or("").to_string();
-                    egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0, LINE)).rounding(8.0).inner_margin(egui::Margin::same(9.0)).show(ui, |ui| {
+                    egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).rounding(8.0).inner_margin(egui::Margin::same(9.0)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             let t = m["type"].as_str().unwrap_or("fact");
@@ -601,7 +601,7 @@ impl App {
                 ("// AGENT", &[("agent_temp", "Agent temperature", "float"), ("skills_auto", "Use skills automatically", "bool"), ("skills_inject", "Skills per request", "num")]),
             ];
             for (title, items) in groups {
-                egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0, LINE)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).rounding(10.0).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(title).size(11.0).color(MAGENTA));
                     for (k, label, ty) in items.iter() {

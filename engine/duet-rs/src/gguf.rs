@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 
 #[derive(Debug, Clone)]
-pub enum Val { U(u64), I(i64), F(f64), B(bool), S(String), A(Vec<Val>) }
+pub enum Val { U(u64), I(i64), F(f64), B, S(String), A(Vec<Val>) }
 
 impl Val {
     pub fn as_u64(&self) -> Option<u64> { match self { Val::U(v) => Some(*v), Val::I(v) => Some(*v as u64), Val::F(v) => Some(*v as u64), _ => None } }
@@ -52,7 +52,7 @@ impl<'a> Cur<'a> {
             4 => Val::U(self.u32()? as u64),
             5 => Val::I(self.u32()? as i32 as i64),
             6 => Val::F(f32::from_le_bytes(self.take(4)?.try_into().unwrap()) as f64),
-            7 => Val::B(self.take(1)?[0] != 0),
+            7 => { self.take(1)?; Val::B }      // nobody asks for one
             8 => Val::S(self.str()?),
             9 => {
                 let et = self.u32()?; let n = self.u64()? as usize;

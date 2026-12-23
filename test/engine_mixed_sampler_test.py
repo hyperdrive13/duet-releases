@@ -1,5 +1,4 @@
 """CPU-only unit tests for mixed-sampler batching and stride_k top-K finishing."""
-import ctypes
 import os
 import types
 import sys

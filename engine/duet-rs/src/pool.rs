@@ -98,6 +98,5 @@ pub struct Ptr<T>(pub *mut T);
 unsafe impl<T> Send for Ptr<T> {}
 unsafe impl<T> Sync for Ptr<T> {}
 impl<T> Ptr<T> {
-    #[inline] pub fn get(self) -> *mut T { self.0 }
     #[inline] pub fn at(self, i: usize) -> *mut T { unsafe { self.0.add(i) } }
 }

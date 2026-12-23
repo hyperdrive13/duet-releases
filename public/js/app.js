@@ -1,5 +1,5 @@
-import { $, $$, icon, esc, toast, streamChat, api, uid, modal, lookName } from './lib.js';
-import { NAV, SAMPLE_THREAD, DEFAULT_SETTINGS } from './seed.js';
+import { $, $$, icon, esc, toast, streamChat, api, modal, lookName } from './lib.js';
+import { NAV, DEFAULT_SETTINGS } from './seed.js';
 import { mountHud } from './hud.js';
 import * as chat from './views/chat.js';
 import * as duet from './views/duet.js';

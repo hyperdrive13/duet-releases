@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { DATA, audit, bus } from './core.js';
+import { DATA, audit, bus, logEntries, lastEntry } from './core.js';
 
 export const EVAL_VERSION = 'duet-eval/1';
 const DIR = path.join(DATA, 'evaluator');
@@ -117,22 +117,23 @@ export function score(item, reply) {
 }
 
 function lastHash() {
-  try { const lines = fs.readFileSync(LOG, 'utf8').trim().split('\n'); return JSON.parse(lines[lines.length - 1]).hash; } catch { return '0'.repeat(64); }
+  try { return lastEntry(LOG)?.hash || '0'.repeat(64); } catch { return '0'.repeat(64); }
 }
 
 export function results(limit = 30) {
-  try { return fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).reverse().slice(0, limit); } catch { return []; }
+  try { return logEntries(fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean)).reverse().slice(0, limit); } catch { return []; }
 }
 
 export function verifyResults() {
-  let prev = '0'.repeat(64), n = 0;
-  try {
-    for (const l of fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean)) {
-      const r = JSON.parse(l); const { hash, ...rest } = r;
-      if (rest.prev !== prev || sha(JSON.stringify(rest)) !== hash) return { ok: false, at: n };
-      prev = hash; n++;
-    }
-  } catch { /* empty log */ }
+  let prev = '0'.repeat(64), n = 0, text = '';
+  try { text = fs.readFileSync(LOG, 'utf8'); } catch { return { ok: true, entries: 0 }; }      // no log yet
+  for (const l of text.trim().split('\n').filter(Boolean)) {
+    const [r] = logEntries([l]);
+    if (!r) return { ok: false, at: n };      // a line nobody can read is a broken chain, not an empty log
+    const { hash, ...rest } = r;
+    if (rest.prev !== prev || sha(JSON.stringify(rest)) !== hash) return { ok: false, at: n };
+    prev = hash; n++;
+  }
   return { ok: true, entries: n };
 }
 

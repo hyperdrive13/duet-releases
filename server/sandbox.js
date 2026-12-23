@@ -17,7 +17,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { createHash, randomBytes } from 'node:crypto';
-import { DATA, store, audit, bus } from './core.js';
+import { DATA, store, audit, bus, logEntries, lastEntry } from './core.js';
 
 const off = (name) => /^(0|false|off|no)$/i.test(String(process.env[name] || '').trim());
 const on = (name) => /^(1|true|on|yes)$/i.test(String(process.env[name] || '').trim());
@@ -41,8 +41,8 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 const AUDIT_FILE = path.join(DATA, 'sandbox-audit.jsonl');
 let tail = { n: 0, h: '0'.repeat(64) };
 try {
-  const last = fs.readFileSync(AUDIT_FILE, 'utf8').trim().split('\n').pop();
-  if (last) { const e = JSON.parse(last); tail = { n: e.n, h: e.h }; }
+  const e = lastEntry(AUDIT_FILE);
+  if (e) tail = { n: e.n, h: e.h };
 } catch { /* a new file */ }
 export function sandboxAudit(event, d = {}) {
   const e = { n: tail.n + 1, prev: tail.h, t: iso(), event, d };
@@ -53,7 +53,7 @@ export function sandboxAudit(event, d = {}) {
   return e;
 }
 export function sandboxAuditList(limit = 100) {
-  try { return fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean).slice(-limit).map((l) => JSON.parse(l)).reverse(); } catch { return []; }
+  try { return logEntries(fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean).slice(-limit)).reverse(); } catch { return []; }
 }
 export function verifySandboxAudit() {
   let prev = '0'.repeat(64), n = 0;
@@ -107,7 +107,6 @@ const redact = (text) => { let s = String(text); for (const [rx] of SECRETS) s =
 
 /* ------------------------------------------------------------ addresses */
 const V4_BLOCKS = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
-const V4_NAMES = { 8: 'this-network/loopback/private', 10: 'private/CGNAT (Tailscale)', 12: 'private', 15: 'benchmark', 16: 'link-local/private', 24: 'reserved', 4: 'multicast/reserved' };
 const v4n = (s) => s.split('.').reduce((a, x) => a * 256 + Number(x), 0);
 export function blockedIPv4(ip) {
   if (!net.isIPv4(ip)) return 'not an address';

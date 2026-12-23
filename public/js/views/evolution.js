@@ -1,4 +1,4 @@
-import { $, $$, esc, icon, toast, modal, lineChart, every } from '../lib.js';
+import { $, esc, icon, toast, modal, lineChart, every } from '../lib.js';
 
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
 

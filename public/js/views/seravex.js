@@ -1,5 +1,5 @@
 /* SERAVEX: the head agent. Give it a mission or start an improvement cycle; watch its crew work and its journal. */
-import { $, $$, esc, icon, toast, renderMarkdown } from '../lib.js';
+import { $, esc, icon, toast, renderMarkdown } from '../lib.js';
 
 let timer = null;
 

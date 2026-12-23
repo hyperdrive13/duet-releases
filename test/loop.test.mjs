@@ -6,7 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 const dir = process.env.DUET_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-loop-'));
 process.env.DUET_NO_WARM = '1'; process.env.DUET_PREMIUM = '0';      // no premium CLI of this PC is ever asked
 const only = process.argv.slice(2), part = (n) => !only.length || only.includes(n);

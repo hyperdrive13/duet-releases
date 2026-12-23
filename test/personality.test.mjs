@@ -100,7 +100,7 @@ try {
     const upAll = Object.fromEntries(TRAITS.map((k) => [k, 1])), downAll = Object.fromEntries(TRAITS.map((k) => [k, -1]));
     let pulled = 0, worstHi = 0, worstLo = 0;
     for (let i = 0; i < 250; i++) {
-      const a = hi.pe.reflect({ toneSignals: upAll }), b = lo.pe.reflect({ toneSignals: downAll });
+      const a = hi.pe.reflect({ toneSignals: upAll }); lo.pe.reflect({ toneSignals: downAll });
       if (a.pulledBack) pulled++;
       if (i > 30) { worstHi = Math.max(worstHi, hi.pe.driftScore()); worstLo = Math.max(worstLo, lo.pe.driftScore()); }
     }

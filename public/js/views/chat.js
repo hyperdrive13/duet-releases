@@ -1,4 +1,4 @@
-import { $, $$, esc, icon, renderMarkdown, sparkline, toast, modal, fmtK, uid, fmtDur, lookName, isCalm } from '../lib.js';
+import { $, $$, esc, icon, renderMarkdown, toast, modal, fmtK, uid, isCalm } from '../lib.js';
 import { CATALOG } from '../seed.js';
 import { initCity } from '../canvas.js';
 
@@ -88,35 +88,6 @@ function addTurn(ctx, t) {
   renderThread(ctx);
   const sc = $('#thread');
   if (sc) sc.scrollTop = sc.scrollHeight;
-}
-
-function statsHTML() {
-  const s = { latency: 12, tps: 0, ctx: 0, refusals: 0 };
-  return `
-  <div class="stat cyan">
-    <div class="label">Latency</div>
-    <div class="value" id="stLat">12<small>ms</small></div>
-    <div class="spark" id="stLatSpark">${sparkline([9, 11, 10, 14, 12, 14, 13, 15, 12, 11, 13, 12], 'var(--cyan)')}</div>
-    <div class="sub"><span>response time</span><span id="stLatDelta">▼ 3ms vs avg</span></div>
-  </div>
-  <div class="stat magenta">
-    <div class="label">Throughput</div>
-    <div class="value" id="stTps">0<small>tok/s</small></div>
-    <div class="spark" id="stTpsSpark">${sparkline([0, 2, 8, 18, 22, 31, 28, 34, 30, 38, 41, 36], 'var(--magenta)')}</div>
-    <div class="sub"><span>both lanes</span><span>local only</span></div>
-  </div>
-  <div class="stat violet">
-    <div class="label">Context</div>
-    <div class="value" id="stCtx">0</div>
-    <div class="spark" id="stCtxSpark">${sparkline([2, 3, 6, 8, 12, 18, 24, 27, 31, 35, 38, 42], 'var(--violet)')}</div>
-    <div class="sub"><span>window used</span><span id="stTurns">0 turns</span></div>
-  </div>
-  <div class="stat yellow">
-    <div class="label">Refusals</div>
-    <div class="value" id="stRef">0<small>this run</small></div>
-    <div class="spark" id="stRefSpark">${sparkline([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0], 'var(--yellow)')}</div>
-    <div class="sub"><span>judge off</span><span>strict scan</span></div>
-  </div>`;
 }
 
 function waveHTML(ctx) {
@@ -508,7 +479,7 @@ export function mount(el, ctx, mode = 'agent') {
     scroll();
     const controller = new AbortController();
     ctx.state.chat.abort[k] = controller;
-    let acc = '', frame = 0, paintQueued = false, startedAt = performance.now();
+    let acc = '', paintQueued = false, startedAt = performance.now();
     const paint = (final = false) => {
       const el = document.querySelector(`.turn[data-tid="${turn.id}"] .md`);
       if (el) el.innerHTML = renderMarkdown(acc) + (final ? '' : '<span class="caret"></span>');

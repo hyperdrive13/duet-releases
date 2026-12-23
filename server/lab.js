@@ -16,7 +16,7 @@ import { ROOT, DATA, LAB, WORKSPACE, store, audit, bus, knobs, readJson } from '
 import { killTree } from './platform.js';
 import { snapshot, syntax, restartSoon } from './self.js';
 import { supervisor, incident } from './overseer.js';
-import { low, within, speaksOf, mayWrite } from './commands.js';
+import { within, speaksOf, mayWrite } from './commands.js';
 import { ownerProof } from './owner.js';
 import { tether, untether } from './tethers.js';
 

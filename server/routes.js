@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { sendJson, readBody, store, audit, auditList, auditVerify, usageToday, usageHistory, bus, WORKSPACE, ARTIFACTS_DIR } from './core.js';
+import { sendJson, readBody, store, audit, auditList, auditVerify, usageToday, usageHistory, WORKSPACE, ARTIFACTS_DIR } from './core.js';
 import { premiumStatus, askPremium, signIn, signedIn } from './premium.js';
 import { examReport, examRound, examBusy, stopExam } from './exam.js';
 import { outsideStatus, syncOutside } from './outside-memory.js';

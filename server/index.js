@@ -7,7 +7,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { simModels, replyFor, chunksOf, countTokens, looksRefused } from './mock.js';
-import { memories, addMemory, deleteMemory, foldMemories, recallBlock, isLocalSource, correctMemory, whyMemory, exportMemories, memoryEvents, memoryStats, verifyMemory, scopeMemory, recall, graphNode, graphLink, memoryGraph, memoryConflicts, resolveConflict } from './memory.js';
+import { memories, addMemory, deleteMemory, foldMemories, isLocalSource, correctMemory, whyMemory, exportMemories, memoryEvents, memoryStats, verifyMemory, scopeMemory, recall, graphNode, graphLink, memoryGraph, memoryConflicts, resolveConflict } from './memory.js';
 import { syncStatus, syncAll, startSync } from './sync.js';
 import { runEval, publicEval } from './evaluator.js';
 import { dailyReport } from './report.js';
@@ -28,7 +28,7 @@ import { ownerGate, ownerProof } from './owner.js';
 import { stopAll as stopAgents } from './agents.js';
 import * as AG from './agents.js';
 import * as GOV from './governance.js';
-import { recordUsage, audit } from './core.js';
+import { recordUsage, audit, readBody } from './core.js';
 import { initHost, shutdownHost, hostStatus } from './host.js';
 import * as FRIENDS from './friends.js';
 import * as GUARD from './guard.js';
@@ -46,7 +46,6 @@ const DATA = dataDir(ROOT);
 const JOBS = path.join(DATA, 'jobs');
 const STATE_FILE = path.join(DATA, 'state.json');
 const RUNS_FILE = path.join(DATA, 'runs.json');
-const MEMORY_FILE = path.join(DATA, 'memory.json');
 const FIRST_RUN_FILE = path.join(DATA, 'first-run.json');
 const PORT = Number(process.env.PORT || 4173);
 
@@ -366,32 +365,6 @@ function childAlive(child) {
   return Boolean(child && child.exitCode === null && child.signalCode === null && !child.killed);
 }
 
-function readBody(req, limit = 4 * 1024 * 1024) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > limit) {
-        reject(Object.assign(new Error('payload too large'), { status: 413 }));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw) return resolve({});
-      try {
-        resolve(JSON.parse(raw) ?? {});
-      } catch {
-        reject(Object.assign(new Error('invalid json'), { status: 400 }));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function classifyRefusal(text) {
@@ -410,10 +383,6 @@ function classifyRefusal(text) {
 }
 
 /* ---------------------------------------------------------------- providers */
-
-function providerConfig() {
-  return { kind: state.provider, baseUrl: state.baseUrl.replace(/\/+$/, ''), apiKey: state.apiKey, models: simModels };
-}
 
 async function* simStream({ model, messages, prompt, seed, signal }) {
   const text = replyFor({ model, messages, prompt, seed });

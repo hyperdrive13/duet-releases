@@ -117,7 +117,7 @@ export function unblock(ip) {
 }
 
 /* ------------------------------------------------------------- the model */
-let proc = null, ready = false, waiting = new Map(), seq = 0, buf = '', starting = null, lastErr = '';
+let proc = null, ready = false, waiting = new Map(), seq = 0, starting = null, lastErr = '';
 function startModel() {
   if (proc || starting) return starting;
   if (!GD.value.model || !fs.existsSync(GD.value.model)) { lastErr = GD.value.model ? `guard model not found: ${GD.value.model}` : 'no guard model configured'; return Promise.resolve(false); }
@@ -131,7 +131,9 @@ function startModel() {
     const rust = `${appDir}/engine/duet/duet-cpu${process.platform === 'win32' ? '.exe' : ''}`;
     const useRust = gguf && process.env.DUET_CPU_RUST !== '0' && fs.existsSync(rust);
     const p = spawn(useRust ? rust : python, useRust ? [GD.value.model, '--serve'] : [script, GD.value.model, '--serve'], { windowsHide: true, env: { ...process.env, OPENBLAS_NUM_THREADS: threads, OMP_NUM_THREADS: threads, DUET_SMALL_CTX: '2048', DUET_CPU_THREADS: big, DUET_CPU_CTX: '16384' } });
-    proc = p;
+    proc = p; let buf = '';      // its own: half a line of an ended model must not spoil the next one's first
+    // a model that ended while it was written to: without this the write error ends all of Duet
+    p.stdin.on('error', (e) => { if (proc === p) lastErr = `guard model stopped (${e.code || e.message})`; p.kill(); });
     try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not allowed */ }
     p.stdout.on('data', (d) => {
       buf += d;
@@ -153,7 +155,12 @@ function startModel() {
   });
   return starting;
 }
-function stopModel() { try { proc?.kill(); } catch { /* gone */ } proc = null; ready = false; starting = null; }
+function stopModel() {
+  try { proc?.kill(); } catch { /* gone */ }
+  proc = null; ready = false; starting = null;
+  for (const w of waiting.values()) w({ error: 'guard model stopped' });      // else they wait for up to ten minutes
+  waiting.clear(); pieces.clear();
+}
 const pieces = new Map();
 async function ask(messages, max_tokens = 300, onPiece = null, temperature = undefined, meta = {}) {
   if (!ready && !(await startModel())) throw new Error(lastErr || 'guard model did not start');

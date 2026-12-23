@@ -9,7 +9,7 @@
 #   scripts/linux.sh run        the server, restarted when it asks for it; open http://127.0.0.1:4173
 #   scripts/linux.sh service    install and start the systemd user service
 #   scripts/linux.sh test       the tests that need no model and no GPU
-# Data: DUET_DATA, else $XDG_DATA_HOME/duet-matrix/data (~/.local/share/duet-matrix/data). JOBS=4 limits builds.
+# Data: DUET_DATA, else $XDG_DATA_HOME/duet-matrix/data (~/.local/share/duet-matrix/data), else an older data/ in this folder. JOBS=4 limits builds.
 # No sudo anywhere. Only `setup` and a first `build` download anything (pip, npm and cargo packages).
 set -eu
 APP=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,7 +24,9 @@ xdg() { case "${1:-}" in /*) printf '%s/duet-matrix' "$1" ;; *) printf '%s/duet-
 
 environment() {
   if [ -z "${DUET_DATA:-}" ]; then
-    if [ -d "$APP/data" ]; then DUET_DATA="$APP/data"; else DUET_DATA="$(xdg "${XDG_DATA_HOME:-}" .local/share)/data"; fi
+    # the user's folder first: a test or tool can leave a data folder in the program folder, and the window then opened without the memories
+    DUET_DATA="$(xdg "${XDG_DATA_HOME:-}" .local/share)/data"
+    if [ ! -f "$DUET_DATA/memory.db" ] && [ -f "$APP/data/memory.db" ]; then DUET_DATA="$APP/data"; fi
   fi
   # the engine's compiled kernels and learned profiles stay out of the program folder
   DUET_CACHE_DIR=${DUET_CACHE_DIR:-$(xdg "${XDG_CACHE_HOME:-}" .cache)/kernels}

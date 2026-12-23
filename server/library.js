@@ -110,11 +110,13 @@ export function readDoc(id, from = 0, count = 8) {
 export function removeDoc(id) {
   const rows = db.prepare('SELECT rid FROM parts WHERE doc = ?').all(String(id));
   db.exec('BEGIN');
-  for (const r of rows) db.prepare('DELETE FROM parts_fts WHERE rowid = ?').run(r.rid);
-  db.prepare('DELETE FROM parts WHERE doc = ?').run(String(id));
-  const n = db.prepare('DELETE FROM docs WHERE id = ?').run(String(id)).changes;
-  db.exec('COMMIT');
-  return n > 0;
+  try {
+    for (const r of rows) db.prepare('DELETE FROM parts_fts WHERE rowid = ?').run(r.rid);
+    db.prepare('DELETE FROM parts WHERE doc = ?').run(String(id));
+    const n = db.prepare('DELETE FROM docs WHERE id = ?').run(String(id)).changes;
+    db.exec('COMMIT');
+    return n > 0;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 export const listDocs = (n = 100) => db.prepare("SELECT id, kind, title, source, conv, chars, at FROM docs WHERE kind != 'chat' ORDER BY at DESC LIMIT ?").all(Math.min(500, n));
 export const libraryStats = () => { const r = db.prepare('SELECT count(*) docs, coalesce(sum(chars), 0) chars FROM docs').get(); return { ...r, tokens: Math.round(r.chars / 3.8) }; };

@@ -288,11 +288,6 @@ export function initGalaxy(canvas, tools, tipEl) {
   const onResize = size;
   window.addEventListener('resize', onResize);
 
-  const cats = [
-    ['files', 'rgba(70,232,255,'], ['system', 'rgba(92,242,166,'], ['web', 'rgba(255,46,154,'],
-    ['memory', 'rgba(255,92,138,'], ['agents', 'rgba(239,233,74,'], ['self', 'rgba(139,108,255,']
-  ];
-
   const cssVar = getComputedStyle(document.documentElement);
   const colorOf = (c) => (c && c.startsWith('var(') ? cssVar.getPropertyValue(c.slice(4, -1)).trim() : c);
 

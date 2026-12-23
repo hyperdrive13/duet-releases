@@ -20,7 +20,7 @@ const TEMPLATES = {
     personality: 'You lead a small crew. Answer first, short. Split work into parts that do not touch each other. Each brief has goal, paths, limits, result and a check. Check the work yourself before you report.' }
 };
 const STATUS_PILL = { running: 'yellow', done: 'green', unfinished: 'yellow', failed: 'red', interrupted: 'red', stopped: '', resumed: 'cyan' };
-let data = null, stage = null, picked = null, tab = 'work', noteTab = 'log', lastWrite = 0;
+let data = null, stage = null, picked = null, tab = 'work', noteTab = 'log';
 
 const pct = (used, budget) => (budget ? Math.min(100, Math.round((used / budget) * 100)) : 0);
 const fmtK = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));

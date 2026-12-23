@@ -57,15 +57,21 @@ db.exec(`
     UPDATE meta SET v = CAST(v AS INTEGER) + 1 WHERE k = 'rev';
     UPDATE memories SET sync_rev = (SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'rev') WHERE rid = NEW.rid; END;
 `);
+/* One transaction. An error undoes it: left open, every later write failed and was lost when the app closed. */
+function tx(work) {
+  db.exec('BEGIN');
+  try { work(); db.exec('COMMIT'); }
+  catch (err) { try { db.exec('ROLLBACK'); } catch { /* SQLite has undone it already */ } throw err; }
+}
 if (db.prepare("SELECT count(*) n FROM memories WHERE sync_rev = 0").get().n) {
   // records from before sync existed get revisions in their original order
-  db.exec('BEGIN');
-  const r0 = Number(db.prepare("SELECT v FROM meta WHERE k = 'rev'").get().v);
-  const rows = db.prepare('SELECT rid FROM memories WHERE sync_rev = 0 ORDER BY rid').all();
-  const up = db.prepare('UPDATE memories SET sync_rev = ? WHERE rid = ?');
-  rows.forEach((r, i) => up.run(r0 + i + 1, r.rid));
-  db.prepare("UPDATE meta SET v = ? WHERE k = 'rev'").run(String(r0 + rows.length));
-  db.exec('COMMIT');
+  tx(() => {
+    const r0 = Number(db.prepare("SELECT v FROM meta WHERE k = 'rev'").get().v);
+    const rows = db.prepare('SELECT rid FROM memories WHERE sync_rev = 0 ORDER BY rid').all();
+    const up = db.prepare('UPDATE memories SET sync_rev = ? WHERE rid = ?');
+    rows.forEach((r, i) => up.run(r0 + i + 1, r.rid));
+    db.prepare("UPDATE meta SET v = ? WHERE k = 'rev'").run(String(r0 + rows.length));
+  });
 }
 
 // Recall by meaning: every memory also gets other words for what it says (synonyms, the wider topic), written once by the
@@ -129,16 +135,16 @@ function insert(m) {
   if (db.prepare('SELECT v FROM meta WHERE k = ?').get('imported')) return;
   let old = [];
   try { old = JSON.parse(fs.readFileSync(path.join(DATA, 'memory.json'), 'utf8')); } catch { old = SEED.map((s, i) => ({ id: 'seed' + i, ...s, at: now() })); }
-  db.exec('BEGIN');
-  for (const o of Array.isArray(old) ? old : []) {
-    const text = String(o.text || '').trim();
-    if (!text) continue;
-    insert({ id: o.id ? String(o.id) : 'mm_' + randomBytes(4).toString('hex'), type: TYPES.includes(o.type) ? o.type : 'fact',
-      scope: 'owner_private', created_at: o.at || now(), updated_at: o.at || now(), source_type: 'import', source_ref: 'memory.json', actor: 'import',
-      content: text.slice(0, 4000), entities: entitiesOf(text), verification: 'unverified', sensitivity: 'ordinary', retention: 'durable', version: 1 });
-  }
-  db.prepare('INSERT INTO meta (k, v) VALUES (?, ?)').run('imported', now());
-  db.exec('COMMIT');
+  tx(() => {
+    for (const o of Array.isArray(old) ? old : []) {
+      const text = String(o.text || '').trim();
+      if (!text) continue;
+      insert({ id: o.id ? String(o.id) : 'mm_' + randomBytes(4).toString('hex'), type: TYPES.includes(o.type) ? o.type : 'fact',
+        scope: 'owner_private', created_at: o.at || now(), updated_at: o.at || now(), source_type: 'import', source_ref: 'memory.json', actor: 'import',
+        content: text.slice(0, 4000), entities: entitiesOf(text), verification: 'unverified', sensitivity: 'ordinary', retention: 'durable', version: 1 });
+    }
+    db.prepare('INSERT INTO meta (k, v) VALUES (?, ?)').run('imported', now());
+  });
   event('import', 'system', null, null, `${old.length || 0} records from memory.json`);
 })();
 
@@ -187,11 +193,11 @@ export function correctMemory(id, text, actor = 'owner') {
   const at = now();
   const m = { ...old, id: 'mm_' + randomBytes(4).toString('hex'), content: t.slice(0, 4000), entities: entitiesOf(t), created_at: at, updated_at: at,
     version: old.version + 1, supersedes: old.id, actor, source_type: 'correction', verification: actor === 'owner' ? 'owner_confirmed' : old.verification };
-  db.exec('BEGIN');
-  insert(m);
-  db.prepare('UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?').run(m.id, at, old.id);
-  db.prepare('DELETE FROM mem_fts WHERE rowid = ?').run(old.rid);
-  db.exec('COMMIT');
+  tx(() => {
+    insert(m);
+    db.prepare('UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?').run(m.id, at, old.id);
+    db.prepare('DELETE FROM mem_fts WHERE rowid = ?').run(old.rid);
+  });
   event('supersede', actor, m.id, m.version, `replaces ${old.id}`);
   audit(actor, 'memory correct', `${old.id} -> ${m.id}`);
   return shape(db.prepare('SELECT * FROM memories WHERE id = ?').get(m.id));
@@ -237,17 +243,17 @@ export function foldMemories() {
   const rows = db.prepare(`SELECT * FROM memories WHERE ${live} ORDER BY updated_at DESC`).all();
   const seen = new Map();
   let folded = 0;
-  db.exec('BEGIN');
-  for (const r of rows) {
-    const key = String(r.content).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    const keep = seen.get(key);
-    if (keep) {
-      db.prepare('UPDATE memories SET superseded_by = ? WHERE rid = ?').run(keep, r.rid);
-      db.prepare('DELETE FROM mem_fts WHERE rowid = ?').run(r.rid);
-      folded++;
-    } else seen.set(key, r.id);
-  }
-  db.exec('COMMIT');
+  tx(() => {
+    for (const r of rows) {
+      const key = String(r.content).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const keep = seen.get(key);
+      if (keep) {
+        db.prepare('UPDATE memories SET superseded_by = ? WHERE rid = ?').run(keep, r.rid);
+        db.prepare('DELETE FROM mem_fts WHERE rowid = ?').run(r.rid);
+        folded++;
+      } else seen.set(key, r.id);
+    }
+  });
   if (folded) event('fold', 'system', null, null, `${folded} duplicates`);
   return folded;
 }
@@ -311,7 +317,7 @@ export function recall(query, n = 6, opts = {}) {
     }
   }
   for (const r of out) usesQ.set(r.rid, (usesQ.get(r.rid) || 0) + 1);
-  if (out.length && !usesT) usesT = setTimeout(flushUses, 2000).unref?.() || true;
+  if (out.length && !usesT) usesT = setTimeout(() => { try { flushUses(); } catch (err) { console.warn('memory use counts:', err.message); } }, 2000).unref?.() || true;      // they stay queued for the next time
   return out.map(shape);
 }
 
@@ -330,9 +336,9 @@ function flushUses() {
   if (!usesQ.size) return;
   const stamp = now();
   const up = db.prepare('UPDATE memories SET uses = uses + ?, last_used = ? WHERE rid = ?');
-  db.exec('BEGIN');
-  for (const [rid, n] of usesQ) up.run(n, stamp, rid);
-  db.exec('COMMIT');
+  tx(() => {
+    for (const [rid, n] of usesQ) up.run(n, stamp, rid);
+  });
   usesQ.clear();
 }
 process.on('exit', () => { try { flushUses(); } catch { /* closing */ } });
@@ -433,18 +439,18 @@ export function growBranches() {
   graphNode('owner', 'nucleus', 'Owner nucleus');
   const del = db.prepare("DELETE FROM links WHERE a_kind = 'memory' AND a_id = ? AND rel = 'in' AND b_kind = 'branch'");
   let placed = 0;
-  db.exec('BEGIN');
-  for (const r of rows) {
-    let best = null, bs = 0;
-    for (const w of per.get(r.id)) { const sc = score(w); if (sc > bs) { bs = sc; best = w; } }
-    del.run(r.id);
-    if (!best) continue;
-    upNode.run('branch', best, best + ' arm', now());
-    upLink.run('owner', 'nucleus', 'arm', 'branch', best, 'galaxy', now());
-    upLink.run('memory', r.id, 'in', 'branch', best, 'galaxy', now());
-    placed++;
-  }
-  db.exec('COMMIT');
+  tx(() => {
+    for (const r of rows) {
+      let best = null, bs = 0;
+      for (const w of per.get(r.id)) { const sc = score(w); if (sc > bs) { bs = sc; best = w; } }
+      del.run(r.id);
+      if (!best) continue;
+      upNode.run('branch', best, best + ' arm', now());
+      upLink.run('owner', 'nucleus', 'arm', 'branch', best, 'galaxy', now());
+      upLink.run('memory', r.id, 'in', 'branch', best, 'galaxy', now());
+      placed++;
+    }
+  });
   db.prepare("DELETE FROM links WHERE a_kind = 'owner' AND rel = 'arm' AND b_id NOT IN (SELECT DISTINCT b_id FROM links WHERE rel = 'in' AND b_kind = 'branch')").run();
   return placed;
 }

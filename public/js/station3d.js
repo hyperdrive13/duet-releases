@@ -178,7 +178,6 @@ export function mountStation3D(host, { onBay, onPod } = {}) {
 
   let rosterKey = '';
   let activity = 0;
-  let data = null;
 
   function rebuild(d) {
     for (const v of [...bays.values(), ...pods.values()]) { station.remove(v.g); v.label.remove(); }
@@ -189,7 +188,6 @@ export function mountStation3D(host, { onBay, onPod } = {}) {
   }
 
   function update(d) {
-    data = d;
     const key = JSON.stringify([(d.bays || []).map((b) => b.id), (d.pods || []).map((p) => p.id + p.color)]);
     if (key !== rosterKey) { rosterKey = key; rebuild(d); }
     const running = (d.tasks || []).filter((t) => t.status === 'running');

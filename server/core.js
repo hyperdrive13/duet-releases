@@ -43,6 +43,9 @@ export function writeJsonAtomic(file, value) {
 export function store(name, fallback) {
   const file = path.join(DATA, name);
   let value = readJson(file, null);
+  if (value === null && fs.existsSync(file)) {      // not readable: the next save would replace it, so a copy stays
+    try { fs.copyFileSync(file, `${file}.unreadable`); console.warn(`${name} could not be read: a copy is in ${name}.unreadable`); } catch (err) { console.warn(`${name} could not be read: ${err.message}`); }
+  }
   if (value === null || typeof value !== typeof fallback || Array.isArray(value) !== Array.isArray(fallback)) value = structuredClone(fallback);
   else if (!Array.isArray(fallback) && typeof fallback === 'object') value = { ...structuredClone(fallback), ...value };
   return {
@@ -82,14 +85,21 @@ setInterval(backupNow, 6 * 3_600_000).unref();
 /* Every entry carries the hash of the previous one, so editing or deleting a
    line breaks every hash after it, and Verify chain finds it. */
 const AUDIT_FILE = path.join(DATA, 'audit.jsonl');
+/* A PC that lost power can leave half a line in a log. The readable entries still count: the half line stays in the file, and Verify reports it. */
+export const logEntries = (lines) => lines.flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+/* The entry a log goes on from. Half a line at the end is closed first, so that the next entry gets a line of its own. */
+export function lastEntry(file) {
+  const text = fs.readFileSync(file, 'utf8');
+  if (text && !text.endsWith('\n')) fs.appendFileSync(file, '\n');
+  const lines = text.split('\n').filter(Boolean);
+  while (lines.length) { const [e] = logEntries([lines.pop()]); if (e) return e; }
+  return null;
+}
 let auditTail = { n: 0, h: '0'.repeat(64) };
 (() => {
   try {
-    const lines = fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean);
-    if (lines.length) {
-      const last = JSON.parse(lines[lines.length - 1]);
-      auditTail = { n: last.n, h: last.h };
-    }
+    const last = lastEntry(AUDIT_FILE);
+    if (last) auditTail = { n: last.n, h: last.h };
   } catch { /* new chain */ }
 })();
 
@@ -107,7 +117,7 @@ export function audit(actor, action, detail = '') {
 export function auditList(limit = 50) {
   try {
     const lines = fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean);
-    return { total: lines.length, items: lines.slice(-limit).reverse().map((l) => JSON.parse(l)) };
+    return { total: lines.length, items: logEntries(lines.slice(-limit).reverse()) };
   } catch { return { total: 0, items: [] }; }
 }
 
@@ -175,13 +185,13 @@ export function readBody(req, limit = 4 * 1024 * 1024) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > limit) { reject(new Error('payload too large')); req.destroy(); return; }
+      if (size > limit) { reject(Object.assign(new Error('payload too large'), { status: 413 })); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw) return resolve({});
-      try { resolve(JSON.parse(raw)); } catch { reject(new Error('invalid json')); }
+      try { resolve(JSON.parse(raw) ?? {}); } catch { reject(Object.assign(new Error('invalid json'), { status: 400 })); }
     });
     req.on('error', reject);
   });

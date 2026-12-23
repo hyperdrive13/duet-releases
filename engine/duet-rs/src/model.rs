@@ -24,8 +24,8 @@ pub struct Model {
     pub g: Gguf,
     pub tok: Bpe,
     pool: Pool,
-    pub ne: usize, nl: usize, h: usize, kv: usize, hd: usize, eps: f32,
-    pub n_exp: usize, pub k_exp: usize, pub ctx: usize, neox: bool,
+    pub ne: usize, h: usize, kv: usize, hd: usize, eps: f32,
+    pub n_exp: usize, pub ctx: usize, neox: bool,
     emb: W, out: W, norm: Vec<f32>, layers: Vec<Layer>,
     cos: Vec<f32>, sin: Vec<f32>,
     kc: Vec<u16>, vc: Vec<u16>,
@@ -33,7 +33,6 @@ pub struct Model {
     pub topk: usize, pub exp_min: f32, pub pb: usize,
     think_tpl: bool, qwen_default_sys: bool,
     pub stops: Vec<u32>,
-    pub arch: String,
     /// seconds spent per phase (qkv, attention, o, ffn/moe, head) since the last reset
     pub prof: std::cell::Cell<[f64; 5]>,
     /// NVMe expert streaming (DUET_CPU_STREAM=1): experts come from disk into this cache, not from the map
@@ -126,12 +125,12 @@ impl Model {
         let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
         let topk = { let t = env("DUET_CPU_TOPK", 0.0) as usize; if t == 0 { k_exp } else { t.min(k_exp).max(1) } };
         Ok(Model {
-            tok, pool, ne, nl, h, kv, hd, eps, n_exp, k_exp, ctx, neox, emb, out, norm, layers, cos, sin,
+            tok, pool, ne, h, kv, hd, eps, n_exp, ctx, neox, emb, out, norm, layers, cos, sin,
             kc: vec![0u16; nl * ctx * kv * hd], vc: vec![0u16; nl * ctx * kv * hd],
             pos: 0, hist: Vec::new(), topk, exp_min: env("DUET_CPU_EXP_MIN", 0.0) as f32,
             pb: (env("DUET_CPU_PB", 128.0) as usize).clamp(1, MAXB),
             think_tpl: tpl.contains("enable_thinking"), qwen_default_sys: tpl.contains("You are Qwen, created by Alibaba Cloud"),
-            stops, arch: a, prof: std::cell::Cell::new([0.0; 5]), stream, g,
+            stops, prof: std::cell::Cell::new([0.0; 5]), stream, g,
         })
     }
     pub fn threads(&self) -> usize { self.pool.threads() }

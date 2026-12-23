@@ -57,7 +57,7 @@ if (process.argv[2] === 'worker') {
     ok('installation-scope memory stays home', !(await live(B)).includes('Scratch note for this PC only.'));
     r = await pull(B, A, 'A');
     ok('replaying is idempotent', r.added === 0 && r.updated === 0);
-    const c = await B.call('correctMemory', f1.id, 'Project Orion ships on Monday.');
+    await B.call('correctMemory', f1.id, 'Project Orion ships on Monday.');
     await pull(A, B, 'B');
     const la = await live(A);
     ok('correction on B supersedes on A', la.includes('Project Orion ships on Monday.') && !la.includes('Project Orion ships on Friday.'));

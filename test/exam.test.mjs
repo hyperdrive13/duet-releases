@@ -29,7 +29,7 @@ ok('harder levels are longer', I.make('state', 9, 5).ask.length > I.make('state'
 let done = 0; for (let s = 1; s <= 12; s++) { const d = I.desk(s, 4); if (d.check().length) done++; } ok('a desk case is never right by doing nothing', done === 12, done);
 
 // a round: this pretend model is right only when its method says CAREFUL, and writes that method from its mistakes
-let asked = []; const gold = new Map(); const mk = I.make;
+let asked = [];
 X.__setModel(async (m) => { const all = m.map((x) => x.content).join('\n'); asked.push(all); if (/training yourself/.test(all)) return 'Be CAREFUL and check every step.'; return /CAREFUL/.test(m[0].content) ? 'ANSWER: ' + solve(m.at(-1).content) : 'ANSWER: 1999-01-01'; });
 function solve(t) { const d = new Date(/starts on (\S+)/.exec(t)[1] + 'T00:00:00Z'), n = Number(/takes (\d+)/.exec(t)[1]), skip = new Set(/neither are ([^.]+)\./.exec(t)[1].split(', ')); let c = 0; while (c < n) { d.setUTCDate(d.getUTCDate() + 1); if (![0, 6].includes(d.getUTCDay()) && !skip.has(d.toISOString().slice(0, 10))) c++; } return d.toISOString().slice(0, 10); }
 let r = await X.examRound({ area: 'dates' }); const rep = X.examReport(), last = rep.rounds[0];

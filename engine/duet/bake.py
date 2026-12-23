@@ -202,7 +202,6 @@ def main():
     say(stage="plan", files=len(files), tensors=total, width=width, scale=scale)
 
     if a.check:
-        import random
         f = files[0]
         picks = [j for j in jobs[f] if j[6] == 0][:2] + [j for j in jobs[f] if j[6] == 1][:1]
         with open(f, "rb") as fh:
