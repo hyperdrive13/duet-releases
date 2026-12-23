@@ -4,7 +4,8 @@ Two versions, side by side. They have separate names and data folders, and one d
 
 | Version | For whom | Download |
 | --- | --- | --- |
-| **Duet Matrix Grid 0.10.0** (new) | the new interface and our own engine; early release, best with an NVIDIA card | [Windows zip](https://github.com/hyperdrive13/duet-releases/releases/download/v0.10.0-grid/Duet-Matrix-Grid-0.10.0-Windows-x64.zip) · [release](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.0-grid) · [source](https://github.com/hyperdrive13/duet-releases/tree/matrix-grid) |
+| **Duet Matrix Grid 0.10.1 beta 2** (newest) | several agents at once are faster, Crew page, many fixes; Windows and Linux; a beta | [both downloads](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2) |
+| **Duet Matrix Grid 0.10.0** | the new interface and our own engine; early release, best with an NVIDIA card | [Windows zip](https://github.com/hyperdrive13/duet-releases/releases/download/v0.10.0-grid/Duet-Matrix-Grid-0.10.0-Windows-x64.zip) · [release](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.0-grid) · [source](https://github.com/hyperdrive13/duet-releases/tree/matrix-grid) |
 | **Duet Matrix 0.3.6** | the established app with installer and updates | [guide below](#duet-matrix-036) |
 
 ## Duet Matrix Grid 0.10.0
@@ -59,7 +60,7 @@ Same card, same evening, same model file (slim Qwen3.6 35B), same jobs; the bett
 | Finds *every* needed chat in the first 5 / first 10 | 83.0 % / 92.3 % |
 | Looks up one of 10,000 memories | 1.2 ms |
 
-These speeds are from the current source on Linux. The downloads are older builds. All tables, the weak spots and how to repeat the tests:
+These speeds were measured on Linux, with the source of [0.10.1 beta 2](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2) before its last bug fixes; the fixes cost no speed we could measure. All tables, the weak spots and how to repeat the tests:
 [Benchmarks](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
 
 ### How the Matrix and the memory work
@@ -105,7 +106,7 @@ Python 3.12 with NumPy. Node.js is included.
 - Checks the model parts it holds in RAM and repairs damaged ones from the drive.
 - A second engine in Rust runs a helper model on the CPU.
 
-In the source since 0.10.0: up to four agents share one pass, and free places in it check guesses. Qwen4 35B runs as a slower model that got more of our test
+Since 0.10.0 (in the beta): up to four agents share one pass, and free places in it check guesses. Qwen4 35B runs as a slower model that got more of our test
 questions right (154 of 177, against 140 for Qwen3.6). Your numbers depend on card, model and what else uses the GPU.
 
 #### Agents
@@ -139,7 +140,7 @@ questions right (154 of 177, against 140 for Qwen3.6). Your numbers depend on ca
 - A Rust window instead of Electron, and a 3D station view.
 
 ### Known limits
-- Linux is in beta: run on one PC so far (CachyOS, RTX 3090). [Download](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.1) · [guide](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/LINUX.md).
+- Linux is in beta: run on one PC so far (CachyOS, RTX 3090). [Download](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2) · [guide](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/LINUX.md).
 - Gemini, Claude and Grok need their programs installed and signed in.
 - The bundled README and some documents still describe older builds in places. This page is current.
 - Not signed, no installer and no automatic updates.
