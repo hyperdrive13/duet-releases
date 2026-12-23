@@ -10,19 +10,18 @@ Two versions, side by side. They have separate names and data folders, and one d
 ## Duet Matrix Grid 0.10.0
 
 A separate variant of Duet Matrix, with its own GPU engine, memory and agent crew. It has its own name and data folder and
-**does not replace or update Duet Matrix 0.3.x**. Early release: built and tested on one PC (RTX 3090, Windows 11).
+**does not replace or update Duet Matrix 0.3.x**. Early release: built and tested on one PC (RTX 3090; Windows 11, now CachyOS Linux).
 
 ### Take a look
-<img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-station.png" alt="Station: the agent crew in 3D" width="100%">
+<img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-crew.png" alt="Crew: the agents at work" width="100%">
 
 <table>
-<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-chat.png" alt="Chat: talk to your model, with memory, skills and tools"><br>Chat: talk to your model, with memory, skills and tools</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-seravex.png" alt="SERAVEX: the head agent and Hazard mode"><br>SERAVEX: the head agent and Hazard mode</td></tr>
-<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-memory.png" alt="Memory: what it remembers and why (with the sample entries of a new install)"><br>Memory: what it remembers and why (with the sample entries of a new install)</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-security.png" alt="Security: what agents may do, audit log, emergency stop"><br>Security: what agents may do, audit log, emergency stop</td></tr>
+<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-chat.png" alt="Chat: the first message was in another chat. It remembered the dog"><br>Chat: the first message was in another chat. It remembered the dog</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-memory.png" alt="Memory: what it knows, and where each fact came from"><br>Memory: what it knows, and where each fact came from</td></tr>
+<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-matrix.png" alt="The Matrix: every setting of how it thinks"><br>The Matrix: every setting of how it thinks</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-security.png" alt="Security: what agents may do, audit log, emergency stop"><br>Security: what agents may do, audit log, emergency stop</td></tr>
+<tr><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-models.png" alt="Models: load a model, link other PCs"><br>Models: load a model, link other PCs</td><td width="50%"><img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/live-seravex.png" alt="SERAVEX: the head agent"><br>SERAVEX: the head agent</td></tr>
 </table>
 
-<img src="https://raw.githubusercontent.com/hyperdrive13/duet-releases/matrix-grid/docs/images/grid-models.png" alt="Models: load a model, link other PCs" width="100%">
-
-Pictures of a new install without a model loaded.
+Real pictures of the current source (22 December 2026), taken on a fresh copy with a made-up owner, Sam, and the real model. The speed in the corner is one moment, not the benchmark.
 
 ### What is new compared with Duet Matrix 0.3.6
 | | Duet Matrix 0.3.6 | Duet Matrix Grid 0.10.0 |
@@ -42,15 +41,48 @@ Pictures of a new install without a model loaded.
 - A task whose check was refused no longer counts as done.
 - The Hazard mode and Security pages say exactly what runs without asking.
 
-### Token speeds
-| Slim Qwen3.6 35B on one RTX 3090 | tok/s |
-| --- | ---: |
-| One reply, average over eight topics | 373 |
-| Chat of 12,000 tokens | 307 |
-| Chat of 30,000 tokens | 289 |
-| Chat of 60,000 tokens | 235 |
+### Proven numbers
 
-Every table, with how it was measured: [docs/BENCHMARKS.md](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
+| Measured on one RTX 3090, 22 December 2026 | Duet | llama.cpp, best setting we found |
+| --- | ---: | ---: |
+| 4 agents at once, all together | **507 tok/s** | 397 |
+| 2 agents at once | **487 tok/s** | 303 |
+| 1 agent | **398 tok/s** | 237 |
+| Reading a prompt of 8,000 tokens | 2,203 tok/s | **4,455** |
+
+Same card, same evening, same model file (slim Qwen3.6 35B), same jobs; the better of two runs each. On a quiet screen four agents held
+**522 to 536 tok/s** for 45 seconds. Other windows that draw on the card take up to 15 %.
+
+| Memory | Result |
+| --- | ---: |
+| Finds a right past chat in the first 5 results ([LongMemEval-S](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned), 470 public questions) | **96.2 %** |
+| Finds *every* needed chat in the first 5 / first 10 | 83.0 % / 92.3 % |
+| Looks up one of 10,000 memories | 1.2 ms |
+
+These speeds are from the current source on Linux. The downloads are older builds. All tables, the weak spots and how to repeat the tests:
+[Benchmarks](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
+
+### How the Matrix and the memory work
+
+- **The Matrix** is one set of rules for thinking (141 settings) that every model follows: how freely it writes, which skills it gets,
+  what agents may touch, how much it remembers.
+- **The memory** belongs to Duet, not to the model. It learns facts as you talk, replaces what is no longer true, keeps the source and
+  the old versions, and writes down what did *not* work.
+- **The Möbius loop** joins the two: what is known informs a task, the task's result becomes new knowledge, and Duet remembers which
+  tools and agents worked with it before.
+- **It stays on your PC.** Cloud models do not get your memories unless you allow it.
+
+Step by step, with pictures of the flow: [How it works](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/HOW-IT-WORKS.md).
+
+### Beside other programs
+
+| | Duet | Others |
+| --- | --- | --- |
+| Speed | writes 1.3 to 1.7 times as fast as llama.cpp on this card and model | llama.cpp reads prompts twice as fast and runs on far more hardware |
+| Memory | links facts to the agents and tools that used them; keeps failures as lessons; no cloud needed | Mem0, Zep and Letta search by meaning, which is better at vague questions |
+| Agents | a crew that shares one pass of the card; every tool call is checked by plain code | bigger projects are used and tested by far more people |
+
+The full comparison, with sources: [Comparison](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/COMPARISON.md).
 
 ### Start
 1. Download `Duet-Matrix-Grid-0.10.0-Windows-x64.zip`, check it against `SHA256SUMS.txt`, unzip it to a folder of its own.
@@ -73,9 +105,8 @@ Python 3.12 with NumPy. Node.js is included.
 - Checks the model parts it holds in RAM and repairs damaged ones from the drive.
 - A second engine in Rust runs a helper model on the CPU.
 
-Measured on one RTX 3090 with a slimmed Qwen3.6 35B that fits on the card completely: **373 tokens a second** on average
-over eight topics. The ordinary Q4 file, which does not fit completely, was measured at 209 over eight topics. Your numbers
-depend on card, model and what else uses the GPU.
+In the source since 0.10.0: up to four agents share one pass, and free places in it check guesses. Qwen4 35B runs as a slower model that got more of our test
+questions right (154 of 177, against 140 for Qwen3.6). Your numbers depend on card, model and what else uses the GPU.
 
 #### Agents
 - One head agent with a crew: front-end and back-end coders, researcher, reviewer and two doctors that repair proved faults.
@@ -86,6 +117,7 @@ depend on card, model and what else uses the GPU.
 
 #### Memory
 - Kept on your PC (SQLite): where each memory came from, versions, corrections, forgetting, export and daily backups.
+- "Forget" takes a memory out of every search and answer. Its words can still be in old versions, logs and backups.
 - Belongs to Duet, not to the model: changing models loses nothing. Can be synced between your own installations.
 
 #### Other models as helpers
@@ -107,7 +139,7 @@ depend on card, model and what else uses the GPU.
 - A Rust window instead of Electron, and a 3D station view.
 
 ### Known limits
-- Linux support is written, but the full app has not been run on a Linux PC yet.
+- Linux is in beta: run on one PC so far (CachyOS, RTX 3090). [Download](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.1) · [guide](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/LINUX.md).
 - Gemini, Claude and Grok need their programs installed and signed in.
 - The bundled README and some documents still describe older builds in places. This page is current.
 - Not signed, no installer and no automatic updates.
