@@ -32,7 +32,7 @@ Same card, same evening, same model file (slim Qwen3.6 35B), same jobs; the bett
 | Finds *every* needed chat in the first 5 / first 10 | 83.0 % / 92.3 % |
 | Looks up one of 10,000 memories | 1.2 ms |
 
-These speeds are from the current source on Linux. The downloads are older builds. All tables, the weak spots and how to repeat the tests:
+These speeds were measured on Linux, with the source of 0.10.1 beta 2 before its last bug fixes; the fixes cost no speed we could measure. All tables, the weak spots and how to repeat the tests:
 [Benchmarks](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/BENCHMARKS.md).
 
 ## How the Matrix and the memory work
@@ -58,15 +58,15 @@ Step by step, with pictures of the flow: [How it works](https://github.com/hyper
 The full comparison, with sources: [Comparison](https://github.com/hyperdrive13/duet-releases/blob/matrix-grid/docs/COMPARISON.md).
 
 ## Start
-**Windows (0.10.0).**
-1. Download `Duet-Matrix-Grid-0.10.0-Windows-x64.zip`, check it against `SHA256SUMS.txt`, unzip it to a folder of its own.
+**Windows.** Newest: [beta 0.10.1-beta.2](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2). Before that: [0.10.0](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.0-grid).
+1. Download the `Windows-x64.zip`, check it against `SHA256SUMS.txt`, unzip it to a folder of its own.
 2. Start `Duet Matrix Grid.exe`. Windows may warn you, because the program is not signed.
 3. Choose a model in **Models**. **No model is included**, and none is loaded without you.
 
 Needs Windows 10/11 x64 with WebView2 (part of Windows 11). For the GPU engine: an NVIDIA card with a current driver, and
-Python 3.12 with NumPy. Node.js is included.
+Python 3.12 with NumPy. Node.js is included; the beta brings Python and NumPy, too.
 
-**Linux (beta 0.10.1).** From the [releases](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.1), or the source of this branch: `scripts/linux.sh check`, `setup`,
+**Linux.** From the same [beta](https://github.com/hyperdrive13/duet-releases/releases/tag/v0.10.1-grid-beta.2), or the source of this branch: `scripts/linux.sh check`, `setup`,
 `run`. See [docs/LINUX.md](docs/LINUX.md).
 
 ## What is in it
@@ -82,7 +82,7 @@ Python 3.12 with NumPy. Node.js is included.
 - Checks the model parts it holds in RAM and repairs damaged ones from the drive.
 - A second engine in Rust runs a helper model on the CPU.
 
-In the source since 0.10.0: up to four agents share one pass, and free places in it check guesses. Qwen4 35B runs as a slower model that got more of our test
+Since 0.10.0 (in the beta): up to four agents share one pass, and free places in it check guesses. Qwen4 35B runs as a slower model that got more of our test
 questions right (154 of 177, against 140 for Qwen3.6). Your numbers depend on card, model and what else uses the GPU.
 
 ### Agents

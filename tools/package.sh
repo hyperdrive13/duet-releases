@@ -67,6 +67,7 @@ P
 
 echo "== Linux package"
 L="$W/$N-Linux-x64"; cp -r "$W/src" "$L"; find "$L" \( -name '*.dll' -o -name '*.ps1' \) -delete; rm -rf "$L/START-WINDOWS.bat" "$L/docs/images" "$L/scripts/windows-readme.txt"
+for f in start.sh scripts/linux.sh; do [ -x "$L/$f" ] || { echo "$f may not be run: git update-index --chmod=+x" >&2; exit 1; }; done
 tar -C "$W" --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -cf - "$N-Linux-x64" | gzip -9n > "$OUT/$N-Linux-x64.tar.gz"
 
 if grep -rIlE "(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{30}|sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{20}|hf_[A-Za-z0-9]{30}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY)" "$W/src" --exclude=package.sh --exclude=sandbox-gate.test.mjs; then echo "a file above looks like it holds a key: not finished" >&2; rm -f "$OUT/$N"-*; exit 1; fi
