@@ -38,9 +38,9 @@ class NoSpec:
 
 class Spec:
     def __init__(self, E):
-        self.E, self.ok, self.pend, self.src, self.kmax = E, False, [], 0, 3
+        self.E, self.ok, self.pend, self.src, self.kmax, self.crew = E, False, [], 0, 3, None
         e = E
-        if not (e.has_mtp and e.family == "q35" and e.nslots == 1 and os.environ.get("DUET_SPEC2", "1") != "0" and getattr(e, "hc", 0) == 0):
+        if not (e.has_mtp and e.family == "q35" and os.environ.get("DUET_SPEC2", "1") != "0" and getattr(e, "hc", 0) == 0):
             return
         t = e.output
         if t.type not in QQ or e.eh.type not in QQ or not e.Mh.full or not all(e._rows_ok(y, 1) for y in e.L + [e.Mh]) or e.tok_embd.type not in (0, 1, 30, 8, 12, 13, 14):
@@ -52,7 +52,7 @@ class Spec:
         self.CV, self.CI = f(4 * 128 * e.KMAXC), cu.malloc(4 * 4 * 128 * e.KMAXC)
         self.HV, self.HI = cu.host_alloc(4 * 4 * 128 * e.KMAXC), cu.host_alloc(4 * 4 * 128 * e.KMAXC)
         # the short list and its rows of the output matrix, next to each other
-        n = int(os.environ.get("DUET_DRAFT_LIST", "65536") or 0)
+        n = int(os.environ.get("DUET_DRAFT_LIST", "16384") or 0)
         self.n = min(e.n_vocab, n if n > 0 else e.n_vocab)
         self.rb = t.rb
         self.used, self.new, self.unsaved = np.zeros(e.n_vocab, np.int64), 0, 0
@@ -108,10 +108,12 @@ class Spec:
     # ------------------------------------------------------------------------------------------------ leaving the fast lane
     def forget(self):
         self.pend, self.src = [], 0
+        if self.crew: self.crew.forget(self.E.slot)
 
-    def settle(self):
+    def settle(self, crew=True):
         """Everything where the rest of the engine expects it: recurrent state home, draft cache complete."""
         e = self.E
+        if crew and self.crew: self.crew.leave()
         if self.src:
             a, b = e.sp_list[self.src - 1]
             cu.dtod(e.ssm, a, 4 * e.ssm_n, stream=e.d.stream); cu.dtod(e.convst, b, 4 * e.conv_n, stream=e.d.stream)
@@ -148,12 +150,12 @@ class Spec:
             e.mmn(y.k, e.WQ, e.WD, BB[1], big, R); e.mmn(y.v, e.WQ, e.WD, BB[2], big, R)
             if not keys_only:
                 e.mmn(y.q, e.WQ + j * ne, e.WD + 4 * j * (ne // 32), BB[0] + 4 * j * big, big, 1)
-        e.L_("k_win_qkv", (H + nkv, R), 256, [U(BB[0]), U(BB[1]), U(BB[2]), big, U(y.qn.dev), U(y.kn.dev), U(e.RQ), U(e.RG), U(e.kc + off), U(e.vc + off), H, nkv, hd, e.rot, e.theta, U(dpos), e.eps])
+        e.L_("k_win_qkv", (H + nkv, R), 256, [U(BB[0]), U(BB[1]), U(BB[2]), big, U(y.qn.dev), U(y.kn.dev), U(e.RQ), U(e.RG), U(e.kc + off), U(e.vc + off), H, nkv, hd, e.rot, e.theta, U(dpos), e.eps, U(0), U(0)])
         if keys_only:
             return
         x = e.MYB + 4 * j * ne
         ch, ns = e.attn_shape()
-        e.L_(e.attn_kernel(gq, ch, 1), (nkv, ns), 256, [U(e.RQ + 4 * j * H * hd), U(e.kc + off), U(e.vc + off), U(e.rows_po), U(e.rows_ml), nkv, ns, 1.0 / hd ** 0.5, U(dpos + 4 * j)])
+        e.L_(e.attn_kernel(gq, ch, 1), (nkv, ns), 256, [U(e.RQ + 4 * j * H * hd), U(e.kc + off), U(e.vc + off), U(e.rows_po), U(e.rows_ml), nkv, ns, 1.0 / hd ** 0.5, U(dpos + 4 * j)] + e.attn_own())
         e.L_(e.attn_kernel(), (H, 1), hd, [U(e.rows_po), U(e.rows_ml), U(e.RG + 4 * j * H * hd), ns, gq, H, hd, U(dpos + 4 * j), ch, 1, U(e.WQ), U(e.WD)])
         e.mmn(y.o, e.WQ, e.WD, x, ne, 1, acc=True)
         e._ablate(e.n_layer, 1, x, 1)
@@ -176,7 +178,7 @@ class Spec:
     def _check(self, R, key):
         """The model over R rows; every row's best candidates go to the host."""
         e, ne, V, M = self.E, self.E.n_embd, self.E.n_vocab, self.M
-        e.L_("k_hist_win", 1, 32, [U(e.d_hist), U(M), R])
+        e.L_("k_hist_win", 1, 32, [U(e.d_hist), U(M), U(M + 4 * POS), R])
         self._embed(TOK, e.XB, R)
         for y in e.L:
             e._layer_rows(y, y.idx, e.XB, R, M + 4 * POS, True, src=M + 4 * SRC)
@@ -286,6 +288,10 @@ class Spec:
         for j, t in enumerate(kept): out[j] = t
         return i + 1
 
+    def report(self):
+        """For the health page: milliseconds a pass with 1, 2, 3 guesses, and how often each guess is right after the one before."""
+        return {"pass_ms": {k: round(1e3 * v, 2) for k, v in self.sec.items() if v}, "right": [round(r, 2) for r in self.right], "passes": self.step}
+
     def _cost(self, k):
         """Seconds a token: copying as measured; guessing from the cost of a pass and how often each guess is right."""
         if k == "copy":
@@ -300,6 +306,7 @@ class Spec:
         """Picks how to guess (the way that has been cheapest a token on this text) and does one pass."""
         e = self.E
         self.step += 1
+        if self.crew: self.crew.leave()
         ks = [k for k in ([e.mtp_k_fixed] if e.mtp_k_fixed else [1, 2, 3]) if k <= self.kmax] or [1]
         known = {k: self._cost(k) for k in ks}
         k = next((k for k in ks if known[k] is None), None)

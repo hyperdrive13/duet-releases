@@ -952,7 +952,7 @@ template <int T, int NR> __global__ void __launch_bounds__(256) k_mmvq_n(const u
   }
 }
 // window history: hist[pos_j] = tok_j for j < R (meta: toks at 0.., positions at 4..)
-extern "C" __global__ void k_hist_win(int* hist, const int* meta, int R) { int j = threadIdx.x; if (j < R) hist[meta[4 + j]] = meta[j]; }
+extern "C" __global__ void k_hist_win(int* hist, const int* tok, const int* pos, int R) { int j = threadIdx.x; if (j < R) hist[pos[j]] = tok[j]; }
 // parallel slots: one row's token into its slot's history (token and position read from the device)
 extern "C" __global__ void k_hist_at(int* hist, const int* tok, const int* pos) { hist[*pos] = *tok; }
 // ---- Gated DeltaNet step, split: grid (value heads, dv/64), 256 threads = 64 value channels x 4 parts of the key width.
@@ -2315,8 +2315,9 @@ extern "C" __global__ void __launch_bounds__(1024) k_rms_q8_rows(const float* x0
 }
 // ---- attention prologue: grid (heads + KV heads, R), 256 threads = one head's 256 channels.
 // Query heads: gate split off, RMS norm, partial rope. KV heads: K normed and rotated, K and V into the cache.
+// sl (or 0): the conversation of each row, whose cache starts ks bytes further on for each one.
 extern "C" __global__ void __launch_bounds__(256) k_win_qkv(const float* qg, const float* kk, const float* vv, int xs, const float* qn, const float* kn,
-    float* q, float* g, kvt* kc, kvt* vc, int H, int nkv, int hd, int rd, float theta, const int* dpos, float eps) {
+    float* q, float* g, kvt* kc, kvt* vc, int H, int nkv, int hd, int rd, float theta, const int* dpos, float eps, const int* sl, size_t ks) {
   __shared__ float sv[256];
   int h = blockIdx.x, r = blockIdx.y, i = threadIdx.x, pos = dpos[r], kh = h - H;
   bool isq = h < H;
@@ -2333,6 +2334,7 @@ extern "C" __global__ void __launch_bounds__(256) k_win_qkv(const float* qg, con
     v = i < half ? sv[i] * c - sv[i + half] * s : sv[i - half] * s + sv[i] * c;
   }
   if (isq) { size_t o = ((size_t)r * H + h) * hd + i; q[o] = v; g[o] = src[hd + i]; return; }
+  if (sl) { kc = (kvt*)((char*)kc + (size_t)sl[r] * ks); vc = (kvt*)((char*)vc + (size_t)sl[r] * ks); }
   size_t row = (size_t)pos * nkv + kh;
   float u = vv[(size_t)r * xs + (size_t)kh * hd + i];
 #if DUET_KV8
@@ -2460,9 +2462,10 @@ extern "C" __global__ void k_attn_win_merge(const float* po, const float* pml, c
   if (!(d & 31)) d8[(size_t)r * (n >> 5) + (c >> 5)] = dd;
 }
 // ---- k_conv for R rows in order; the taps after row b (b < R-1) also go to snapshot b
-extern "C" __global__ void k_conv_win(const float* x, int xs, float* st, const float* w, float* y, int C, int K, int R, float* s0, float* s1, float* s2, const int* src) {
-  int c = blockIdx.x * blockDim.x + threadIdx.x;
+extern "C" __global__ void k_conv_win(const float* x, int xs, float* st, const float* w, float* y, int C, int K, int R, float* s0, float* s1, float* s2, const int* src, const int* sl, size_t cs) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x, z = blockIdx.z * R;     // z: first row of this conversation (sl set)
   if (c >= C || K > 8) return;
+  if (sl) { x += (size_t)z * xs; y += (size_t)z * C; st += (size_t)sl[z] * cs; if (blockIdx.z) { s0 = s1; if (src) src++; } }   // two conversations, two rows each: a snapshot and a src each
   float tap[8], wc[8];
   for (int k = 0; k < K; k++) wc[k] = w[(size_t)c * K + k];
   int from = src ? *src : 0;
@@ -2481,10 +2484,11 @@ extern "C" __global__ void k_conv_win(const float* x, int xs, float* st, const f
 }
 // ---- k_delta_seq with the state after row b (b < R-1) also written to snapshot b: read once, no copies in VRAM
 template <int DK> __global__ void __launch_bounds__(256) k_delta_win(const float* qkv, int C, const float* braw, const float* araw, int bs,
-    const float* A, const float* dtb, float* S_all, float* oraw, int nvh, int nkh, int dv, int kmap, int R, float* s0, float* s1, float* s2, const int* src) {
+    const float* A, const float* dtb, float* S_all, float* oraw, int nvh, int nkh, int dv, int kmap, int R, float* s0, float* s1, float* s2, const int* src, const int* sl, size_t ss) {
   __shared__ float qs[DK], ks[DK], red[4][64];
   int h = blockIdx.x, tid = threadIdx.x, jc = tid & 63, part = tid >> 6, j = blockIdx.y * 64 + jc;
   int kh = kmap == 0 ? h / (nvh / nkh) : h % nkh;
+  if (sl) { size_t z = (size_t)blockIdx.z * R; qkv += z * C; braw += z * bs; araw += z * bs; oraw += z * nvh * dv; S_all += (size_t)sl[z] * ss; if (blockIdx.z) { s0 = s1; if (src) src++; } }
   constexpr int P = DK / 4;
   int i0 = part * P;
   size_t at = (size_t)h * DK * dv;
@@ -3008,8 +3012,13 @@ template <int N, int O> struct AwFold { static __device__ __forceinline__ float 
   }
 } };
 template <int NP> __device__ __forceinline__ float aw_fold(const float* a, int lane) { return AwFold<NP, 16>::go(a, lane); }template <int GQ, int CH, int NR> __global__ void __launch_bounds__(256) k_attn_long(const float* q, const kvt* kc, const kvt* vc,
-    float* po, float* pml, int nkv, int nsplit, float scale, const int* dp) {
+    float* po, float* pml, int nkv, int nsplit, float scale, const int* dp, const int* sl, size_t ks) {
   constexpr int HD = 256, NQ = GQ * NR, NP = NQ <= 2 ? 2 : NQ <= 4 ? 4 : NQ <= 8 ? 8 : 16, LP = 32 / NP, KB = CH > 64 ? 8 : 4;
+  if (sl) {                                                                     // grid z: conversations, NR rows each
+    int z = blockIdx.z; size_t part = (size_t)z * nkv * nsplit * NQ;
+    kc = (const kvt*)((const char*)kc + (size_t)sl[z * NR] * ks); vc = (const kvt*)((const char*)vc + (size_t)sl[z * NR] * ks);
+    q += (size_t)z * nkv * NQ * HD; dp += z * NR; po += part * HD; pml += 2 * part;
+  }
   __shared__ float s[CH][NP], mm[8][NP], sum[NQ][HD], ll[8][NP];
   int kvh = blockIdx.x, sp = blockIdx.y, tid = threadIdx.x, w = tid >> 5, lane = tid & 31, me = lane / LP;     // me: the head this lane speaks for
   bool one = lane % LP == 0;
@@ -3096,6 +3105,10 @@ template <int NP> __device__ __forceinline__ float aw_fold(const float* a, int l
 // k_attn_win_merge, 8 parts in flight at a time instead of one after the other
 extern "C" __global__ void k_attn_long_merge(const float* po, const float* pml, const float* g, int nsplit, int gq, int H, int hd, const int* dp, int ch, int NR,
     signed char* q8, float* d8) {
+  if (blockIdx.z) {
+    size_t z = blockIdx.z, part = z * (H / gq) * nsplit * gq * NR, n = (size_t)H * hd;
+    po += part * hd; pml += 2 * part; g += z * NR * n; dp += z * NR; q8 += z * NR * n; d8 += z * NR * (n >> 5);
+  }
   int head = blockIdx.x, r = blockIdx.y, kvh = head / gq, h = r * gq + head % gq, d = threadIdx.x, NQ = gq * NR, n = H * hd;
   int used = min((*dp + NR - 1 + ch) / ch, nsplit);
   const float* P = po + (((size_t)kvh * nsplit) * NQ + h) * hd + d; const float2* W = (const float2*)pml + ((size_t)kvh * nsplit) * NQ + h;

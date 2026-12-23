@@ -195,6 +195,11 @@ export const changesOf = (task) => {
   for (const r of undo.value.items) if (r.task === task && !r.undone) first.set(r.path, r);      // newest first: the oldest copy stays
   return [...first.values()].map((r) => { const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } }; return { path: r.path, line: changedLine(r.copy ? read(r.copy) : '', read(r.path)) }; });
 };
+/* The text a file had before this task first touched it ('' for a new file). */
+export const textBefore = (task, p) => {
+  const r = undo.value.items.filter((x) => x.task === task && !x.undone && x.path === p).at(-1);
+  try { return r?.copy ? fs.readFileSync(r.copy, 'utf8') : ''; } catch { return ''; }
+};
 export const undoList = (n = 20, task = '') => undo.value.items.filter((r) => !task || r.task === task).slice(0, n);
 
 /* Puts files back as they were: one change by id, or everything a task changed. What is there now is kept too. */

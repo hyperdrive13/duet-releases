@@ -1,0 +1,127 @@
+# Duet's own rules for check_code (Semgrep syntax). ERROR: wrong or unsafe as it stands, goes to a doctor without a
+# model having to find it. WARNING: worth a look. Every rule has a bad and a good line in test/checks.test.mjs.
+rules:
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: runs text as code; whoever supplies the text runs anything
+    patterns:
+      - pattern-either: [{pattern: 'eval($X)'}, {pattern: 'new Function(..., $X)'}]
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+  - id: js-shell-from-text
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: a shell command built from a value; a crafted value runs its own command. Use spawn or execFile with a list of arguments
+    patterns:
+      - pattern-either: [{pattern: "exec(`...${$X}...`, ...)"}, {pattern: "execSync(`...${$X}...`, ...)"}, {pattern: "$C.exec(`...${$X}...`, ...)"}, {pattern: "$C.execSync(`...${$X}...`, ...)"}, {pattern: 'exec("..." + $X, ...)'}, {pattern: 'execSync("..." + $X, ...)'}]
+      - pattern-not: "$DB.exec(`...`)"
+  # only where a value stands in the place of a value (after =, LIKE, a quote or VALUES (): joining fixed pieces is fine
+  - id: js-sql-from-text
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: a value is pasted into SQL; use ? placeholders and pass the value separately
+    patterns:
+      - pattern-either: [{pattern: "$DB.$M($S, ...)"}]
+      - metavariable-regex: {metavariable: $M, regex: ^(query|execute|run|all|get|prepare|raw)$}
+      - metavariable-regex: {metavariable: $S, regex: "(?is)^[`'\"]\\s*(select\\s.+?\\sfrom|insert\\s+into|update\\s.+?\\sset|delete\\s+from)\\s.*([=<>]|like|values\\s*\\()\\s*['\"]?(\\$\\{|\\s*['\"]\\s*\\+).*"}
+  - id: js-html-from-input
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: input goes into the page as HTML and can carry a script; use textContent or escape it
+    pattern-either:
+      - pattern: $E.innerHTML = $I.value
+      - pattern: $E.innerHTML = location.$P
+      - pattern: $E.innerHTML = $R.data
+      - pattern: $E.innerHTML = $R.message
+      - pattern: document.write($X)
+  - id: js-assign-in-condition
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: one = in a condition sets the value instead of comparing it
+    patterns:
+      - pattern: "if ($X = $N) { ... }"
+      - metavariable-regex: {metavariable: $N, regex: "^(['\"].*|[0-9.]+|true|false|null|undefined)$"}
+    paths: {exclude: ["*.min.js"]}
+  - id: js-compare-nan
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: nothing equals NaN, this is always the same answer; use Number.isNaN
+    pattern-either: [{pattern: '$X === NaN'}, {pattern: '$X == NaN'}, {pattern: '$X !== NaN'}, {pattern: '$X != NaN'}]
+  - id: js-async-foreach
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: forEach does not wait for an async function; use for ... of, or Promise.all with map
+    patterns:
+      - pattern: $A.forEach($F)
+      - metavariable-regex: {metavariable: $F, regex: ^async\b}
+  - id: js-weak-random-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Math.random can be guessed; use crypto.randomBytes or crypto.randomUUID for this
+    patterns:
+      - pattern-either: [{pattern: 'const $V = <... Math.random() ...>'}, {pattern: 'let $V = <... Math.random() ...>'}, {pattern: '$V = <... Math.random() ...>'}]
+      - metavariable-regex: {metavariable: $V, regex: "(?i).*(token|secret|password|apikey|otp).*"}
+  - id: py-eval
+    languages: [python]
+    severity: ERROR
+    message: runs text as code; use ast.literal_eval or json.loads for data
+    patterns:
+      - pattern-either: [{pattern: 'eval($X, ...)'}, {pattern: 'exec($X, ...)'}]
+      - pattern-not: eval("...", ...)
+      - pattern-not: exec("...", ...)
+  - id: py-shell-from-text
+    languages: [python]
+    severity: ERROR
+    message: a shell command built from a value; pass a list and leave shell=True out
+    pattern-either:
+      - pattern: subprocess.$F(f"...{$X}...", ..., shell=True, ...)
+      - pattern: subprocess.$F("..." + $X, ..., shell=True, ...)
+      - pattern: os.system(f"...{$X}...")
+      - pattern: os.system("..." + $X)
+  - id: py-sql-from-text
+    languages: [python]
+    severity: ERROR
+    message: a value is pasted into SQL; use placeholders and pass the values as the second argument
+    pattern-either:
+      - pattern: $C.execute(f"...{$X}...", ...)
+      - pattern: $C.execute("..." + $X, ...)
+      - pattern: $C.execute("..." % $X, ...)
+      - pattern: $C.execute("...".format(...), ...)
+  - id: py-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: loading this data can run code hidden in it; use yaml.safe_load, or json instead of pickle
+    pattern-either: [{pattern: 'yaml.load($X)'}, {pattern: "yaml.load($X, Loader=yaml.Loader)"}, {pattern: 'pickle.loads($X)'}]
+  - id: py-mutable-default
+    languages: [python]
+    severity: ERROR
+    message: this list or dict is made once and shared by every call; use None and make it inside
+    pattern-either: [{pattern: "def $F(..., $A=[], ...): ..."}, {pattern: "def $F(..., $A={}, ...): ..."}]
+  - id: py-bare-except-pass
+    languages: [python]
+    severity: WARNING
+    message: hides every error, even Ctrl+C; name the exception that is expected
+    pattern: |
+      try: ...
+      except: pass
+  - id: py-is-literal
+    languages: [python]
+    severity: ERROR
+    message: is compares identity, not value; use ==
+    pattern-either: [{pattern: '$X is "..."'}, {pattern: '$X is not "..."'}]
+  - id: py-no-timeout
+    languages: [python]
+    severity: WARNING
+    message: without timeout this can hang for ever
+    patterns: [{pattern: 'requests.$M(...)'}, {pattern-not: "requests.$M(..., timeout=$T, ...)"}, {metavariable-regex: {metavariable: $M, regex: ^(get|post|put|patch|delete|head)$}}]
+  - id: tls-check-off
+    languages: [python, javascript, typescript]
+    severity: ERROR
+    message: the certificate is not checked, so anyone in between can read and change it
+    pattern-either: [{pattern-regex: "verify\\s*=\\s*False"}, {pattern-regex: "rejectUnauthorized\\s*:\\s*false"}]
+  - id: secret-in-code
+    languages: [generic]
+    severity: ERROR
+    message: a key or password stands in the file; keep it in an environment variable or the vault
+    pattern-regex: "(sk-[A-Za-z0-9_-]{20,}|gh[pous]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"

@@ -1,7 +1,7 @@
 /* SERAVEX's measuring and control tools: system status, a fixed engine benchmark, engine settings with a reload,
    compute nodes (list, load a model remotely), and the journal. */
 import { spawn } from 'node:child_process';
-import { audit } from './core.js';
+import { audit, MIN_VRAM_RESERVE } from './core.js';
 import { hostStatus, loadModel } from './host.js';
 import { saveSettings, settings as mindSettings } from './mind.js';
 import { nodeLinks, resolvePeer } from './network.js';
@@ -93,7 +93,7 @@ export async function engineTune(settingsJson) {
   try { patch = settingsJson ? JSON.parse(settingsJson) : {}; } catch { return { isError: true, content: 'settings must be a JSON object, e.g. {"core_chunk": 1024}' }; }
   const bad = Object.keys(patch).filter((k) => !TUNABLE.test(k));
   if (bad.length) return { isError: true, content: `not tunable here: ${bad.join(', ')} · allowed: core_*, vram_reserve_gb, gpu_limit_pct, node_offload` };
-  if (patch.vram_reserve_gb !== undefined && !(Number(patch.vram_reserve_gb) >= 2.5)) return { isError: true, content: 'vram_reserve_gb must stay at 2.5 or more (the owner\'s rule: below it Windows starts moving VRAM to RAM and everything crawls)' };
+  if (patch.vram_reserve_gb !== undefined && !(Number(patch.vram_reserve_gb) >= MIN_VRAM_RESERVE)) return { isError: true, content: `vram_reserve_gb must stay at ${MIN_VRAM_RESERVE} or more (the owner's rule: below it the desktop and games run out of card memory and everything crawls)` };
   const before = Object.fromEntries(Object.keys(patch).map((k) => [k, mindSettings()[k]]));
   if (Object.keys(patch).length) saveSettings(patch);
   audit('seravex', 'engine tune', JSON.stringify(patch));

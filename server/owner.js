@@ -16,8 +16,11 @@ export const ownerProof = () => Boolean(token);
 const shows = (req) => { const h = Buffer.from(String(req.headers['x-duet-owner'] || '')); return h.length === token.length && timingSafeEqual(h, token); };
 
 /* Null when this caller may decide for the owner, else the answer to give. A paired phone has its own session (network.js). */
-export function ownerLock(req, { remote = false } = {}) {
-  if (remote) return null;
+export function ownerLock(req, { remote = false, session = null } = {}) {
+  if (remote) {
+    if (session?.kind === 'peer') return { status: 403, error: 'only the owner decides this: paired peers cannot change owner settings', owner: true };
+    return null;
+  }
   if (token) return shows(req) ? null : { status: 403, error: 'only the owner decides this: do it in the Duet window', owner: true };
   if (!hasPin()) return null;
   const pin = String(req.headers['x-duet-pin'] || '');
@@ -25,11 +28,11 @@ export function ownerLock(req, { remote = false } = {}) {
 }
 /* The routes that are the owner's as a whole. Two depend on what is asked and look for themselves (routes.js): the
    emergency stop (anybody may stop, only the owner lets go) and /api/mind (only the keys that protect). */
-const OWNERS = /^\/api\/(?:(?:lab|approvals|registry|spar|overseer|links|friends|network|peers|guard|market|governance|hazard|pin)(?:\/|$)|skills(?:\/(?!draft$)|$)|setup\/finish$|nodes\/.*\/address$)/;
+const OWNERS = /^\/api\/(?:(?:lab|approvals|registry|spar|overseer|links|friends|network|peers|guard|market|governance|hazard|pin|sandbox|seravex\/personality)(?:\/|$)|skills(?:\/(?!draft$)|$)|setup\/finish$|nodes\/.*\/address$)/;
 const ASKS_PIN = /^\/api\/(lab|overseer|hazard|pin)(\/|$)/;      // these read the PIN from their own form
 export function ownerGate(req, p, ctx = {}) {
   if (req.method === 'GET' || !OWNERS.test(p) || (!token && ASKS_PIN.test(p))) return null;
   return ownerLock(req, ctx);
 }
 /* The pairing code makes a phone, and a phone may decide: without the proof it is not shown. */
-export const hidesCode = (req, { remote = false } = {}) => Boolean(token && !remote && !shows(req));
+export const hidesCode = (req, { remote = false, session = null } = {}) => Boolean((remote && session?.kind === 'peer') || (token && !remote && !shows(req)));

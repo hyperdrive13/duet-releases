@@ -370,10 +370,20 @@ def dtod(dst: int, src: int, n: int, stream=None):
         ck(drv.cuMemcpyDtoDAsync_v2(u64(dst), u64(src), n, stream), "dtod async")
 
 
+_recording = False       # a graph is being captured: nothing may wait for the GPU until it ends
+_unwaited = False        # memory was cleared meanwhile: Graph.end() waits for it
+
+
 def memset0(p: int, n: int):
+    global _unwaited
     if n <= 0:
         return
+    # the call returns before the GPU is done; our streams are non-blocking and would write into it meanwhile, so wait
     ck(drv.cuMemsetD8_v2(u64(p), 0, n), "memset")
+    if _recording:
+        _unwaited = True
+    else:
+        ck(drv.cuCtxSynchronize(), "memset sync")
 
 
 def host_register(ptr: int, n: int) -> int:
@@ -495,11 +505,18 @@ class Graph:
         self.stream, self.exe = stream, None
 
     def begin(self):
+        global _recording
         ck(drv.cuStreamBeginCapture_v2(self.stream, 2), "capture")  # relaxed mode: memory may be made while capturing
+        _recording = True
 
     def end(self):
         g = vp()
+        global _recording, _unwaited
+        _recording = False
         ck(drv.cuStreamEndCapture(self.stream, C.byref(g)), "end capture")
+        if _unwaited:
+            _unwaited = False
+            ck(drv.cuCtxSynchronize(), "memset sync")
         e = vp()
         ck(drv.cuGraphInstantiateWithFlags(C.byref(e), g, 0), "instantiate")
         drv.cuGraphDestroy(g)

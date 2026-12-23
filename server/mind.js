@@ -91,7 +91,7 @@ async function helperOrBackground(source, prompt, max_tokens) {
       if (t && t.trim()) return { text: t, helper: true };
     } catch { /* no helper */ }
   }
-  const r = await complete({ background: true, source, params: { temperature: 0.2, max_tokens }, messages: [{ role: 'user', content: prompt }] });
+  const r = await complete({ background: true, source, params: { temperature: 0.2, max_tokens, think: false }, messages: [{ role: 'user', content: prompt }] });
   return { text: r.text, helper: false };
 }
 
@@ -144,7 +144,7 @@ export async function mobiusCycle(force = false) {
   if (eps.length < (force ? 1 : 4)) return out;
   consolidating = true;
   try {
-    const r = await complete({ background: true, source: 'main', params: { temperature: 0.1, max_tokens: 600 }, messages: [{ role: 'user', content:
+    const r = await complete({ background: true, source: 'main', params: { temperature: 0.1, max_tokens: 600, think: false }, messages: [{ role: 'user', content:
       `These are short records of past sessions with the owner. Write the durable knowledge they prove: facts about the owner, their projects, machines, preferences or decisions that will still be true later. One per line, at most 6 lines, each under 30 words, no numbering. Do not guess. If nothing durable, reply NONE.\n\n${eps.map((e) => '- ' + e.content).join('\n')}` }] });
     const lines = String(r.text || '').split('\n').map((x) => x.replace(/^[\s\-*\d.)]+/, '').trim()).filter((x) => x.length > 12 && x.length < 300 && !/^none/i.test(x)).slice(0, 6);
     const ids = [];

@@ -34,7 +34,7 @@ export function mountHud(api) {
     el.querySelector('#rxFx').textContent = next;
   };
   const ring = el.querySelector('.rx-val');
-  let busyUntil = 0;
+  let busyUntil = 0, shown = null;
   const tick = async () => {
     if (document.hidden) return;
     try {
@@ -42,7 +42,8 @@ export function mountHud(api) {
       const ready = t.state === 'ready';
       el.dataset.state = t.state || 'idle';
       const last = t.core?.last;
-      const tps = last?.decode_tps ?? 0;
+      if (last && (last.out_tokens ?? 99) >= 16) shown = last.decode_tps;          // a reply of a few words says nothing about the speed
+      const tps = shown ?? last?.decode_tps ?? 0;
       el.querySelector('#rxTps').textContent = ready && last ? String(Math.round(tps)) : (ready ? '0' : t.state === 'loading' ? '…' : 'off');
       el.querySelector('#rxPp').textContent = last ? `${Math.round(last.prompt_tps)}/s` : '—';
       el.querySelector('#rxAcc').textContent = last?.draft_accept != null ? `${Math.round(last.draft_accept * 100)}%` : '—';

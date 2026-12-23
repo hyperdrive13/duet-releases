@@ -3,7 +3,8 @@
 //! UI in the system WebView2 in a frameless window. Window buttons and dragging come through a tiny IPC; outside links
 //! open in the default browser; closing asks the server to stop its children first. Data: "<drive>:\Duet Matrix Grid
 //! Data" next to the install (DUET_GRID_DATA overrides), the same folder the Electron build used.
-#![windows_subsystem = "windows"]
+//! Linux: the same window on WebKitGTK (`scripts/linux.sh app`); data as in server/platform.js (DUET_DATA, else XDG).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -41,10 +42,11 @@ mod win {
 }
 
 const TITLE: &str = "Duet Matrix Grid";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug)]
-enum Ev { Ipc(String), Restarted, ServerDied(i32) }
+enum Ev { Ipc(String), Restarted, ServerDied(i32), #[cfg(not(windows))] Show }
 
 fn app_dir() -> PathBuf {
     if let Ok(d) = std::env::var("DUET_APP_DIR") { return PathBuf::from(d); }
@@ -57,9 +59,20 @@ fn app_dir() -> PathBuf {
 }
 fn node_exe(base: &Path) -> PathBuf {
     if let Ok(n) = std::env::var("DUET_NODE") { return PathBuf::from(n); }
-    for c in [base.join("node").join("node.exe"), base.join("..").join("node").join("node.exe")] { if c.exists() { return c; } }
+    let n = if cfg!(windows) { "node.exe" } else { "node" };
+    for c in [base.join("node").join(n), base.join("..").join("node").join(n)] { if c.exists() { return c; } }
     PathBuf::from("node")
 }
+/// The folder the server keeps its files in, and the folder of the window's own log.
+#[cfg(not(windows))]
+fn data_dir(_: &Path) -> PathBuf {
+    if let Some(d) = std::env::var_os("DUET_DATA").filter(|d| !d.is_empty()) { return PathBuf::from(d); }
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|d| d.is_absolute());
+    xdg.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into())).join(".local").join("share")).join("duet-matrix").join("data")
+}
+#[cfg(windows)]
+fn data_dir(exe_dir: &Path) -> PathBuf { data_root(exe_dir).join("data") }
+#[cfg(windows)]
 fn data_root(exe_dir: &Path) -> PathBuf {
     if let Ok(d) = std::env::var("DUET_GRID_DATA") { return PathBuf::from(d); }
     let root = exe_dir.ancestors().last().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("C:\\"));
@@ -91,7 +104,7 @@ fn start_server(app: &Path, node: &Path, port: u16, data: &Path, token: &str) ->
     use std::io::Write;
     let mut c = Command::new(node);
     c.arg(app.join("server").join("index.js")).arg("--owner-stdin").current_dir(app)
-        .env("PORT", port.to_string()).env("DUET_DATA", data.join("data")).env_remove("ELECTRON_RUN_AS_NODE")
+        .env("PORT", port.to_string()).env("DUET_DATA", data).env_remove("ELECTRON_RUN_AS_NODE")
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(CREATE_NO_WINDOW); }
     let mut child = c.spawn()?;
@@ -102,7 +115,7 @@ fn start_server(app: &Path, node: &Path, port: u16, data: &Path, token: &str) ->
 /// A change to Duet that was going in when the PC went off (server/lab.js): its watcher is gone with it, so it is started
 /// again. From a copy of its own file, which it deletes.
 fn resume_watcher(app: &Path, node: &Path, data: &Path) {
-    let watch = data.join("data").join("lab-watch.json");
+    let watch = data.join("lab-watch.json");
     if !watch.exists() { return; }
     let copy = std::env::temp_dir().join(format!("duet-lab-watch-{}.mjs", std::process::id()));
     if std::fs::copy(app.join("server").join("lab-watch.mjs"), &copy).is_err() { return; }
@@ -115,6 +128,19 @@ fn resume_watcher(app: &Path, node: &Path, data: &Path) {
 fn open_outside(url: &str) {
     if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) { return; }
     #[cfg(windows)] unsafe { win::ShellExecuteW(0, win::w("open").as_ptr(), win::w(url).as_ptr(), std::ptr::null(), std::ptr::null(), 1); }
+    #[cfg(not(windows))] if let Ok(mut c) = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
+}
+
+/// Linux: one window per user. The first start listens on a socket in the user's own runtime folder; a second start
+/// connects to it, which brings the first window to the front, and ends.
+#[cfg(not(windows))]
+fn only_window() -> Option<Option<std::os::unix::net::UnixListener>> {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| std::env::var("DUET_SHELL_NOLOCK").is_err()) else { return Some(None) };
+    let p = PathBuf::from(dir).join("duet-shell.sock");
+    if UnixStream::connect(&p).is_ok() { return None; }
+    let _ = std::fs::remove_file(&p);                     // left over from a window that did not end by itself
+    Some(UnixListener::bind(&p).ok())
 }
 
 const INIT_JS: &str = r#"
@@ -150,15 +176,16 @@ fn main() {
             return;
         }
     } }
+    #[cfg(not(windows))] let Some(first_window) = only_window() else { return };
     boot("past mutex");
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let app = app_dir();
     let node = node_exe(&exe_dir);
-    let data = data_root(&exe_dir);
-    let _ = std::fs::create_dir_all(data.join("data"));
+    let data = data_dir(&exe_dir);
+    let _ = std::fs::create_dir_all(&data);
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(if port_free(4173) { 4173 } else { free_port() });
 
-    let log = |m: &str| { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data.join("shell.log")) { let _ = writeln!(f, "{m}"); } };
+    let log = |m: &str| { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data.parent().unwrap_or(&data).join("shell.log")) { let _ = writeln!(f, "{m}"); } };
     log(&format!("start: app={} node={} port={port}", app.display(), node.display()));
     let token = match owner_token() { Ok(t) => t, Err(e) => { log(&format!("no owner token: {e}")); return; } };
     resume_watcher(&app, &node, &data);
@@ -167,6 +194,11 @@ fn main() {
     let server: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(first.ok()));
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    #[cfg(not(windows))] if let Some(l) = first_window {
+        let proxy = proxy.clone();
+        std::thread::spawn(move || for c in l.incoming() { if c.is_ok() { let _ = proxy.send_event(Ev::Show); } });
+    }
 
     // watch the server: exit 75 = it asked to be restarted (self-evolution changed its own code)
     {
@@ -189,7 +221,7 @@ fn main() {
                     *g = None;
                     drop(g);
                     // it died with a change to itself: the watcher takes that out, then it is started here, with its token
-                    let lab = data.join("data");
+                    let lab = data.clone();
                     let (watch, result) = (lab.join("lab-watch.json"), lab.join("lab-result.json"));
                     if !tried && watch.exists() && !result.exists() {
                         tried = true;
@@ -216,7 +248,7 @@ fn main() {
     let origin = format!("http://127.0.0.1:{port}");
     let (o2, o3) = (origin.clone(), origin.clone());
     let p2 = proxy.clone();
-    let webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_url(format!("{origin}/"))
         .with_background_color((19, 18, 25, 255))
         .with_initialization_script(INIT_JS)
@@ -225,8 +257,13 @@ fn main() {
         .with_devtools(true)
         .with_ipc_handler(move |req| { let _ = p2.send_event(Ev::Ipc(req.body().clone())); })
         .with_navigation_handler(move |url| { if url.starts_with(&format!("{o2}/")) || url == o2 || url.starts_with("about:") || url.starts_with("data:") { true } else { open_outside(&url); false } })
-        .with_new_window_req_handler(move |url, _| { if !url.starts_with(&o3) { open_outside(&url); } wry::NewWindowResponse::Deny })
-        .build(&window).expect("webview");
+        .with_new_window_req_handler(move |url, _| { if !url.starts_with(&o3) { open_outside(&url); } wry::NewWindowResponse::Deny });
+    #[cfg(windows)] let webview = builder.build(&window).expect("webview");
+    #[cfg(not(windows))] let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().expect("window box")).expect("webview")
+    };
 
     let mut closing = false;
     event_loop.run(move |event, _, flow| {
@@ -240,6 +277,7 @@ fn main() {
                 "devtools" => webview.open_devtools(),
                 _ => {}
             },
+            #[cfg(not(windows))] Event::UserEvent(Ev::Show) => { window.set_minimized(false); window.set_focus(); }
             Event::UserEvent(Ev::Restarted) => { let _ = webview.reload(); }
             Event::UserEvent(Ev::ServerDied(code)) => {
                 let _ = webview.evaluate_script(&format!("document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:auto 20px 20px 20px;padding:14px;background:#2a1620;border:1px solid #ff4d5e;border-radius:10px;font:12px monospace;color:#ffd7dc;z-index:99\">local server stopped ({code}). Restart Duet Matrix.</div>')"));

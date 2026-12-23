@@ -1,5 +1,8 @@
 # Duet Matrix × SERAVEX — phase roadmap and status
 
+> **Kept for the record, 17 December 2026.** This describes an early build. Many statements are no longer true: see the
+> [README](../README.md), [HOW-IT-WORKS.md](HOW-IT-WORKS.md) and [SYSTEM-MAP.md](SYSTEM-MAP.md) for today.
+
 Statuses: planned · in progress · implemented · tested · verified · production ready.
 Nothing below is marked verified without an executed test or a produced artifact.
 

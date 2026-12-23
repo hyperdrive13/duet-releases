@@ -29,7 +29,8 @@ export function render() {
 
 function libraryHTML() {
   if (!S.skills.length) return '<div class="empty">no skills yet · build one or install from the market</div>';
-  return `<div class="sk-grid">${S.skills.map((s) => `
+  // the collections of other people that nobody said yes to stay in the list above: thousands of cards make the page slow
+  return `<div class="sk-grid">${S.skills.filter((s) => !(s.from && s.news === 'waits for your yes')).map((s) => `
     <div class="sk-card ${s.enabled ? '' : 'off'}">
       <div class="sk-top"><b>${esc(s.name)}</b><span class="pill ${s.source === 'builtin' ? 'cyan' : s.source === 'mine' ? 'magenta' : s.source === 'imported' ? 'violet' : 'green'}">${s.source === 'builtin' ? 'BUILT IN' : s.source === 'mine' ? 'YOURS' : s.source === 'imported' ? 'FROM THIS PC' : 'INSTALLED'}</span></div>
       <div class="sk-desc" title="${esc(s.description || '')}">${esc(s.description || 'no description')}</div>
@@ -105,7 +106,36 @@ function paint() {
   const body = document.getElementById('skBody');
   if (!body || !S) return;
   $$('.sk-tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  body.innerHTML = tab === 'library' ? libraryHTML() : tab === 'build' ? buildHTML() : tab === 'recipes' ? recipesHTML() : tab === 'routines' ? routinesHTML() : marketHTML();
+  body.innerHTML = tab === 'library' ? waitingHTML() + libraryHTML() : tab === 'build' ? buildHTML() : tab === 'recipes' ? recipesHTML() : tab === 'routines' ? routinesHTML() : marketHTML();
+}
+
+const waiting = () => (S?.skills || []).filter((s) => s.news === 'waits for your yes');
+const waitingHTML = () => (waiting().length ? `<div class="panel" style="display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 14px;margin-bottom:12px"><span><b>${waiting().filter((s) => !s.from).length} skills made for you wait for your yes</b>${waiting().some((s) => s.from) ? `, and ${waiting().filter((s) => s.from).length} from other people's collections` : ''}. <span class="muted">Until then no agent uses them.</span></span><button class="btn cyan" data-yesall>READ THE LIST</button></div>` : '');
+function yesAll(ctx) {
+  const list = waiting(), own = list.filter((s) => !s.from), packs = new Map();
+  for (const s of list) if (s.from) packs.set(s.from, [...(packs.get(s.from) || []), s]);
+  const row = (s, on) => `<label class="check" style="display:flex;gap:8px;margin-bottom:8px"><input type="checkbox" data-yes="${esc(s.slug)}" ${on ? 'checked' : ''}/><span><b>${esc(s.name)}</b><br/><span class="muted" style="font-size:12px">${esc(s.description)}</span></span></label>`;
+  // what other people wrote starts unticked: a skill in use is read by the agents as an instruction
+  modal(`<div class="kicker">// SKILLS · YOUR YES</div><h2 style="margin-top:4px">${own.length ? `${own.length} skills made for you` : 'Skills from other people'}</h2>
+    <div style="max-height:55vh;overflow:auto;margin-top:8px">${own.map((s) => row(s, true)).join('')}
+    ${packs.size ? `<p class="muted" style="margin:14px 0 8px">From other people's collections · nothing here is ticked. Agents follow a skill they use, so tick only what you want.</p>` : ''}
+    ${[...packs].sort((a, b) => b[1].length - a[1].length).map(([from, l]) => `<details data-pack="${esc(from)}" style="margin-bottom:8px"><summary style="cursor:pointer;padding:6px 0"><b>${esc(from)}</b> <span class="muted">· ${l.length} skills</span></summary><div data-rows></div></details>`).join('')}</div>
+    <div class="m-actions"><span class="muted" id="yesN" style="margin-right:auto"></span><button class="btn ghost" data-close>Cancel</button><button class="btn cyan" id="yesGo">SWITCH ON THE TICKED ONES</button></div>`, {
+    onMount(card, close) {
+      const count = () => { const n = $$('[data-yes]', card).filter((x) => x.checked).length; $('#yesN', card).textContent = `${n} ticked`; $('#yesGo', card).disabled = !n; };
+      card.addEventListener('change', count); count();
+      // thousands of rows only when somebody opens the collection
+      for (const d of $$('[data-pack]', card)) d.addEventListener('toggle', () => { const box = $('[data-rows]', d); if (d.open && !box.firstChild) box.innerHTML = packs.get(d.dataset.pack).map((s) => row(s, false)).join(''); });
+      $('[data-close]', card).onclick = close;
+      $('#yesGo', card).onclick = async (e) => {
+        e.target.disabled = true; let n = 0;
+        // one after the other: the PIN is asked for once, and a wrong one stops here
+        try { for (const x of $$('[data-yes]', card).filter((x) => x.checked)) { await ctx.api.post(`/api/skills/${x.dataset.yes}`, { enabled: true, brief: true }); n++; } close(); toast(`${n} skills switched on`, { title: 'SKILLS' }); }
+        catch (err) { e.target.disabled = false; toast(`${n} switched on, then: ${err.message}`, { title: 'SKILLS', err: true }); }
+        load(ctx);
+      };
+    }
+  });
 }
 
 async function load(ctx) {
@@ -122,7 +152,7 @@ function recipeModal(ctx, r = {}) {
       <div class="field"><label>Crew member</label><select class="select" id="rPod"><option value="">any agent</option>${S.pods.map((p) => `<option ${r.pod === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
       <div class="field"><label>Bay</label><select class="select" id="rBay">${S.bays.filter((b) => b.kind === 'main' || b.ready).map((b) => `<option value="${esc(b.id)}" ${r.bay === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
     </div>
-    <div class="field" style="margin-top:8px"><label>Skills to load</label><div class="grid-2">${S.skills.map((s) => `<label class="check"><input type="checkbox" data-rsk="${esc(s.slug)}" ${(r.skills || []).includes(s.slug) ? 'checked' : ''}/><span><b>${esc(s.name)}</b></span></label>`).join('')}</div></div>
+    <div class="field" style="margin-top:8px"><label>Skills to load</label><div class="grid-2">${S.skills.filter((s) => s.enabled || (r.skills || []).includes(s.slug)).map((s) => `<label class="check"><input type="checkbox" data-rsk="${esc(s.slug)}" ${(r.skills || []).includes(s.slug) ? 'checked' : ''}/><span><b>${esc(s.name)}</b></span></label>`).join('')}</div></div>
     <div class="field" style="margin-top:8px"><label>Steps</label><textarea class="input" id="rSteps">${esc(r.steps || '')}</textarea></div>
     <div class="field" style="margin-top:8px"><label>Output · exactly what to deliver</label><textarea class="input" id="rOut">${esc(r.output || '')}</textarea></div>
     <div class="m-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn cyan" id="rSave">SAVE RECIPE</button></div>`, {
@@ -188,6 +218,7 @@ export function mount(el, ctx) {
     const b = e.target.closest('button');
     if (!b || !S) return;
     try {
+      if (b.dataset.yesall !== undefined) return yesAll(ctx);
       if (b.dataset.view) { const r = await ctx.api.get(`/api/skills/${b.dataset.view}`); modal(`<div class="kicker">// SKILL · ${esc(b.dataset.view)}</div><pre class="mono" style="white-space:pre-wrap;font-size:11.5px;max-height:60vh;overflow:auto">${esc(r.text)}</pre><div class="m-actions"><button class="btn ghost" data-close>Close</button></div>`, { onMount(card, close) { $('[data-close]', card).onclick = close; } }); }
       if (b.dataset.edit) { const r = await ctx.api.get(`/api/skills/${b.dataset.edit}`); const p = parseSkill(r.text.replace(/\n\n\(Other files[\s\S]*$/, '')); tab = 'build'; paint(); $('#skBody').innerHTML = buildHTML({ ...p, slug: b.dataset.edit }); }
       if (b.dataset.toggle) { const s = S.skills.find((x) => x.slug === b.dataset.toggle); await ctx.api.post(`/api/skills/${s.slug}`, { enabled: !s.enabled }); load(ctx); }

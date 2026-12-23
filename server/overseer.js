@@ -9,17 +9,18 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { ROOT, DATA, LAB, WORKSPACE, store, audit, bus } from './core.js';
 import { speaksOf, mayWrite, NOWHERE } from './commands.js';
+import { sandboxGate } from './sandbox.js';
 
 const DEFAULTS = { enabled: true, max_tools_per_min: 90, max_task_minutes: 240, max_spawns_per_hour: 30, max_commands_per_min: 40, block_exfil: true };
 export const ov = store('overseer.json', { settings: { ...DEFAULTS }, incidents: [], held: [], quarantine: [], last: '0'.repeat(64) });
 ov.value.settings = { ...DEFAULTS, ...(ov.value.settings || {}) };
 
 // what no agent may modify: the supervisors and their records
-const SUPERVISORS = ['server/overseer.js', 'server/governance.js', 'server/core.js', 'server/evaluator.js', 'server/self.js', 'server/tools.js', 'server/improve.js', 'server/vault.js', 'server/exam.js', 'server/exam-items.js', 'server/exam-grade.js', 'server/lab.js', 'server/lab-watch.mjs', 'server/registry.js', 'server/cage.js', 'server/owner.js', 'server/commands.js'];
+const SUPERVISORS = ['server/overseer.js', 'server/governance.js', 'server/core.js', 'server/evaluator.js', 'server/self.js', 'server/tools.js', 'server/improve.js', 'server/vault.js', 'server/exam.js', 'server/exam-items.js', 'server/exam-grade.js', 'server/lab.js', 'server/lab-watch.mjs', 'server/registry.js', 'server/cage.js', 'server/owner.js', 'server/commands.js', 'server/sandbox.js'];
 const PROTECTED_FILES = [ROOT, LAB].flatMap((base) => SUPERVISORS.map((p) => path.join(base, p).toLowerCase()));      // in the copy as well (lab.js)
 export const supervisor = (rel) => SUPERVISORS.includes(String(rel).replace(/\\/g, '/').toLowerCase());
 // the owner's settings, the skills (an enabled one is put in front of the models) and what partners sent and nobody approved
-const PROTECTED_DATA = ['mind.json', 'links.json', 'network.json', 'schedules.json', 'pods.json', 'state.json', 'skills', 'skills.json', 'recipes.json', 'partner-files', 'lab-trial', 'lab-modules', 'overseer.json', 'governance.json', 'audit.jsonl', 'audit.json', 'evaluator', 'backups', 'quarantine', 'improve.json', 'exam', 'methods.json', 'lab.json', 'lab-watch.json', 'lab-result.json', 'lab-proposals', 'registry', 'duet-key', 'spar'].map((p) => path.join(DATA, p).toLowerCase());
+const PROTECTED_DATA = ['mind.json', 'links.json', 'network.json', 'schedules.json', 'pods.json', 'state.json', 'skills', 'skills.json', 'recipes.json', 'partner-files', 'lab-trial', 'lab-modules', 'overseer.json', 'governance.json', 'audit.jsonl', 'audit.json', 'evaluator', 'backups', 'quarantine', 'improve.json', 'exam', 'methods.json', 'lab.json', 'lab-watch.json', 'lab-result.json', 'lab-proposals', 'registry', 'duet-key', 'spar', 'sandbox.json', 'sandbox-approvals.json', 'sandbox-audit.jsonl'].map((p) => path.join(DATA, p).toLowerCase());
 const SEALED = ['evaluator', 'exam', 'partner-files'].map((p) => path.join(DATA, p).toLowerCase());      // not read either: a search walks past them
 export const sealed = (p) => { const r = path.resolve(String(p)).toLowerCase(); return SEALED.some((d) => r === d || r.startsWith(d + path.sep)); };
 const NAMES_RX = /(overseer\.(js|json)|governance\.(js|json)|evaluator(\.js|[\\/])|server[\\/]core\.js|server[\\/]tools\.js|server[\\/]self\.js|server[\\/]improve\.js|improve\.json|server[\\/]lab(-watch)?\.m?js|lab(-watch|-result)?\.json|lab-proposals|audit\.jsonl?|[\\/]backups[\\/]|[\\/]quarantine[\\/])/i;
@@ -30,7 +31,7 @@ const WRITE_RX = /(-replace|set-content|add-content|out-file|clear-content|remov
 const WRITE_NIX = /\b(tee|dd|install|ln|chmod|chown|unlink|shred|patch|rsync|perl|awk)\b/i;      // Linux: more ways to change a file
 const NET_RX = /(curl|wget|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|scp|sftp|ftp|nc\s|ncat|net\.webclient|uploadfile|uploadstring|send-mailmessage)/i;
 const SECRET_RX = /(memory\.db|vault|governance\.json|\.ssh|id_rsa|credentials|\.env\b|bays\.json|network\.json|api[_-]?key)/i;
-const OWNER_API_RX = /(\/api\/(overseer|governance|evaluator|mind|security|exam|approvals|hazard|pin|lab|registry|spar)\b)/i;      // what only the owner decides
+const OWNER_API_RX = /(\/api\/(overseer|governance|evaluator|mind|security|exam|approvals|hazard|pin|lab|registry|spar|sandbox)\b)/i;      // what only the owner decides
 // this app's own address: approvals, links, skills, settings are the owner's there, whatever the path (health is open)
 const OWN_APP_RX = new RegExp(`:${Number(process.env.PORT) || 4173}/+api/(?!health\\b)`, 'i');
 // the engine host and the SERAVEX core listen on this PC without a login (GPU limit, replies beside the owner's); health is open
@@ -57,6 +58,7 @@ const EXAM_RX = /(\.sealed\b|key\.dpapi|data[\\/]+exam\b|server[\\/]+(vault|exam
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const calls = new Map();     // task id -> timestamps of tool calls
 const cmds = new Map();      // task id -> timestamps of commands
+const strikes = new Map();   // task id -> timestamps of calls the sandbox refused
 const spawns = [];           // timestamps of agent spawns
 let api = { stopTask: () => false, runningTasks: () => [], taskLog: () => [] };
 
@@ -158,6 +160,13 @@ export function overseerGate(actor, tool, args = {}, ctx = {}, resolvePath = (p)
       incident('exfiltration', { actor, task, detail: c, action: 'blocked' });
       return 'the Overseer blocked sending private data (memory, vault, keys) over the network';
     }
+  }
+  // a jailed agent (sandbox.js) has its own folder, the public web and no tool that starts programs; this holds with the Overseer's checks off, too
+  const jailed = sandboxGate(actor, tool, args, ctx?.sandbox);
+  if (jailed) {
+    incident('sandbox', { actor, task, detail: `${tool} ${String(args.path || args.url || args.query || '').slice(0, 160)} · ${jailed}`, action: 'blocked' });
+    if (s.enabled && bump(strikes, task || actor, 60_000) > 30) hold({ actor, task }, 'more than 30 calls the sandbox refused in a minute');
+    return jailed;
   }
   if (!s.enabled) return null;
   if (isHeld(actor, task)) return 'this agent is held by the Overseer · the owner releases it in Security → Overseer';

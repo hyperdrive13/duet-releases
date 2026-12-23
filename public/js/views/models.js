@@ -175,7 +175,7 @@ export function render(ctx) {
           <div class="mono-sm" style="margin-top:12px;display:flex;gap:14px;flex-wrap:wrap">
             <span>TOKEN COUNTS · ${provider === 'sim' ? 'ESTIMATED' : provider === 'host' ? 'DMX/1 MEASURE' : '/tokenize'}</span>
             <span>STREAM · ${provider === 'host' ? 'DMX/1 FLOW' : provider === 'sim' ? 'SIMULATED' : 'ENGINE ADAPTER'}</span>
-            <span>CONTEXT · 32k</span>
+            <span>CONTEXT · ${Math.round((Number(ctx.state.settings?.ctx_size) || 32768) / 1024)}k</span>
           </div>
           <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:rgba(239,233,74,.04)">
             <div class="mono-sm" style="color:var(--yellow)">POLYSTRATA NOTE</div>

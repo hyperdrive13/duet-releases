@@ -10,7 +10,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { store, audit, knobs, ROOT, reserved } from './core.js';
+import { store, audit, knobs, ROOT, reserved, MIN_VRAM_RESERVE } from './core.js';
+export { MIN_VRAM_RESERVE };
 import { complete, streamChat, idleMs, localLoad } from './providers.js';
 import { hostStatus, loadModel } from './host.js';
 import { settings as mindSettings, saveSettings } from './mind.js';
@@ -33,7 +34,6 @@ export const KNOBS = {
   core_lookup: [true, false],
   core_expert_profile: [true, false]
 };
-export const MIN_VRAM_RESERVE = 2.5;
 
 const IM = store('improve.json', { tried: {}, pending: null, last: null, runs: 0, kept: 0 });
 const modelKey = (m) => String(m || '').split(/[\\/]/).pop();

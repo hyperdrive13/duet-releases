@@ -107,7 +107,7 @@ function statsHTML() {
   </div>
   <div class="stat violet">
     <div class="label">Context</div>
-    <div class="value" id="stCtx">0<small>/ 32k</small></div>
+    <div class="value" id="stCtx">0</div>
     <div class="spark" id="stCtxSpark">${sparkline([2, 3, 6, 8, 12, 18, 24, 27, 31, 35, 38, 42], 'var(--violet)')}</div>
     <div class="sub"><span>window used</span><span id="stTurns">0 turns</span></div>
   </div>
@@ -305,7 +305,7 @@ function updateStats(ctx) {
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
   set('stLat', avMs ? `${avMs}<small>ms</small>` : '—');
   set('stTps', `${s.tps || 0}<small>tok/s</small>`);
-  set('stCtx', `${fmtK(ctxTokens + s.context)}<small>/ 32k</small>`);
+  set('stCtx', `${fmtK(ctxTokens + s.context)}<small>/ ${fmtK(Number(ctx.state.settings?.ctx_size) || 32768)}</small>`);
   set('stRef', `${ref}<small>this run</small>`);
   set('stTurns', `${aiTurns.length} turns`);
   set('tokenEst', `${fmtK(tok)} tok`);

@@ -3,6 +3,7 @@
 import { knobs } from './core.js';
 import { scryptSync, randomBytes, timingSafeEqual, randomUUID } from 'node:crypto';
 import { store, audit, bus } from './core.js';
+import { humanGate, listPending, decideApproval, denyAllPending } from './sandbox.js';
 const PIN_TRIES = 5, PIN_REST = 15 * 60_000;
 
 export const gov = store('governance.json', {
@@ -43,7 +44,10 @@ export function riskOf(command) {
 const pending = new Map(); // id -> { id, actor, tool, detail, risk, at, resolve }
 
 export function listApprovals() {
-  return [...pending.values()].map(({ resolve, ...p }) => p);
+  const own = [...pending.values()].map(({ resolve, ...p }) => p);
+  // the sandbox's human gate waits in the same list, so the owner's usual approve and deny buttons see it (sandbox.js)
+  const sandbox = listPending().map((x) => ({ id: x.id, actor: x.agentId, tool: x.tool, detail: x.argsSummary, risk: x.risk, at: x.ts, sandbox: true, target: x.target, expiresAt: x.expiresAt }));
+  return [...own, ...sandbox];
 }
 
 export function requestApproval({ actor, tool, detail, risk, signal }) {
@@ -59,6 +63,7 @@ export function requestApproval({ actor, tool, detail, risk, signal }) {
 }
 
 export function decide(id, ok, why = '') {
+  if (String(id).startsWith('sa_')) return decideApproval(id, ok, 'owner', why);
   const p = pending.get(id);
   if (!p) return false;
   pending.delete(id);
@@ -72,10 +77,10 @@ export function decide(id, ok, why = '') {
   return true;
 }
 
-export function denyAll(why) { for (const id of [...pending.keys()]) decide(id, false, why); }
+export function denyAll(why) { for (const id of [...pending.keys()]) decide(id, false, why); denyAllPending(why); }
 
 const CAP = {
-  run_command: 'commands', finish_check: 'commands', write_file: 'writes', edit_file: 'writes', undo_files: 'writes', write_skill: 'writes', artifact: 'writes',
+  run_command: 'commands', finish_check: 'commands', write_file: 'writes', edit_file: 'writes', shrink_images: 'writes', undo_files: 'writes', write_skill: 'writes', artifact: 'writes',
   web_search: 'network', fetch_url: 'network', research: 'network', send_message: 'network', spawn_agent: 'spawning', crew_run: 'spawning',
   self_propose: 'self', self_snapshot: 'self', self_rollback: 'self', self_rebuild_engine: 'self', self_restart: 'self', run_admin: 'admin',
   engine_tune: 'self', node_load: 'self', summon_agent: 'spawning', spawn_clone: 'spawning',
@@ -85,7 +90,7 @@ const CAP = {
 
 /* Returns null when the call may run, or a reason string when it may not.
    May wait for the owner's approval. */
-export async function check(actor, tool, args, signal) {
+export async function check(actor, tool, args, signal, ctx) {
   const g = gov.value;
   if (g.estop) return 'emergency stop is on · resume the crew in Security';
   const cap = CAP[tool];
@@ -94,6 +99,9 @@ export async function check(actor, tool, args, signal) {
   if (cap === 'network' && knobs.settings.internet === false) return 'internet access is off (Matrix · Agents · Internet access)';
   if ((cap === 'self') && knobs.settings.self_modify === false) return 'self-evolution is off (Matrix · Agents · Self-evolution)';
   if (cap === 'admin' && knobs.settings.admin_tools === false) return 'admin commands are off (Matrix · Agents · Admin commands)';
+  // the sandbox's human gate comes before anything that could say yes by itself: allowedEverywhere and Hazard mode do not skip it (sandbox.js)
+  const humanNo = await humanGate(actor, tool, args || {}, signal, ctx?.sandbox);
+  if (humanNo) return humanNo;
   const detail = tool === 'run_command' ? String(args.command || '') : tool.includes('file') || tool === 'artifact' ? String(args.path || args.name || '') : JSON.stringify(args).slice(0, 200);
   const risk = tool === 'run_command' ? riskOf(String(args.command || '')) : null;
   // Only where the owner switched it on (off in a new install): models are allowed everywhere for admin changes, software installs,

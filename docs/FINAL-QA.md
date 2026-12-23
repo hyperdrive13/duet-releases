@@ -1,5 +1,8 @@
 # Final build QA — 2026-12-17
 
+> **Kept for the record, 17 December 2026.** This describes an early build. Many statements are no longer true: see the
+> [README](../README.md), [HOW-IT-WORKS.md](HOW-IT-WORKS.md) and [SYSTEM-MAP.md](SYSTEM-MAP.md) for today.
+
 Scope: Windows/Linux Electron packages, Node core, Grid UI, Forge, SERAVEX seed,
 first-boot autopilot.
 

@@ -13,15 +13,18 @@ import { viaCli, publicBays, updateBay, resolve, listModels, streamChat, bays, c
 import { rememberTurn, workingContext, updateWorking } from './remember.js';
 import { addDoc, passages, keepTurns, listDocs, libraryStats, removeDoc } from './library.js';
 import { waitTask } from './agents.js';
+import { liveStream } from './live.js';
 import { pods, tasks, getTask, dispatch, stopTask, sayTask, acceptTask, recruit, updatePod, deletePod, harnessLog, liveCount, toolRate, stopAll, stopWorker, resumeWorker, rateTask } from './agents.js';
 import { SERAVEX, ensureSeravex, publicSeravex, cyclePrompt } from './seravex.js';
 import { engineBench } from './seravex-tools.js';
+import { personality, personalityOn } from './personality.js';
 import { setupInfo, setupFinish } from './setup.js';
 import { publicHardware, scan as hwScan, apply as hwApply, revert as hwRevert, linkTest, live as hwLive } from './hardware.js';
 import { publicSchedules, saveSchedule, deleteSchedule, runSchedule, schedules } from './scheduler.js';
 import { publicIntegrations, setIntegrations, deliver } from './integrations.js';
 import { publicGovernance, setGovernance, setHazard, setEstop, setPin, hasPin, verifyPin, pinWhy, decide, gov, listApprovals } from './governance.js';
 import { ownerLock, hidesCode } from './owner.js';
+import { sandboxStatus, setSandboxConfig, listPending, decideApproval } from './sandbox.js';
 import { publicLab, proposal, decideProposal } from './lab.js';
 import { publicEvolution, runExperiment, toggleExperiment, setRules, addRule, stopExperiment, evo } from './evolution.js';
 import { toolStats, TOOL_NAMES } from './tools.js';
@@ -99,6 +102,20 @@ async function sources() {
   return out;
 }
 
+/* The files a team of outside agents and this Duet write to each other (Matrix: Team log, Team playbook). Read only, text only. */
+function teamNotes(which) {
+  const s = mindSettings(), file = String(s[which === 'playbook' ? 'team_playbook' : 'team_log'] || '').trim().replace(/^~(?=[\\/])/, os.homedir());
+  if (!file) return { file: '', text: '' };
+  if (!/\.(md|txt)$/i.test(file) || !path.isAbsolute(file)) return { file, text: '', error: 'choose a .md or .txt file with its full path' };
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { file, text: '', error: 'this is not a file' };
+    const n = Math.min(st.size, 400_000), b = Buffer.alloc(n), fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, b, 0, n, st.size - n); } finally { fs.closeSync(fd); }
+    return { file, text: b.toString('utf8'), at: st.mtimeMs, cut: st.size > n };
+  } catch (err) { return { file, text: '', error: err.code === 'ENOENT' ? 'this file does not exist' : err.message }; }
+}
+
 async function checkUpdates() {
   const r = await fetch('https://api.github.com/repos/hyperdrive13/duet-releases/releases/latest', {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'DuetMatrix-update-check' }, signal: AbortSignal.timeout(8000)
@@ -154,6 +171,8 @@ export async function platformApi(req, res, p, url, reqCtx = {}) {
         approvals: listApprovals()
       });
     }
+    if (p === '/api/crew/live' && M === 'GET') return liveStream(res);
+    if (p === '/api/crew/notes' && M === 'GET') return reqCtx.remote ? send(403, { error: 'read the team log on the PC' }) : send(200, teamNotes(url.searchParams.get('which')));
     let id;
     if ((id = tail(p, '/api/bays/')) !== null) {
       if (p.endsWith('/models') && M === 'GET') {
@@ -197,7 +216,7 @@ export async function platformApi(req, res, p, url, reqCtx = {}) {
     if (p === '/api/skills/import' && M === 'POST') return send(200, { ...importLocalSkills(), skills: publicSkills() });
     if ((id = tail(p, '/api/skills/')) !== null) {
       if (M === 'GET') return send(200, { slug: id, text: loadSkill(id, undefined, { any: true }) });
-      if (M === 'POST') { setSkillEnabled(id, Boolean((await body()).enabled)); return send(200, { skills: publicSkills() }); }
+      if (M === 'POST') { const b = await body(); setSkillEnabled(id, Boolean(b.enabled)); return send(200, b.brief ? { ok: true } : { skills: publicSkills() }); }
       if (M === 'DELETE') { deleteSkill(id); return send(200, { skills: publicSkills() }); }
     }
     if (p === '/api/skills/draft' && M === 'POST') {
@@ -231,6 +250,7 @@ export async function platformApi(req, res, p, url, reqCtx = {}) {
       if (!pod) return send(404, { error: 'unknown crew member' });
       return send(200, { task: dispatch({ text: b.text, bay: pod.bay || b.bay || 'local', pod: pod.name, origin: who }) });
     }
+    if (p === '/api/pods' && M === 'GET') return send(200, { pods: pods.value.items, tools: TOOL_NAMES });
     if (p === '/api/pods' && M === 'POST') return send(200, { pod: recruit(await body()) });
     if ((id = tail(p, '/api/pods/')) !== null) {
       if (M === 'POST') return send(200, { pod: updatePod(id, await body()) });
@@ -269,6 +289,23 @@ export async function platformApi(req, res, p, url, reqCtx = {}) {
       return send(200, publicGovernance());
     }
     if (p === '/api/pin' && M === 'POST') { const b = await body(); setPin(b.pin, b.current); return send(200, publicGovernance()); }
+    /* the sandbox and its human gate (sandbox.js): the owner's, on this PC or on a paired phone; a paired peer Duet never */
+    const peerNo = () => (reqCtx.remote && reqCtx.session?.kind === 'peer' ? { status: 403, error: 'only the owner decides this: paired peers cannot see or change the sandbox', owner: true } : null);
+    if (p === '/api/sandbox/status' && M === 'GET') { const no = peerNo(); return no ? send(no.status, no) : send(200, sandboxStatus()); }
+    if (p === '/api/sandbox/config' && M === 'POST') {
+      const no = ownerLock(req, reqCtx);
+      if (no) return send(no.status, no);
+      try { return send(200, setSandboxConfig(await body(), who)); } catch (err) { return send(400, { error: err.message }); }
+    }
+    if (p === '/api/approvals/pending' && M === 'GET') { const no = peerNo(); return no ? send(no.status, no) : send(200, { count: listPending().length, items: listPending() }); }
+    const verdict = p.match(/^\/api\/approvals\/([^/]+)\/(approve|deny)$/);
+    if (verdict && M === 'POST') {
+      const no = ownerLock(req, reqCtx);
+      if (no) return send(no.status, no);
+      const yes = verdict[2] === 'approve', vid = decodeURIComponent(verdict[1]);
+      const done = vid.startsWith('sa_') ? decideApproval(vid, yes, who) : decide(vid, yes, reqCtx.remote ? `by ${who}` : '');
+      return done ? send(200, { ok: true, id: vid, status: yes ? 'approved' : 'denied' }) : send(404, { error: 'nothing is waiting under that id (decided already, timed out, or the server restarted)' });
+    }
     if ((id = tail(p, '/api/approvals/')) !== null && M === 'POST') {
       const b = await body();
       return send(200, { ok: decide(id, Boolean(b.ok), reqCtx.remote ? `by ${who}` : '') });
@@ -453,6 +490,21 @@ export async function platformApi(req, res, p, url, reqCtx = {}) {
     }
     if (p === '/api/library' && M === 'GET') return send(200, { items: listDocs(), stats: libraryStats() });
     if (p.startsWith('/api/library/') && M === 'DELETE') { if (reqCtx.remote) return send(403, { error: 'manage the library on the PC' }); return send(200, { removed: removeDoc(decodeURIComponent(p.slice(13))) }); }
+    /* SERAVEX's personality: the owner's to read and steer, never a paired peer's (personality.js) */
+    if (p === '/api/seravex/personality' || p.startsWith('/api/seravex/personality/')) {
+      const no = reqCtx.remote ? ownerLock(req, reqCtx) : null;
+      if (no) return send(no.status, no);
+      if (!personalityOn()) return M === 'GET' ? send(200, { enabled: false }) : send(409, { error: 'the personality engine is off (DUET_PERSONALITY_ENGINE=0)' });
+      if (p === '/api/seravex/personality' && M === 'GET') return send(200, personality.view());
+      if (p === '/api/seravex/personality/diff' && M === 'GET') { const r = personality.diff(url.searchParams.get('a') || 'current', url.searchParams.get('b') || 'current'); return send(r.ok ? 200 : 404, r); }
+      if (M === 'POST' && (p === '/api/seravex/personality/reflect' || p === '/api/seravex/personality/rollback')) {
+        if (reqCtx.remote) return send(403, { error: 'steer SERAVEX on the PC' });
+        const b = await body();
+        if (p.endsWith('/reflect')) return send(200, personality.reflect({ interaction: b.interaction, outcome: b.outcome, feedback: b.feedback, toneSignals: b.toneSignals, milestone: b.milestone, habit: b.habit }, 'explicit'));
+        const r = personality.rollback(String(b.snapshotId || ''));
+        return send(r.ok ? 200 : 404, r);
+      }
+    }
     if (p === '/api/seravex/ask' && M === 'POST') {
       if (reqCtx.remote) return send(403, { error: 'command SERAVEX on the PC' });
       ensureSeravex();

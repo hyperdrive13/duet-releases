@@ -10,7 +10,7 @@ export function render() {
     <div>
       <div class="kicker">// HARDWARE · SCAN & TUNE</div>
       <h1>Hardware</h1>
-      <div class="sub">What this PC is made of, how fast every network path is, and every setting SERAVEX can tune. System changes show the Windows admin prompt; every change can be reverted.</div>
+      <div class="sub">What this PC is made of, how fast every network path is, and every setting SERAVEX can tune. System changes ask for your admin password or approval first; every change can be reverted.</div>
     </div>
     <div class="head-actions">
       <button class="btn" id="hwScan">${icon('refresh', 13)} SCAN</button>

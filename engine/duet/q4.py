@@ -7,13 +7,13 @@ then the head (no output norm). QSA equals full causal attention while the conte
 (2048) tokens of complete groups; this build runs full attention (the indexer selection beyond that comes later).
 DeltaNet output gate: sigmoid (config output_gate_type), not silu as in Qwen3.5/3.6: getting that wrong is what made
 every earlier Qwen4 attempt print garbage.
-Not yet: MTP head (nextn), batched prompt reading, lookup/verify windows, parallel slots (all fall back to one token
-per step).
+Guessing: the MTP layer drafts up to three tokens, one pass checks them (spec_step). The n-gram table stays in RAM.
 """
 from __future__ import annotations
 
 import ctypes
 import os
+import threading
 import time
 
 import numpy as np
@@ -49,6 +49,18 @@ def _prefetch(arr, pages):
         pass
 
 
+def _ram_free():
+    """Bytes of RAM a program can still use without anything being pushed out (0: not known)."""
+    try:
+        if os.name == "nt":
+            r = (ctypes.c_ulonglong * 8)(); r[0] = 64
+            return int(r[2]) if ctypes.windll.kernel32.GlobalMemoryStatusEx(r) else 0
+        with open("/proc/meminfo") as f:
+            return next(int(x.split()[1]) << 10 for x in f if x.startswith("MemAvailable"))
+    except Exception:
+        return 0
+
+
 def _s64(v):
     v &= MASK64
     return v - (1 << 64) if v >> 63 else v
@@ -56,10 +68,11 @@ def _s64(v):
 
 class Q4(Engine):
     RW = 8   # rows the multi-row path handles at once
+    GMAX = 3 # guesses a pass
     def load(self, paths, ctx, reserve_gb, kmap):
         self.d = d = cu.Device()
         self.kv8 = os.environ.get("DUET_KV8", "1") != "0"
-        self.m = cu.Module(d, (HERE / "kernels.cu").read_text(encoding="utf-8"), knames.NAMES, tag="core", opts=["-DDUET_KV8=1"] if self.kv8 else [])
+        self.m = cu.Module(d, (HERE / "kernels.cu").read_text(encoding="utf-8"), knames.NAMES + (knames.LONG if self.kv8 else []), tag="core", opts=["-DDUET_KV8=1"] if self.kv8 else [])
         self.fn = self.m.fn
         import direct as _direct
         self.direct = _direct.Direct(cu) if _direct.available() else None
@@ -180,15 +193,22 @@ class Q4(Engine):
             seq = np.arange(16, dtype=np.int32)
             self.d_pleseq = cu.malloc(64); cu.htod(self.d_pleseq, seq.ctypes.data, 64)
             self.ple_raw = self.ple_table.raw()
+            self.ple_warm = False
+            if os.environ.get("DUET_PLE_WARM", "1") != "0":
+                threading.Thread(target=self._ple_warmup, daemon=True).start()
         # multi-row path (MTP verify windows, draft head): up to RW rows of streams, block inputs and outputs
         RW = self.RW
         self.HR, self.HnR, self.HDR = f(RW * Hn), f(RW * Hn), f(RW * 512)
         self.XR, self.YR = f(RW * self.n_embd), f(RW * self.n_embd)
-        self.mh2q_pool = f(S * 2 * Hn)                          # per slot: streams after the last layer of the last 2 rows
+        self.mh2q_pool = f(S * 4 * Hn)                          # per slot: streams after the last layer of the rows a pass kept
+        cu.memset0(self.mh2q_pool, 4 * S * 4 * Hn)
         self.MH2q = self.mh2q_pool
         self.MEq, self.EEq = f(RW * self.n_embd), f(self.hc * self.n_embd)
         self.MXq = f(RW * self.hc * 2 * self.n_embd)            # [enorm(embed) ; hnorm(stream)] per (row, stream)
-        self.sp_ple = f(self.ple_L * Hn)
+        self.sp_ple = f(self.GMAX * self.ple_L * Hn)            # n-gram state after each checked row but the last
+        self.hG, self.dG = cu.host_alloc(256), cu.malloc(256); cu.memset0(self.dG, 256)      # one pass's numbers, places as in spec.py
+        self.mG = (ctypes.c_int * 64).from_address(self.hG)
+        self.g_right, self.g_sec, self.g_step = [0.8, 0.7, 0.65], {}, 0
         if self.ple_table is not None:
             self.h_plerowsR = cu.host_alloc(RW * 16 * self.ple_rb + 64)
             self.d_plerowsR = cu.malloc(RW * 16 * self.ple_rb + 64)
@@ -220,7 +240,7 @@ class Q4(Engine):
         HS = self.hc * self.n_embd
         self.ple_st = self.ple_pool + 4 * s * self.ple_n
         self.ple_ck_buf = self.ple_ck_pool + 4 * s * self.ple_n
-        self.MH2q = self.mh2q_pool + 4 * s * 2 * HS
+        self.MH2q = self.mh2q_pool + 4 * s * 4 * HS
         if self.slot_state[s] is None or "ple_hist" not in (self.slot_state[s] or {}):
             if getattr(self, "ple_pool", 0):
                 cu.memset0(self.ple_st, 4 * self.ple_n)
@@ -431,11 +451,35 @@ class Q4(Engine):
         self._delta(b[4], b[1] + 4 * Cc, b[3], b[3] + 4 * nvh, y, self.ssm + 4 * y.li * nvh * self.ssm_state * dv, b[5])
         self.mm(y.sout, b[5], self.Y)
 
+    def _ple_warmup(self):
+        """Read the n-gram table (11 GB) once in the background, so that its rows come from RAM: 16 rows from the drive
+        cost 5 ms a token. Only where 8 GB stay free beside it; the OS may take the memory back at any time."""
+        t = self.ple_table
+        if _ram_free() < t.bytes + (8 << 30):
+            return
+        try:
+            buf = bytearray(8 << 20)
+            with open(t.file.path, "rb", buffering=0) as f:
+                f.seek(t.off); left = t.bytes
+                while left > 0:
+                    n = f.readinto(buf)
+                    if not n:
+                        return
+                    left -= n
+                    time.sleep(0.002)      # the drive and the memory are for others, too
+            self.ple_warm = True
+        except OSError:
+            pass
+
     def _ple_rows(self, host, slot):
         """Copy the newest ple_hist token's 16 hashed table rows into pinned host memory at row group `slot`."""
         rb = self.ple_rb
         buf = np.frombuffer((ctypes.c_ubyte * (16 * rb)).from_address(host + slot * 16 * rb), np.uint8)
-        for i, v in enumerate(self.ple_ids()):
+        ids = list(self.ple_ids())
+        if not self.ple_warm:                      # ask for all of them at once, instead of one wait after the other
+            v = np.asarray(ids, np.int64) * rb
+            _prefetch(self.ple_raw, np.unique(np.concatenate([v >> 12, (v + rb - 1) >> 12])))
+        for i, v in enumerate(ids):
             buf[i * rb:(i + 1) * rb] = self.ple_raw[v * rb:(v + 1) * rb]
 
     def step(self, tok, want_logits, sample_key=None):
@@ -717,7 +761,7 @@ class Q4(Engine):
         return (self.kc_pool + s * self.kv_stride, self.vc_pool + s * self.kv_stride, self.ssm_pool + 4 * s * self.ssm_n,
                 self.conv_pool + 4 * s * self.conv_n, self.ple_pool + 4 * s * self.ple_n)
 
-    def _layer_rows(self, y, l, R, dpos, snap, slots=None):
+    def _layer_rows(self, y, l, R, dpos, snap, slots=None, sl=0, groups=None):
         """One Qwen4 layer for R rows (positions at dpos, ints): hyper-connections per row, weights read once for all
         rows (q8 multi-row matmuls, the MoE pair path), DeltaNet and attention row by row."""
         n, HS = self.n_embd, self.hc * self.n_embd
@@ -730,13 +774,15 @@ class Q4(Engine):
             self._flush()
             for j in range(R):
                 self.ple(y, rows=self.d_plerowsR + j * 16 * self.ple_rb, H=Hj(j), st=self._slotbase(slots[j])[4] if slots else None)
-                if snap and j == 0:
-                    cu.dtod(self.sp_ple, self.ple_st, 4 * self.ple_L * HS, stream=self.d.stream)
+                if groups and any(r <= j < r + z * w and w > 1 and not (j - r) % w for r, z, w in groups):      # after the first row of a guessing conversation
+                    cu.dtod(self.sp_ple + 4 * (j // 2) * self.ple_n, self._slotbase(slots[j])[4], 4 * self.ple_n, stream=self.d.stream)
+                if snap and j < R - 1:
+                    cu.dtod(self.sp_ple + 4 * j * self.ple_n, self.ple_st, 4 * self.ple_L * HS, stream=self.d.stream)
         self._begin(y.hca, R, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
         if y.full:
-            self._attn_rows(y, R, dpos, slots)
+            self._attn_rows(y, R, dpos, slots, sl, groups)
         else:
-            self._gdn_rows(y, R, snap, slots)
+            self._gdn_rows(y, R, snap, slots, sl, groups)
         self._ablate(l, 1, self.YR, R)
         self._end(self.YR, R, self.HR, self.HDR)
         self._begin(y.hcf, R, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
@@ -750,8 +796,26 @@ class Q4(Engine):
         self._ablate(l, 2, self.YR, R)
         self._end(self.YR, R, self.HR, self.HDR)
 
-    def _attn_rows(self, y, R, dpos, slots=None):
+    FAST = os.environ.get("DUET_Q4_FAST", "1") != "0"
+
+    def _attn_rows(self, y, R, dpos, slots=None, sl=0, groups=None):
         n, b, BB, big, H, hd = self.n_embd, self.b, self.BB, self.big, self.n_head, self.hd
+        if self.FAST and (sl or not slots) and self._rows_ok(y, R):
+            nkv = self.n_kv; gq, off, L_ = H // nkv, y.fi * self.ctx * self.kvpb, self.L_
+            kc, vc = (self.kc_pool, self.vc_pool) if sl else (self.kc, self.vc)
+            if not self._fw_set([(y.q, BB[0]), (y.k, BB[1]), (y.v, BB[2])], self.WQ, self.WD, big, R):
+                for i, t in enumerate((y.q, y.k, y.v)): self.mmn(t, self.WQ, self.WD, BB[i], big, R)
+            L_("k_win_qkv", (H + nkv, R), 256, [U(BB[0]), U(BB[1]), U(BB[2]), big, U(y.qn.dev), U(y.kn.dev), U(self.RQ), U(self.RG), U(kc + off), U(vc + off),
+                                                H, nkv, hd, self.rot, self.theta, U(dpos), self.eps, U(sl), U(self.kv_stride if sl else 0)])
+            ch, ns = self.attn_shape()
+            for r0, z, w in (groups or [(0, R, 1)]) if sl else ():
+                self._attn_crew(off, dpos, sl, r0, z, w)
+            for j in range(0, 0 if sl else R, 2):
+                nr = min(2, R - j)
+                L_(self.attn_kernel(gq, ch, nr), (nkv, ns), 256, [U(self.RQ + 4 * j * H * hd), U(self.kc + off), U(self.vc + off), U(self.rows_po), U(self.rows_ml), nkv, ns, 1.0 / hd ** 0.5, U(dpos + 4 * j)] + self.attn_own())
+                L_(self.attn_kernel(), (H, nr), hd, [U(self.rows_po), U(self.rows_ml), U(self.RG + 4 * j * H * hd), ns, gq, H, hd, U(dpos + 4 * j), ch, nr, U(self.WQ + j * H * hd), U(self.WD + 4 * j * (H * hd // 32))])
+            self.mmn(y.o, self.WQ, self.WD, self.YR, n, R)
+            return
         self.mmn(y.q, self.WQ, self.WD, BB[0], big, R); self.mmn(y.k, self.WQ, self.WD, BB[1], big, R); self.mmn(y.v, self.WQ, self.WD, BB[2], big, R)
         off = y.fi * self.ctx * self.kvpb
         rb_ = max(32, self.rot // 2)
@@ -772,9 +836,24 @@ class Q4(Engine):
         self.quant(BB[3], H * hd, R, big, self.WQ, self.WD)
         self.mmn(y.o, self.WQ, self.WD, self.YR, n, R)
 
-    def _gdn_rows(self, y, R, snap, slots=None):
+    def _gdn_rows(self, y, R, snap, slots=None, sl=0, groups=None):
         n, b, BB, big = self.n_embd, self.b, self.BB, self.big
         nvh, dv, Cc = self.ssm_dtrank, self.dv, self.C
+        if self.FAST and (sl or not slots) and self._rows_ok(y, R):
+            if not self._fw_set([(y.qkv, BB[0]), (y.ba, self.RBA)], self.WQ, self.WD, big, R):
+                self.mmn(y.qkv, self.WQ, self.WD, BB[0], big, R); self.mmn(y.ba, self.WQ, self.WD, self.RBA, big, R)
+            so, co = 4 * y.li * nvh * self.ssm_state * dv, 4 * y.li * Cc * (self.ssm_conv - 1)
+            for r, z, w in groups or [(0, R, 1) if sl else (0, 1, R)]:       # z conversations, w rows each
+                sp = [(s + so, c + co) for s, c in (self.sp_list[:2] if sl and w > 1 else self.sp_list[: min(w - 1, self._nsnap)] if snap else [])]
+                sp += [(0, 0)] * (3 - len(sp))
+                ssm, conv, own = (self.ssm_pool, self.conv_pool, sl + 4 * r) if sl else (self.ssm, self.convst, 0)
+                self.L_("k_conv_win", ((Cc + 255) // 256, 1, z), 256, [U(BB[0] + 4 * r * big), big, U(conv + co), U(y.conv.dev), U(self.RCV + 4 * r * Cc), Cc, self.ssm_conv, w] + [U(c) for _, c in sp]
+                        + [U(0), U(own), U(self.conv_n if sl else 0)])
+                self.L_("k_delta_win<128>", (nvh, (dv + 63) // 64, z), 256, [U(self.RCV + 4 * r * Cc), Cc, U(self.RBA + 4 * r * big), U(self.RBA + 4 * nvh + 4 * r * big), big, U(y.a.dev), U(y.dt.dev), U(ssm + so),
+                        U(self.ROR + 4 * r * nvh * dv), nvh, self.ssm_groups, dv, self.kmap, w] + [U(s) for s, _ in sp] + [U(0), U(own), U(self.ssm_n if sl else 0)])
+            self.L_("k_gnorm_q8", (nvh, R), dv, [U(self.ROR), U(BB[0] + 4 * Cc), big, U(y.snorm.dev), nvh, dv, self.eps, 1 if self.gate_sigmoid else 0, U(self.WQ), U(self.WD)])
+            self.mmn(y.sout, self.WQ, self.WD, self.YR, n, R)
+            return
         self.mmn(y.qkv, self.WQ, self.WD, BB[0], big, R)      # per row: qkv (Cc) | z (inner)
         self.mmn(y.ba, self.WQ, self.WD, BB[2], big, R)       # per row: beta | alpha
         so = 4 * y.li * nvh * self.ssm_state * dv
@@ -792,9 +871,9 @@ class Q4(Engine):
         self.mmn(y.sout, self.WQ, self.WD, self.YR, n, R)
 
     # ---------------------------------------------------------------------------------------- MTP draft head
-    def _mtp_q4(self, mrows, head=True, upload=True, src=None, tokp=None, posp=None):
+    def _mtp_q4(self, mrows, head=True, upload=True, src=None, tokp=None, posp=None, best=0, slots=None, sl=0, heads=()):
         """MTP head over mrows pairs (streams of token i at MH2q row i, token i+1 at meta[8+i], position meta[10+i]).
-        head: draft the next token from the last pair into meta[1] (and meta[12] for the host)."""
+        head: draft the next token from the last pair into meta[1] (and meta[12] for the host), or only into best."""
         n, M, hc = self.n_embd, self.d_meta, self.hc
         HS = hc * n
         src, tokp, posp = src or self.MH2q, tokp or (M + 32), posp or (M + 40)
@@ -807,11 +886,14 @@ class Q4(Engine):
             self.L_("k_rms_g", hc, 256, [U(src + 4 * i * HS), U(self.hnorm.dev), U(self.HnR + 4 * i * HS), n, self.eps])
             self.L_("k_hc_fill", (n + 255) // 256, 256, [U(self.EEq), U(self.MEq + 4 * i * n), n, hc])
             self.L_("k_cat2", (n + 255) // 256, 256, [U(self.EEq), U(self.HnR + 4 * i * HS), U(self.MXq + 8 * i * HS), n, hc])
-        rows = mrows * hc
-        self.quant(self.MXq, 2 * n, rows, 2 * n, self.WQ, self.WD)
-        self.mmn(self.eh, self.WQ, self.WD, self.HR, n, rows)            # row i, stream s -> HR[(i*hc + s) * n]
-        self._layer_rows(self.Mh, self.n_layer, mrows, posp, False)
+        for i in range(0, mrows, 2):                                     # row i, stream s -> HR[(i*hc + s) * n]
+            rows = min(2, mrows - i) * hc
+            self.quant(self.MXq + 8 * i * HS, 2 * n, rows, 2 * n, self.WQ, self.WD)
+            self.mmn(self.eh, self.WQ, self.WD, self.HR + 4 * i * HS, n, rows)
+        self._layer_rows(self.Mh, self.n_layer, mrows, posp, False, slots, sl)
         self._flush()
+        for r, to in heads:
+            self._guess_head(self.HR + 4 * r * HS, to)
         if head:
             last = self.HR + 4 * (mrows - 1) * HS
             self.hc_begin(self.mhead, H=last, Hn=self.HnR, HD=self.HDR, MIX=self.xn)
@@ -819,50 +901,71 @@ class Q4(Engine):
             dh = self.draft_head()
             self.mvq(dh, self.mlog)
             self.L_("k_argmax1", 128, 256, [U(self.mlog), dh.ne[1], U(self.am_v), U(self.am_i)])
-            self.L_("k_argmax2d", 1, 32, [U(self.am_v), U(self.am_i), 128, U(M + 4)])
+            self.L_("k_argmax2d", 1, 32, [U(self.am_v), U(self.am_i), 128, U(best or (M + 4))])
+            if best: return
             cu.dtod(M + 48, M + 4, 4, stream=self.d.stream)
             cu.dtoh(self.h_meta + 48, M + 48, 4, stream=self.d.stream)
 
+    def _guess_head(self, H, to):
+        """The draft layer's best next token for the streams at H."""
+        self.hc_begin(self.mhead, H=H, Hn=self.HnR, HD=self.HDR, MIX=self.xn)
+        self.quant(self.xn, self.n_embd)
+        dh = self.draft_head()
+        self.mvq(dh, self.mlog)
+        self.L_("k_argmax1", 128, 256, [U(self.mlog), dh.ne[1], U(self.am_v), U(self.am_i)])
+        self.L_("k_argmax2d", 1, 32, [U(self.am_v), U(self.am_i), 128, U(to)])
+
+    def _pairs(self, toks):
+        """The draft layer's next pairs (token, position) into the numbers of this pass: they end just before self.pos."""
+        for i, t in enumerate(toks): self.mG[24 + i], self.mG[32 + i] = int(t), self.pos - len(toks) + i
+
     def _mtp_catchup(self):
-        """After an accepted window the MTP cache lacks the pair (streams of row 0, the accepted draft): add it."""
-        mt = (ctypes.c_int * 16).from_address(self.h_meta)
-        mt[8], mt[10] = int(self.pending), self.pos - 2
-        self._mtp_q4(1, head=False)
-        cu.dtod(self.MH2q, self.MH2q + 4 * self.hc * self.n_embd, 4 * self.hc * self.n_embd, stream=self.d.stream)
+        """After a pass whose guesses were kept, the draft layer's cache lacks those tokens: add them."""
+        n, HS = len(self.pending), self.hc * self.n_embd
+        for i, t in enumerate(self.pending): self.mG[24 + i], self.mG[32 + i] = int(t), self.pos - n - 1 + i
+        cu.htod(self.dG, self.hG, 160, stream=self.d.stream)
+        self._mtp_q4(n, head=False, upload=False, tokp=self.dG + 96, posp=self.dG + 128)
+        cu.dtod(self.MH2q, self.MH2q + 4 * n * HS, 4 * HS, stream=self.d.stream)
         self.d.sync()
         self.pending = None
 
     # ---------------------------------------------------------------------------------------- verify window
-    def _window_q4(self, key):
-        """Rows [a, draft] at positions p, p+1 through every layer; both rows' logits sampled on the GPU."""
-        n, V, M, hc = self.n_embd, self.n_vocab, self.d_meta, self.hc
+    def _draft_q4(self, n, k):
+        """n pairs into the draft layer, then k guesses, each from the one before (the layer's own streams stand in for the model's)."""
+        G, HS = self.dG, self.hc * self.n_embd
+        cu.htod(G, self.hG, 192, stream=self.d.stream)
+        self._mtp_q4(n, upload=False, tokp=G + 96, posp=G + 128, best=G + 4)
+        for s in range(1, k):
+            self._mtp_q4(1, upload=False, src=self.HR + 4 * (n - 1 if s == 1 else 0) * HS, tokp=G + 4 * s, posp=G + 160 + 4 * (s - 1), best=G + 4 * (s + 1))
+        cu.dtoh(self.hG, G, 16, stream=self.d.stream)
+
+    def _window_q4(self, key, R):
+        """R rows [a, guesses] through every layer; each row's best candidates on the host, the state after each row but the last kept."""
+        n, V, M, hc = self.n_embd, self.n_vocab, self.dG, self.hc
         HS = hc * n
-        cu.htod(M, self.h_meta, 48, stream=self.d.stream)
         if self.ple_table is not None:
-            cu.htod(self.d_plerowsR, self.h_plerowsR, 2 * 16 * self.ple_rb, stream=self.d.stream)
-        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), 2])
-        for j in range(2):
+            cu.htod(self.d_plerowsR, self.h_plerowsR, R * 16 * self.ple_rb, stream=self.d.stream)
+        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), U(M + 32), R])
+        for j in range(R):
             self.L_(f"k_row_dev<{self.tok_embd.type}>", 1, 32, [U(self.embed_src), U(self.tok_embd.rb), U(M + 4 * j), U(self.XR + 4 * j * n), n])
             self.L_("k_hc_fill", (n + 255) // 256, 256, [U(self.HR + 4 * j * HS), U(self.XR + 4 * j * n), n, hc])
         for y in self.L:
-            self._layer_rows(y, y.idx, 2, M + 16, True)
-        self._begin((self.out_hc_norm, self.out_hc_down, self.out_hc_up), 2, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
-        cu.dtod(self.MH2q, self.HR, 4 * 2 * HS, stream=self.d.stream)
-        self.mmn(self.output, self.WQ, self.WD, self.LB, V, 2)
+            self._layer_rows(y, y.idx, R, M + 32, True)
+        self._begin((self.out_hc_norm, self.out_hc_down, self.out_hc_up), R, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
+        cu.dtod(self.MH2q, self.HR, 4 * R * HS, stream=self.d.stream)
+        self.mmn(self.output, self.WQ, self.WD, self.LB, V, R)
         greedy, K, rep, win = key
-        for j in range(2):
+        for j in range(R):
             lg = self.LB + 4 * j * V
             if rep > 1.0 and win > 0:
-                self.L_("k_rep", 1, 1, [U(lg), U(self.d_hist), U(M + 16 + 4 * j), win, float(rep)])
+                self.L_("k_rep", 1, 1, [U(lg), U(self.d_hist), U(M + 32 + 4 * j), win, float(rep)])
             if greedy:
                 self.L_("k_argmax1", 128, 256, [U(lg), V, U(self.am_v), U(self.am_i)])
-                self.L_("k_argmax2", 1, 32, [U(self.am_v), U(self.am_i), 128, U(M + 52 + 4 * j)])
-            else:
-                per = (V + 127) // 128
-                self.L_("k_topk_blocks", 128, 256, [U(lg), V, K, U(self.cv), U(self.ci)], shmem=4 * per)
-                cu.dtoh(self.h_cv + 4 * j * 128 * self.KMAXC, self.cv, 4 * 128 * K, stream=self.d.stream)
-                cu.dtoh(self.h_ci + 4 * j * 128 * self.KMAXC, self.ci, 4 * 128 * K, stream=self.d.stream)
-        cu.dtoh(self.h_meta + 48, M + 48, 16, stream=self.d.stream)
+                self.L_("k_argmax2", 1, 32, [U(self.am_v), U(self.am_i), 128, U(M + 64 + 4 * j)])
+        if not greedy:
+            self.L_("k_topk_rows", (128, R), 256, [U(self.LB), V, K, U(self.cv_m), U(self.ci_m)], shmem=4 * ((V + 127) // 128))
+            cu.dtoh(self.h_cv, self.cv_m, 4 * R * 128 * K, stream=self.d.stream); cu.dtoh(self.h_ci, self.ci_m, 4 * R * 128 * K, stream=self.d.stream)
+        cu.dtoh(self.hG + 64, M + 64, 16, stream=self.d.stream)
 
     def _graph(self, gk, fn):
         g = self.graphs.get(gk)
@@ -879,62 +982,197 @@ class Q4(Engine):
         g.run()
         self.d.sync()
 
+    def _guesses(self):
+        """How many words to guess: what has been cheapest a token on this text, every number tried again now and then."""
+        if self.mtp_k_fixed: return min(self.GMAX, self.mtp_k_fixed)
+        self.g_step += 1
+        def cost(k):
+            n = p = 1.0
+            for r in self.g_right[:k]: p *= r; n += p
+            return self.g_sec[k] / n
+        ks = range(1, self.GMAX + 1)
+        new = [k for k in ks if k not in self.g_sec]
+        if new: return new[0]
+        return ks[(self.g_step // 24) % len(ks)] if self.g_step % 24 == 0 else min(ks, key=cost)
+
     def spec_step(self, temp, top_k, top_p, min_p, rep, rep_n, out):
-        """MTP speculation: the head drafts one token, one 2-row pass verifies it (Qwen3.6's protocol, Qwen4 state)."""
+        """The draft layer guesses 1 to 3 tokens, one pass checks them all, the longest right run is kept: the text is the
+        one without guessing. Between the two the host looks up the n-gram rows of the guesses (too big a table for the card)."""
         key = self.skey(temp, top_k, rep, rep_n)
         a = self.sample_cur(temp, top_k, top_p, min_p, rep, rep_n)
-        if not self.spec_ready():
+        k = self._guesses()
+        if not self.spec_ready() or self.pos + self.GMAX + 2 >= self.ctx or not self._sp_rows(k):
             self.step_batch([a], True)
             out[0] = a
             return 1
-        p = self.pos
-        mrows = 2 if self.pending is not None else 1
-        mt = (ctypes.c_int * 16).from_address(self.h_meta)
-        mt[0], mt[4], mt[5] = a, p, p + 1
-        if mrows == 2:
-            mt[8], mt[9], mt[10], mt[11] = self.pending, a, p - 2, p - 1
-        else:
-            mt[8], mt[10] = a, p - 1
-        self.attn_long = self.attn_mode(p)
-        _t0 = time.perf_counter()
-        self._graph(("q4mtp", mrows, self.attn_long), lambda: self._mtp_q4(mrows))
-        _t1 = time.perf_counter()
-        d = int(mt[12])
-        mt[1] = d
+        t0, m, p, R, fresh = time.perf_counter(), self.mG, self.pos, k + 1, len(self.graphs)
+        pend = list(self.pending or []); n = len(pend) + 1
+        m[0] = int(a)
+        for j in range(R): m[8 + j] = p + j
+        for s in range(1, k): m[40 + s - 1] = p + s - 1
+        self._pairs(pend + [a])
+        self._nsnap = k; self._crew_k([key])
+        self.attn_long = self.attn_mode(p + k)
+        self._graph(("q4mtp", n, k, self.attn_long), lambda: self._draft_q4(n, k))
+        toks = [int(m[j]) for j in range(R)]
         if self.ple_table is not None:
-            self.ple_hist.append(int(a)); self._ple_rows(self.h_plerowsR, 0)
-            self.ple_hist.append(d); self._ple_rows(self.h_plerowsR, 1)
+            for j, t in enumerate(toks):
+                self.ple_hist.append(t); self._ple_rows(self.h_plerowsR, j)
         self.win_key = key
-        _t2 = time.perf_counter()
-        self._graph(("q4win", key, self.attn_long), lambda: self._window_q4(key))
-        _t3 = time.perf_counter()
-        pr = self.__dict__.setdefault("q4prof", [0.0, 0.0, 0.0, 0])
-        pr[0] += _t1 - _t0; pr[1] += _t2 - _t1; pr[2] += _t3 - _t2; pr[3] += 1
-        self.spec_tries += 1
-        self.hist += [a, d]
-        self.pos = p + 2
-        b = self._finish_row(0, key, temp, top_p, min_p)
-        self.ntok = getattr(self, "ntok", 0) + 2
-        if self.ntok % self.adapt_every < 2:
+        self._graph(("q4win", key, R, self.attn_long), lambda: self._window_q4(key, R))
+        i = 0
+        while True:
+            nxt = int(m[16 + i]) if key[0] else self._finish(self.h_cv + 4 * i * 128 * key[1], self.h_ci + 4 * i * 128 * key[1], key[1], temp, top_p, min_p, stride_k=key[1])
+            if i < k and nxt == toks[i + 1]:
+                i += 1
+                continue
+            break
+        self.spec_tries += k; self.spec_hits += i
+        kept = toks[: i + 1]
+        if i < k:                                   # the state after the last right row
+            s, c = self.sp_list[i]
+            cu.dtod(self.ssm, s, 4 * self.ssm_n, stream=self.d.stream); cu.dtod(self.convst, c, 4 * self.conv_n, stream=self.d.stream)
+            if self.ple_table is not None:
+                cu.dtod(self.ple_st, self.sp_ple + 4 * i * self.ple_n, 4 * self.ple_n, stream=self.d.stream)
+                del self.ple_hist[i - k:]
+        self.hist += kept
+        self.pos = p + i + 1
+        self.pending, self.cur, self.forced, self.logits_ok = kept[1:] or None, ("row", i), nxt, False
+        if len(self.graphs) == fresh:               # a pass that built a graph says nothing about its cost
+            t = time.perf_counter() - t0; was = self.g_sec.get(k, t)
+            self.g_sec[k] = was + 0.1 * (min(t, 3 * was) - was)
+        for j in range(min(i + 1, k)): self.g_right[j] += 0.06 * ((1.0 if j < i else 0.0) - self.g_right[j])
+        self.ntok = getattr(self, "ntok", 0) + i + 1
+        if self.ntok % self.adapt_every < i + 1:
             self.adapt()
-        if b == d:
-            self.spec_hits += 1
-            self.pending, self.cur = d, ("row", 1)
-            out[0], out[1] = a, d
-            return 2
-        # rejected: DeltaNet and PLE state back to just after `a`; MH2q row 0 already holds a's streams
-        HS = self.hc * self.n_embd
-        cu.dtod(self.ssm, self.sp_ssm, 4 * self.ssm_n, stream=self.d.stream)
-        cu.dtod(self.convst, self.sp_conv, 4 * self.conv_n, stream=self.d.stream)
+        for j, t in enumerate(kept): out[j] = t
+        return i + 1
+
+    # ---------------------------------------------------------------------------------------- several conversations
+    def _st(self, s):
+        """What the engine knows about conversation s: its own fields when it is the active one."""
+        return self.__dict__ if s == self.slot else self.slot_state[s]
+
+    def share_ok(self):
+        return self.FAST and self.has_mtp and all(self._rows_ok(y, 1) for y in self.L + [self.Mh])
+
+    def _share_pass(self, slots, rows, keys, take, g, K):
+        """slots: the conversations; rows: the conversation of every row; take: (conversation, row of its kept streams) of every pair."""
+        M, HS, n, R, V = self.dG, self.hc * self.n_embd, self.n_embd, len(rows), self.n_vocab
         if self.ple_table is not None:
-            cu.dtod(self.ple_st, self.sp_ple, 4 * self.ple_L * HS, stream=self.d.stream)
-            self.ple_hist.pop()
-        self.pos = p + 1
-        self.hist.pop()
-        self.pending, self.cur = None, ("row", 0)
-        self.forced = b
-        out[0] = a
-        return 1
+            cu.htod(self.d_plerowsR, self.h_plerowsR, R * 16 * self.ple_rb, stream=self.d.stream)
+        rs = [slots[j] for j in rows]
+        for r, s in enumerate(rs):
+            self.L_("k_hist_at", 1, 1, [U(self.hist_pool + s * self.hist_stride), U(M + 4 * r), U(M + 32 + 4 * r)])
+            self.L_(f"k_row_dev<{self.tok_embd.type}>", 1, 32, [U(self.embed_src), U(self.tok_embd.rb), U(M + 4 * r), U(self.XR + 4 * r * n), n])
+            self.L_("k_hc_fill", (n + 255) // 256, 256, [U(self.HR + 4 * r * HS), U(self.XR + 4 * r * n), n, self.hc])
+        groups = ([(0, g, 2)] if g else []) + ([(2 * g, R - 2 * g, 1)] if R > 2 * g else [])
+        for y in self.L:
+            self._layer_rows(y, y.idx, R, M + 32, False, rs, M + 192, groups)
+        self._begin((self.out_hc_norm, self.out_hc_down, self.out_hc_up), R, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
+        for r, j in enumerate(rows):                       # each conversation's streams for its draft layer
+            cu.dtod(self.mh2q_pool + 4 * (4 * slots[j] + (r % 2 if j < g else 0)) * HS, self.HR + 4 * r * HS, 4 * HS, stream=self.d.stream)
+        self.mmn(self.output, self.WQ, self.WD, self.LB, V, R)
+        for r, j in enumerate(rows):
+            greedy, _, rep, win = keys[j]; lg = self.LB + 4 * r * V
+            if rep > 1.0 and win > 0:
+                self.L_("k_rep", 1, 1, [U(lg), U(self.hist_pool + slots[j] * self.hist_stride), U(M + 32 + 4 * r), win, float(rep)])
+            if greedy:
+                self.L_("k_argmax1", 128, 256, [U(lg), V, U(self.am_v), U(self.am_i)])
+                self.L_("k_argmax2", 1, 32, [U(self.am_v), U(self.am_i), 128, U(M + 64 + 4 * r)])
+        if K:
+            self.L_("k_topk_rows", (128, R), 256, [U(self.LB), V, K, U(self.cv_m), U(self.ci_m)], shmem=4 * ((V + 127) // 128))
+            cu.dtoh(self.h_cv, self.cv_m, 4 * R * 128 * K, stream=self.d.stream); cu.dtoh(self.h_ci, self.ci_m, 4 * R * 128 * K, stream=self.d.stream)
+        cu.dtoh(self.hG + 64, M + 64, 16, stream=self.d.stream)
+
+    def _share_pairs(self, slots, take, g):
+        """Every conversation's newest tokens into its draft-layer cache; the first g get a guess."""
+        M, HS = self.dG, self.hc * self.n_embd
+        cu.htod(M, self.hG, 256, stream=self.d.stream)
+        for i, (j, r) in enumerate(take):
+            cu.dtod(self.PREVq + 4 * i * HS, self.mh2q_pool + 4 * (4 * slots[j] + r) * HS, 4 * HS, stream=self.d.stream)
+        last = {j: i for i, (j, r) in enumerate(take)}
+        self._mtp_q4(len(take), head=False, upload=False, src=self.PREVq, tokp=M + 96, posp=M + 128, slots=[slots[j] for j, _ in take], sl=M + 224,
+                     heads=[(last[j], M + 4 * (2 * j + 1)) for j in range(g)])
+        if g: cu.dtoh(self.hG, M, 16, stream=self.d.stream)
+
+    def share_step(self, slots, toks, keys, tune, guess=True):
+        """The next tokens of 2 to 4 conversations from one pass, a list each: toks[j] is read by slots[j]. Weights and experts are
+        read once for all. With two or three, the free rows check a guess. keys, tune: each one's own sampler."""
+        n = len(slots); at = sorted(range(n), key=lambda j: slots[j])
+        back = {j: i for i, j in enumerate(at)}
+        slots, toks, keys, tune = ([v[j] for j in at] for v in (slots, toks, keys, tune))
+        poss = [self._slot_pos(s) for s in slots]
+        for s, p in zip(slots, poss):
+            if p + 3 >= self.ctx: raise RuntimeError(f"slot {s}: context full")
+            if self.kv_elastic and p + 16 > self.kv_rooms[s]: self.kv_need(min(self.ctx, p + 16), s)
+        g = {2: 2, 3: 1}.get(n, 0) if guess and self.spec_on and self._sp_rows(2) else 0
+        for j, s in enumerate(slots):                       # more kept tokens than fit beside the others: written before
+            if self._st(s).get("hprev_ok") and len(self._st(s).get("pending") or []) > (1 if n == 2 or n == 3 and not j else 0):
+                was = self.slot; self.activate(s); self._mtp_catchup(); self.activate(was)
+        m, take = self.mG, []
+        for j, s in enumerate(slots):
+            pend = list(self._st(s).get("pending") or []) if self._st(s).get("hprev_ok") else []
+            ts = pend + [int(toks[j])]
+            for r, t in enumerate(ts):
+                i = len(take); take.append((j, r)); m[24 + i], m[32 + i], m[56 + i] = t, poss[j] - len(ts) + r, s
+        if len(take) > 4: raise RuntimeError("shared pass: too many draft rows")
+        rows = [j for j in range(n) for _ in range(2 if j < g else 1)]
+        firsts = {j: rows.index(j) for j in range(n)}
+        for r, j in enumerate(rows): m[r], m[8 + r], m[48 + r] = int(toks[j]), poss[j] + r - firsts[j], slots[j]
+        self.attn_long = self.attn_mode(max(poss) + 1)
+        K, mode = self._crew_k(keys), max(1, int(self.attn_long))
+        self._crew_run(("q4pairs", tuple(slots), tuple(take), g, mode), lambda: self._share_pairs(slots, take, g), g > 0)
+        if self.ple_table is not None:
+            mine = self.ple_hist
+            for r, j in enumerate(rows):
+                h = self._st(slots[j]).setdefault("ple_hist", [])
+                h.append(int(m[r])); self.ple_hist = h; self._ple_rows(self.h_plerowsR, r); self.ple_hist = mine
+        self._crew_run(("q4share", tuple(slots), tuple(keys), g, mode), lambda: self._share_pass(slots, rows, keys, take, g, K), True)
+
+        def pick(r):
+            k, t = keys[rows[r]], 4 * r * 128 * K
+            return int(m[16 + r]) if k[0] else self._finish(self.h_cv + t, self.h_ci + t, k[1], *tune[rows[r]], stride_k=K)
+        out = []
+        for j, s in enumerate(slots):
+            r = firsts[j]; new, read = [pick(r)], [int(toks[j])]
+            if j < g:
+                self.spec_tries += 1
+                if new[0] == int(m[r + 1]):
+                    self.spec_hits += 1; read.append(new[0]); new.append(pick(r + 1))
+                else:                                       # back to the state after its first row
+                    _, _, ssm, conv, ple = self._slotbase(s); a, c = self.sp_list[j]
+                    cu.dtod(ssm, a, 4 * self.ssm_n, stream=self.d.stream); cu.dtod(conv, c, 4 * self.conv_n, stream=self.d.stream)
+                    if self.ple_table is not None:
+                        cu.dtod(ple, self.sp_ple + 4 * j * self.ple_n, 4 * self.ple_n, stream=self.d.stream); self._st(s)["ple_hist"].pop()
+            st = self._st(s)
+            st["pos"] += len(read); st["hist"].extend(read)
+            st.update(logits_ok=False, hprev_ok=True, pending=read[1:] or None, forced=None, cur=("logits",))
+            out.append(new)
+        self.ntok = getattr(self, "ntok", 0) + sum(map(len, out))
+        if self.ntok % self.adapt_every < 2 * n: self.adapt()
+        return [out[back[j]] for j in range(n)]
+
+    def crew_guess(self, slots, toks, samps):
+        if not 2 <= len(slots) <= 3 or not self.share_ok() or not self.spec_on: return None
+        return self.share_step(slots, toks, [self.skey(float(t), int(k), float(r), int(w)) for t, k, _p, _m, r, w in samps], [(float(t), float(p), float(m)) for t, _k, p, m, _r, _w in samps])
+
+    def _crew_run(self, gk, body, wait):
+        self._crew_graph(gk, body).run()
+        if wait: self.d.sync()
+
+    def step_multi_mixed(self, slots, toks, samps):
+        keys = [self.skey(float(t), int(k), float(r), int(w)) for t, k, _p, _m, r, w in samps]
+        tune = [(float(t), float(p), float(m)) for t, _k, p, m, _r, _w in samps]
+        n = len(slots)
+        if n > 4 and self.share_ok():                       # the readers take four rows
+            h = (n + 1) // 2 if n < 8 else 4
+            return self.step_multi_mixed(slots[:h], toks[:h], samps[:h]) + self.step_multi_mixed(slots[h:], toks[h:], samps[h:])
+        if self.share_ok() and n > 1:
+            return [t[0] for t in self.share_step(slots, toks, keys, tune, guess=False)]
+        out = []                                            # the old way: one pass for each sampler
+        for j in range(n): out += self.step_multi([slots[j]], [toks[j]], keys[j], *tune[j])
+        return out
 
     # ---------------------------------------------------------------------------------------- parallel slots
     def step_multi(self, slots, toks, key, temp, top_p, min_p):
@@ -972,7 +1210,7 @@ class Q4(Engine):
                 self._layer_rows(y, y.idx, R, M + 32, False, slots)
             self._begin((self.out_hc_norm, self.out_hc_down, self.out_hc_up), R, self.HR, self.HnR, self.HDR, self.XR, self.WQ, self.WD)
             for j, s in enumerate(slots):   # each slot's streams for its MTP head
-                cu.dtod(self.mh2q_pool + 4 * s * 2 * HS, self.HR + 4 * j * HS, 4 * HS, stream=self.d.stream)
+                cu.dtod(self.mh2q_pool + 4 * s * 4 * HS, self.HR + 4 * j * HS, 4 * HS, stream=self.d.stream)
             self.mmn(self.output, self.WQ, self.WD, self.LB, V, R)
             greedy, K, rep, win = key
             for j, s in enumerate(slots):
@@ -1015,7 +1253,7 @@ class Q4(Engine):
         S = self.snaps[sid]
         HS = self.hc * self.n_embd
         ple = np.empty(self.ple_n, np.float32); cu.dtoh(ple.ctypes.data, self.ple_st, 4 * self.ple_n)
-        mh2 = np.empty(2 * HS, np.float32); cu.dtoh(mh2.ctypes.data, self.MH2q, 4 * 2 * HS)
+        mh2 = np.empty(4 * HS, np.float32); cu.dtoh(mh2.ctypes.data, self.MH2q, 4 * 4 * HS)
         S.update(ple=ple, mh2=mh2, ple_hist=list(self.ple_hist))
 
     def slot_load(self, sid):
@@ -1025,7 +1263,7 @@ class Q4(Engine):
         HS = self.hc * self.n_embd
         if "ple" in S and S["ple"].size == self.ple_n:
             cu.htod(self.ple_st, S["ple"].ctypes.data, 4 * self.ple_n)
-            cu.htod(self.MH2q, S["mh2"].ctypes.data, 4 * 2 * HS)
+            cu.htod(self.MH2q, S["mh2"].ctypes.data, S["mh2"].nbytes)
             self.ple_hist = list(S["ple_hist"])
         else:   # a snapshot without Qwen4 state cannot be continued exactly
             return False

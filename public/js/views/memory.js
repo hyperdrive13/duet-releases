@@ -28,7 +28,7 @@ export function render(ctx) {
     <div>
       <div class="kicker">// MEMORY · MÖBIUS CORE · CANONICAL</div>
       <h1>The chat forgets.<br>The core remembers why.</h1>
-      <div class="sub">Every memory keeps where it came from, who confirmed it and every version before it. Corrections supersede, nothing is silently overwritten. Recall ranks the core for each message in under a millisecond.</div>
+      <div class="sub">Every memory keeps where it came from, who confirmed it and every version before it. Corrections supersede, nothing is silently overwritten. Recall ranks the core for each message in about a millisecond.</div>
     </div>
     <div class="head-actions">
       <button class="btn" id="memSync" title="Memory sync with your other paired Duets · conflicts to resolve">${icon('refresh', 13)} SYNC <span id="memSyncN"></span></button>

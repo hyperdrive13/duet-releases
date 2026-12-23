@@ -3,6 +3,7 @@
 #   scripts/linux.sh check      what this PC has and what is missing; changes nothing
 #   scripts/linux.sh setup      Python venv for the GPU engine, Node packages, then build
 #   scripts/linux.sh build      CPU engine (Rust) and CPU expert tier (C)
+#   scripts/linux.sh app        Duet's own window (shell-rs, WebKitGTK), built when it is not there; starts the server itself
 #   scripts/linux.sh window     the native window (ui-rs)
 #   scripts/linux.sh cuda       libduet_core.so with nvcc: only for permanent abliteration (bake.py)
 #   scripts/linux.sh run        the server, restarted when it asks for it; open http://127.0.0.1:4173
@@ -36,6 +37,17 @@ environment() {
 
 # node:sqlite needs no flag from 22.13 on
 node_ok() { have node && node -e 'require("node:sqlite")' >/dev/null 2>&1; }
+
+# Node under a name of its own. Some systems (ananicy on CachyOS) put every program called "node" in the idle class, where a
+# reply waits for whatever else runs, and do so again each time it starts something. A copy, renewed when Node changes.
+server_node() {
+  from=$(readlink -f "$(command -v node)"); to="$(dirname "$DUET_CACHE_DIR")/duet-server"
+  # not by file time alone: a package manager keeps the build time of what it installs, so a newer Node can look older
+  if [ ! -x "$to" ] || [ "$from" -nt "$to" ] || [ "$("$to" --version 2>/dev/null)" != "$("$from" --version 2>/dev/null)" ]; then
+    { cp "$from" "$to.$$" && "$to.$$" -e 0 && mv -f "$to.$$" "$to"; } >/dev/null 2>&1 || rm -f "$to.$$"
+  fi
+  if [ -x "$to" ] && [ "$("$to" --version 2>/dev/null)" = "$(node --version)" ]; then printf '%s' "$to"; else printf '%s' "$from"; fi
+}
 
 check() {
   bad=0
@@ -74,8 +86,39 @@ window() {
   say "  DUET_APP_DIR=\"$APP\" \"$APP/ui-rs/target/release/duet-native\""
 }
 
+shell() {
+  have cargo || die "Rust is needed: https://rustup.rs"
+  pkg-config --exists webkit2gtk-4.1 gtk+-3.0 || die "WebKitGTK is needed: webkit2gtk-4.1 and gtk3 (Debian/Ubuntu: libwebkit2gtk-4.1-dev libgtk-3-dev)"
+  (cd shell-rs && nice -n 10 cargo build --release --locked -j "$JOBS")
+  say "built shell-rs/target/release/duet-shell"
+}
+
+# The window starts the server and proves to it who the owner is. Two servers must not share one data folder, so the
+# service rests while the window is open.
+app() {
+  node_ok || die "Node.js 22.13+ is needed"
+  exe="$APP/shell-rs/target/release/duet-shell"
+  [ -x "$exe" ] || shell
+  rested=0
+  if have systemctl && systemctl --user is-active --quiet duet-matrix.service; then systemctl --user stop duet-matrix.service; rested=1; fi
+  # the service comes back however this ends: a closed terminal or Ctrl-C ends this script as well
+  give_back() { if [ "$rested" = 1 ]; then rested=0; systemctl --user start duet-matrix.service || true; fi; }
+  trap give_back EXIT
+  DUET_APP_DIR="$APP" DUET_NODE="$(server_node)" "$exe" &
+  child=$!
+  trap 'kill -TERM "$child" 2>/dev/null || true' INT TERM HUP
+  code=0
+  while :; do
+    wait "$child" && code=0 || code=$?      # a signal ends the wait early: pass it on, then wait for the window to finish
+    kill -0 "$child" 2>/dev/null || break
+  done
+  give_back
+  return "$code"
+}
+
 cuda() {
   nvcc=${CUDA_HOME:-/usr/local/cuda}/bin/nvcc
+  [ -x "$nvcc" ] || nvcc=/opt/cuda/bin/nvcc
   [ -x "$nvcc" ] || nvcc=$(command -v nvcc) || die "nvcc not found: install the CUDA toolkit or set CUDA_HOME"
   # shellcheck disable=SC2086
   (cd engine/duet && "$nvcc" -O3 -std=c++17 --default-stream per-thread -shared -o libduet_core.so core.cu \
@@ -99,11 +142,12 @@ run() {
   node_ok || die "Node.js 22.13+ is needed"
   PORT=${PORT:-4173}; export PORT
   say "Duet Matrix Grid · http://127.0.0.1:$PORT · data: $DUET_DATA"
+  exe=$(server_node)
   # under systemd the service manager restarts it (exit code 75 = "restart me", self_restart)
-  if [ "${DUET_SERVICE:-0}" = 1 ]; then exec node server/index.js; fi
+  if [ "${DUET_SERVICE:-0}" = 1 ]; then exec "$exe" server/index.js; fi
   while :; do
     code=0
-    node server/index.js || code=$?
+    "$exe" server/index.js || code=$?
     [ "$code" -eq 75 ] || exit "$code"
     sleep 1
   done
@@ -134,7 +178,7 @@ tests() {
 
 environment
 case "${1:-run}" in
-  check|setup|build|window|cuda|run|service) "$1" ;;
+  check|setup|build|window|shell|app|cuda|run|service) "$1" ;;
   test) tests ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

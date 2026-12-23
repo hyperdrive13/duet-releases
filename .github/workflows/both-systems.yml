@@ -1,0 +1,45 @@
+# Every change on real Windows and real Linux: the server suites, the engines' own checks without a graphics card, the CPU
+# engine and the window program. The GPU engine needs an NVIDIA card, which these machines do not have.
+name: Windows and Linux
+on:
+  push:
+    branches: [linux-setup, matrix-grid]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: both-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suites:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install numpy jinja2 regex
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: CPU engine
+        run: cargo build --release --locked
+        working-directory: engine/duet-rs
+      - name: Window program (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
+        working-directory: shell-rs
+      - name: Server suites, one after another
+        if: ${{ !cancelled() }}
+        run: node tools/run-suites.mjs

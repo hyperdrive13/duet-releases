@@ -1,4 +1,4 @@
-"""Makes a slimmer copy of a GGUF model: tensors stored in Q6_K become Q5_K (or Q4_K), so that every expert fits on the card.
+"""Makes a slimmer copy of a GGUF model: tensors stored in Q8_0, Q6_K or Q5_K become Q5_K or Q4_K, so that every expert fits on the card.
 
   python tools/slim.py <model.gguf> <new.gguf> [--to q5_k|q4_k] [--tensors ffn_down_exps]
   python tools/slim.py <model.gguf> <new.gguf> --check        makes everything again and compares it with the file
@@ -28,13 +28,23 @@ __device__ float q6(const u8* B, int i) {
   int q = (lo | (((B[128 + il * 32 + l] >> (2 * s)) & 3) << 4)) - 32;
   return dh2f(*(const dh16*)(B + 208)) * (float)((const signed char*)B)[192 + (i >> 4)] * (float)q;
 }
+// value i of a Q5_K block: 4 low bits, the fifth bit apart, a scale and an offset (6 bits each) for 32 values
+__device__ float q5(const u8* B, int i) {
+  int g = i >> 5, n = i >> 6, j = i & 31, h = g & 1; const u8* s = B + 4;
+  int lo = B[48 + n * 32 + j]; lo = h ? lo >> 4 : lo & 15;
+  int q = lo | (((B[16 + j] >> (2 * n + h)) & 1) << 4);
+  int a = g < 4 ? s[g] & 63 : (s[g + 4] & 15) | ((s[g - 4] >> 6) << 4), m = g < 4 ? s[g + 4] & 63 : (s[g + 4] >> 4) | ((s[g] >> 6) << 4);
+  return dh2f(*(const dh16*)B) * a * q - dh2f(*(const dh16*)(B + 2)) * m;
+}
+// value i of eight Q8_0 blocks: a scale and 32 signed bytes each
+__device__ float q8(const u8* B, int i) { const u8* b = B + 34 * (i >> 5); return dh2f(*(const dh16*)b) * (float)((const signed char*)b)[2 + (i & 31)]; }
 // one block of 256 values, one thread a value, one warp a group of 32. BITS 4 or 5. err: [sum of squared errors, sum of squares]
-template <int BITS> __global__ void slim(const u8* in, u8* out, double* err) {
+template <int BITS, int T> __global__ void slim(const u8* in, u8* out, double* err) {
   __shared__ float sc[8], mn[8], ds[8], dm[8]; __shared__ int L[256]; __shared__ float e[256], p[256];
   const int NM = (1 << BITS) - 1, OB = BITS == 5 ? 176 : 144;
   int i = threadIdx.x, w = i >> 5, lane = i & 31;
-  const u8* B = in + (size_t)blockIdx.x * 210; u8* O = out + (size_t)blockIdx.x * OB;
-  float x = q6(B, i), av = sqrtf(wsum(x * x) / 32.f), wt = av + fabsf(x);
+  const u8* B = in + (size_t)blockIdx.x * (T == 14 ? 210 : T == 13 ? 176 : 272); u8* O = out + (size_t)blockIdx.x * OB;
+  float x = T == 14 ? q6(B, i) : T == 13 ? q5(B, i) : q8(B, i), av = sqrtf(wsum(x * x) / 32.f), wt = av + fabsf(x);
   float lo = -wmax(-x), hi = wmax(x);
   if (lo > 0.f) lo = 0.f;
   float SW = wsum(wt), SX = wsum(wt * x), bs = 0.f, bm = lo, be = 1e30f;
@@ -75,22 +85,23 @@ template <int BITS> __global__ void slim(const u8* in, u8* out, double* err) {
   if (BITS == 5 && i < 32) { int h = 0; for (int n = 0; n < 4; n++) h |= ((L[64 * n + i] >> 4) << (2 * n)) | ((L[64 * n + i + 32] >> 4) << (2 * n + 1)); O[16 + i] = (u8)h; }
 }
 '''
-NEW = {"q5_k": (13, 176, "slim<5>"), "q4_k": (12, 144, "slim<4>")}
+NEW = {"q5_k": (13, 176, 5), "q4_k": (12, 144, 4)}
+OLD = {14: 210, 13: 176, 8: 272}      # what is read: bytes of 256 values
 
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--to", default="q5_k", choices=NEW); p.add_argument("--tensors", default="ffn_down_exps"); p.add_argument("--check", action="store_true"); a = p.parse_args()
-    typ, bb, fn = NEW[a.to]
+    typ, bb, bits = NEW[a.to]
     if os.path.exists(a.dst) != a.check: sys.exit("the new file exists already (--check compares it)" if not a.check else "there is no such file to check")
     meta, T, files = gguf.read([a.src])
     order = sorted(T.values(), key=lambda t: t.off); first = order[0].off; align = int(meta.get("general.alignment", 32))
-    pick = [t for t in order if t.type == 14 and re.search(a.tensors, t.name)]
-    if not pick: sys.exit("nothing in Q6_K matches")
+    pick = [t for t in order if OLD.get(t.type, 0) > bb and re.search(a.tensors, t.name)]
+    if not pick: sys.exit("nothing in Q8_0, Q6_K or Q5_K matches")
     head = bytearray(files[0].mm[:first])
     # the header keeps its length: only type and place of the tensors change
     off, place = 0, {}
     for t in order:
-        n = t.bytes // 210 * bb if t in pick else t.bytes
+        n = t.bytes // OLD[t.type] * bb if t in pick else t.bytes
         place[t.name] = (off, n); off += (n + align - 1) // align * align
     for t in order:
         nm = t.name.encode(); nd = max(i + 1 for i in range(4) if t.ne[i] > 1) if any(v > 1 for v in t.ne) else 1
@@ -100,7 +111,7 @@ def main():
             if at >= 0: break
         else: sys.exit(f"{t.name}: not found in the header")
         struct.pack_into("<IQ", head, at + len(key) - 12, typ if t in pick else t.type, place[t.name][0])
-    dev = cu.Device(); mod = cu.Module(dev, SRC, [fn], tag="slim"); big = max(t.bytes for t in pick); I, O, E = cu.malloc(big), cu.malloc(big), cu.malloc(16)
+    dev = cu.Device(); mod = cu.Module(dev, SRC, [f"slim<{bits}, {t}>" for t in OLD], tag="slim"); big = max(t.bytes for t in pick); I, O, E = cu.malloc(big), cu.malloc(big), cu.malloc(16)
     import direct
     rd = direct.Direct(cu); t0 = time.time(); saved = 0; worst = (0, "")
     Path(a.dst).parent.mkdir(parents=True, exist_ok=True)
@@ -110,9 +121,9 @@ def main():
         for t in order:
             ptr = rd.read(t.file.path, t.off, t.bytes, region="slim")       # read twice and compared (bad RAM)
             if t in pick:
-                n = t.bytes // 210; cu.memset0(E, 16); cu.htod(I, ptr, t.bytes)
+                sb = OLD[t.type]; n = t.bytes // sb; cu.memset0(E, 16); cu.htod(I, ptr, t.bytes)
                 for c in range(0, n, 1 << 20):
-                    m = min(n - c, 1 << 20); cu.launch(mod.fn[fn], m, 256, [cu.U64(I + 210 * c), cu.U64(O + bb * c), cu.U64(E)], stream=dev.stream)
+                    m = min(n - c, 1 << 20); cu.launch(mod.fn[f"slim<{bits}, {t.type}>"], m, 256, [cu.U64(I + sb * c), cu.U64(O + bb * c), cu.U64(E)], stream=dev.stream)
                 dev.sync(); buf = np.empty(n * bb, np.uint8); cu.dtoh(buf.ctypes.data, O, buf.nbytes); e = np.empty(2, np.float64); cu.dtoh(e.ctypes.data, E, 16)
                 chk = np.empty_like(buf); cu.dtoh(chk.ctypes.data, O, chk.nbytes)
                 if not np.array_equal(buf, chk): sys.exit(f"{t.name}: two readings of the card differ (bad RAM), run again")

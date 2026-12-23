@@ -59,7 +59,7 @@ export function store(name, fallback) {
    One copy a day is kept for 14 days in data/backups as a second line of
    defence. */
 const KEEP = ['memory.json', 'evolution.json', 'mind.json', 'chats.json', 'objectives.json', 'pods.json', 'state.json', 'audit.jsonl',
-  'governance.json', 'overseer.json', 'sync.json', 'schedules.json', 'seravex.json', 'friends.json'];
+  'governance.json', 'overseer.json', 'sync.json', 'schedules.json', 'seravex.json', 'friends.json', 'sandbox.json', 'personality.json'];
 // SQLite databases (memory.db) are copied by their owner in a consistent state: it listens for this event
 const backupHooks = [];
 export const onBackup = (fn) => backupHooks.push(fn);
@@ -189,6 +189,7 @@ export function readBody(req, limit = 4 * 1024 * 1024) {
 
 /* True while a benchmark or a training round has the models to itself (it keeps the file fresh): the others wait. */
 export function holdModels(who) { const f = path.join(DATA, 'bench.lock'), put = () => { try { fs.writeFileSync(f, who); } catch { /* next time */ } }; put(); const t = setInterval(put, 60_000); t.unref(); return () => { clearInterval(t); fs.rmSync(f, { force: true }); }; }
+export const MIN_VRAM_RESERVE = process.platform === 'win32' ? 2.5 : 1.5;   // Windows starts to swap card memory below 2.5; on Linux 1.5 measured faster (owner's yes, 2026-12-22)
 export const reserved = () => { try { return Date.now() - fs.statSync(path.join(DATA, 'bench.lock')).mtimeMs < 180_000; } catch { return false; } };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const nowClock = () => new Date().toLocaleTimeString('en-GB', { hour12: false });

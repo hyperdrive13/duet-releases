@@ -59,7 +59,8 @@ export async function loadModel({ model, kind = 'auto', device, dtype } = {}) {
   status = { state: 'loading', model: m, kind, engine: null, why: '', port: HOST_PORT, startedAt: new Date().toISOString() };
   const p = spawn(py.exe, args, { cwd: ROOT, windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', DUET_DAILY: s.daily_use === false ? '0' : '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   // daily-use mode: the engine yields the CPU to whatever the owner is doing (generation keeps the GPU)
-  if (s.daily_use !== false) { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {} }
+  // (Linux: the engine sets its own, host.py: below normal costs a third of the speed while the PC is busy)
+  if (s.daily_use !== false && process.platform !== 'linux') { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {} }
   proc = p;
   let buf = '';
   const consume = (d) => {

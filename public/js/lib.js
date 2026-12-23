@@ -286,7 +286,7 @@ export function renderMarkdown(text) {
 
   const flushList = () => {
     if (!list) return;
-    out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
+    out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ''}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
     list = null;
   };
   const flushTable = () => {
@@ -327,6 +327,7 @@ export function renderMarkdown(text) {
 
     if (!line.trim()) { flushList(); continue; }
 
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flushList(); out.push('<hr/>'); continue; }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) { flushList(); out.push(`<h${Math.min(4, h[1].length + 1)}>${inline(h[2])}</h${Math.min(4, h[1].length + 1)}>`); continue; }
 
@@ -337,7 +338,7 @@ export function renderMarkdown(text) {
     const ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
     if (ul || ol) {
       const tag = ul ? 'ul' : 'ol';
-      if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+      if (!list || list.tag !== tag) { flushList(); list = { tag, items: [], start: ol ? Number(ol[1]) : 1 }; }
       list.items.push(ul ? ul[1] : ol[2]);
       continue;
     }

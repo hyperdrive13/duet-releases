@@ -13,3 +13,4 @@ engine/duet/*.so
 engine/duet/duet-cpu
 
 engine/duet/duet-cpu.exe
+/shell.log

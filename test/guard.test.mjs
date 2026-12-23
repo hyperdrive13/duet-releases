@@ -48,6 +48,27 @@ if (haveModel) {
   console.log('   repeated wrong passwords blocked by the model:', blocked88);
 } else console.log('skip: no small model for the review part');
 
+
+// 8. Cross-platform defaultGuardModel discovery (Linux never defaults to D:\\...)
+{
+  const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "duet-guard-models-"));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "duet-guard-empty-"));
+  const mmprojDir = fs.mkdtempSync(path.join(os.tmpdir(), "duet-guard-mmproj-"));
+  try {
+    ok("Linux defaultGuardModel returns empty when no local model exists", G.defaultGuardModel({ env: {}, platform: "linux", dirs: [emptyDir] }) === "");
+    const gguf = path.join(fakeDir, "Qwen3.5-4B-heretic.Q4_K_M.gguf");
+    fs.writeFileSync(gguf, "GGUF");
+    ok("defaultGuardModel finds small GGUF in model dir", G.defaultGuardModel({ env: {}, platform: "linux", dirs: [fakeDir] }) === gguf);
+    fs.writeFileSync(path.join(mmprojDir, "mmproj-4B-f16.gguf"), "GGUF");
+    ok("defaultGuardModel ignores mmproj GGUF files", G.defaultGuardModel({ env: {}, platform: "linux", dirs: [mmprojDir] }) === "");
+    ok("DUET_GUARD_MODEL env overrides directory scan", G.defaultGuardModel({ env: { DUET_GUARD_MODEL: gguf }, platform: "linux", dirs: [emptyDir] }) === gguf);
+  } finally {
+    fs.rmSync(fakeDir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(mmprojDir, { recursive: true, force: true });
+  }
+}
+
 G.shutdownGuard();
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

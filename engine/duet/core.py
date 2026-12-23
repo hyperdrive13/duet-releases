@@ -362,7 +362,62 @@ class DuetCore:
             try: os.remove(self._slot_path(k))
             except OSError: pass
 
-    def _prime(self, ids):
+    def _snap_live(self):
+        if any(len(v["toks"]) == len(self.live) and v["toks"] == self.live for v in self.slots.values()):
+            return
+        self.slot_seq += 1
+        sid = self.slot_seq
+        if self.lib.dc_slot_save(sid) == 0:
+            self.slots[sid] = {"toks": list(self.live), "where": "ram", "bytes": int(self.lib.dc_slot_bytes(sid))}
+            self._slot_budget()
+
+    def _prime_plan(self, ids):
+        """Restore the best prefix cache for `ids` and return incremental prefill stages [(end, snap, logits), ...]."""
+        if len(ids) >= self.ctx:
+            raise RuntimeError(f"prompt is {len(ids)} tokens; the context holds {self.ctx}")
+        def is_prefix(a):
+            return 0 < len(a) < len(ids) and ids[:len(a)] == a
+        best, best_len = None, len(self.live) if is_prefix(self.live) else 0
+        for k, v in self.slots.items():
+            n = len(v["toks"])
+            if n > best_len and is_prefix(v["toks"]):
+                best, best_len = k, n
+        if best is not None:
+            v = self.slots[best]
+            if v["where"] == "ssd" and self.lib.dc_slot_read(best, self._slot_path(best).encode()) == 0:
+                v["where"] = "ram"; self.slot_stats["hits_ssd"] += 1
+            elif v["where"] == "ram":
+                self.slot_stats["hits_ram"] += 1
+            if v["where"] == "ram" and self.lib.dc_slot_load(best) == 0:
+                self.live = list(v["toks"])
+                self.slots.move_to_end(best)
+            else:
+                best = None
+        if best is None and not is_prefix(self.live):
+            self.lib.dc_reset()
+            self.live = []
+            self.slot_stats["misses"] += 1
+        self.slot_stats["reused_tokens"] += len(self.live)
+        cut = None
+        mark = self.tok.special.get("<|im_start|>")
+        if mark is not None:
+            for j in range(len(ids) - 1, len(self.live), -1):
+                if ids[j] == mark:
+                    cut = j
+                    break
+        stages = []
+        if mark is not None:
+            sys_cut = next((j for j in range(len(ids) - 1) if ids[j] == mark and self.tok.piece_bytes(ids[j + 1]).strip() == b"user"), None)
+            if sys_cut is not None and len(self.live) < sys_cut < (cut if cut is not None else len(ids)) and sys_cut >= SYS_SNAP_MIN:
+                stages.append((sys_cut, True, False))
+        if cut is not None and len(self.live) < cut < len(ids):
+            stages.append((cut, True, False))
+        stages.append((len(ids), False, True))
+        total = len(ids) - len(self.live)
+        self._last_read = total
+        return {"total": total, "start_live": len(self.live), "stages": stages}
+
+    def _prime(self, ids, on_beat=None):
         """Bring the engine to the end of `ids`, starting from the longest saved state that is a prefix of it."""
         if len(ids) >= self.ctx:
             raise RuntimeError(f"prompt is {len(ids)} tokens; the context holds {self.ctx}")
@@ -398,7 +453,7 @@ class DuetCore:
                 if ids[j] == mark:
                     cut = j
                     break
-        beat = getattr(self, "on_beat", None)
+        beat = on_beat if on_beat is not None else getattr(self, "on_beat", None)
         total = len(ids) - len(self.live)
         self._last_read = total   # tokens actually read (stats): the rest came from the live state or a slot
         # pieces as big as the engine's prompt chunk (2048 on tensor-core cards): 256-token pieces kept long prompts
@@ -574,15 +629,15 @@ class DuetCore:
         return b"".join(self.tok.piece_bytes(t) for t in out).decode("utf-8", "replace")
 
     # --------------------------------------------------------------------------------------- DMX
-    def generate(self, turns, tune, on_piece):
+    def generate(self, turns, tune, on_piece, on_beat=None):
         if self.sched is not None:
-            return self.sched.submit(turns, tune, on_piece)
+            return self.sched.submit(turns, tune, on_piece, on_beat=on_beat)
         import time as _t
         _t0 = _t.perf_counter()
         _live0 = len(self.live)
         self.busy = True
         try:
-            return self._generate(turns, tune, on_piece, _t0, _live0)
+            return self._generate(turns, tune, on_piece, _t0, _live0, on_beat=on_beat)
         except RuntimeError as e:
             if "not a number" in str(e):      # nothing kept may be used again: the next request reads its text afresh
                 self.lib.dc_reset(); self.live = []; self._drop_slots()
@@ -590,13 +645,13 @@ class DuetCore:
         finally:
             self.busy = False
 
-    def _generate(self, turns, tune, on_piece, _t0, _live0):
+    def _generate(self, turns, tune, on_piece, _t0, _live0, on_beat=None):
         import time as _t
         think = bool(tune.get("think", self.think_default))
         ids = self.tok.encode(self.render(turns, think))
         if self.add_bos and self.bos is not None and (not ids or ids[0] != self.bos):
             ids = [self.bos] + ids
-        self._prime(ids)
+        self._prime(ids, on_beat=on_beat)
         E = getattr(self.lib, "E", None)
         if E is not None and getattr(E, "sp", None) is not None: E.sp.refresh()      # the draft list follows what was read
         _rd = getattr(self, "_last_read", len(ids))
@@ -692,7 +747,7 @@ class DuetCore:
 # ----------------------------------------------------------------------------------------------- parallel slots
 class _Job:
     __slots__ = ("turns", "tune", "on_piece", "done", "error", "result", "slot", "ids", "nxt", "dec", "hidden", "think",
-                 "n_out", "span", "samp", "t0", "t1", "prompt_read", "finished", "show", "said", "n_think", "budget")
+                 "n_out", "span", "samp", "t0", "t1", "prompt_read", "finished", "show", "said", "n_think", "budget", "on_beat", "pf_plan")
 
 
 class SlotScheduler:
@@ -717,11 +772,11 @@ class SlotScheduler:
         self.th.start()
 
     # ---------------------------------------------------------------- caller side (any thread)
-    def submit(self, turns, tune, on_piece):
+    def submit(self, turns, tune, on_piece, on_beat=None):
         import threading
         j = _Job()
-        j.turns, j.tune, j.on_piece, j.done, j.error, j.result = turns, tune, on_piece, threading.Event(), None, None
-        j.slot, j.dec, j.finished, j.hidden, j.ids = None, None, False, False, []
+        j.turns, j.tune, j.on_piece, j.on_beat, j.done, j.error, j.result = turns, tune, on_piece, on_beat, threading.Event(), None, None
+        j.slot, j.dec, j.finished, j.hidden, j.ids, j.pf_plan = None, None, False, False, [], None
         self.q.put(j)
         j.done.wait()
         if j.error:
@@ -763,7 +818,7 @@ class SlotScheduler:
         j.ids = ids
         j.slot = self._pick_slot(ids)
         self._use(j.slot)
-        c._prime(ids)
+        c._prime(ids, on_beat=j.on_beat)
         j.prompt_read = getattr(c, "_last_read", len(ids))
         j.t1 = _t.perf_counter()
         t = j.tune
@@ -780,6 +835,70 @@ class SlotScheduler:
         j.n_think, j.budget = 0, int(t.get("think_budget") or c.think_budget)
         j.said = False
         if j.hidden and j.show: j.on_piece("<think>")
+
+    def _admit(self, j):
+        """Admit a job into a free slot without blocking active decoders: prefix-cache restore + prefill plan."""
+        import time as _t
+        c = self.core
+        j.t0 = _t.perf_counter()
+        j.think = bool(j.tune.get("think", c.think_default))
+        ids = c.tok.encode(c.render(j.turns, j.think))
+        if c.add_bos and c.bos is not None and (not ids or ids[0] != c.bos):
+            ids = [c.bos] + ids
+        j.ids = ids
+        j.slot = self._pick_slot(ids)
+        self._use(j.slot)
+        j.pf_plan = c._prime_plan(ids)
+        j.prompt_read = j.pf_plan["total"]
+        t = j.tune
+        heat = float(t.get("heat", 0.7) if t.get("heat") is not None else 0.7)
+        j.samp = (heat, int(t.get("keep") or 40), float(t.get("nucleus") or 0.95), float(t.get("floor") or 0.0),
+                  float(t.get("echo") or 1.0), int(t.get("window") or c.rep_window))
+        seed = t.get("seed")
+        if seed not in (None, -1, "-1", ""):
+            self.lib.dc_seed(int(seed) & 0xFFFFFFFF)
+        j.span = int(t.get("span") or 1024)
+        j.dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        j.show = bool(t.get("show_think"))
+        j.hidden, j.n_out, j.nxt, j.finished = c.think_preopen(ids), 0, None, False
+        j.n_think, j.budget = 0, int(t.get("think_budget") or c.think_budget)
+        j.said = False
+        if j.hidden and j.show: j.on_piece("<think>")
+
+    def _prefill_step(self, j, slice_sz, use_staging=False):
+        """Advance one prefill slice for job `j`, respecting prefix-cache snap boundaries."""
+        import time as _t
+        c = self.core
+        self._use(j.slot)
+        plan = j.pf_plan
+        if not plan or not plan["stages"]:
+            j.pf_plan = None
+            return
+        end, do_snap, want_logits = plan["stages"][0]
+        cur = len(c.live)
+        take_end = min(end, cur + max(1, int(slice_sz)))
+        chunk = j.ids[cur:take_end]
+        E = getattr(self.lib, "E", None)
+        lend = use_staging and hasattr(E, "prompt_begin") and len(chunk) >= getattr(E, "stage_tokens", 1500)
+        if lend:
+            E.prompt_begin(len(chunk))
+        try:
+            if chunk:
+                c._eval(chunk, logits=want_logits and take_end >= end)
+            if j.on_beat:
+                done_toks = len(c.live) - plan["start_live"]
+                j.on_beat(done_toks, plan["total"])
+        finally:
+            if lend:
+                E.prompt_end()
+        if len(c.live) >= end:
+            if do_snap:
+                c._snap_live()
+            plan["stages"].pop(0)
+            if not plan["stages"]:
+                c.ckpt = list(c.live)
+                j.t1 = _t.perf_counter()
+                j.pf_plan = None
 
     def _emit(self, j, toks):
         """Same rules as DuetCore._generate: stop tokens, span, context; thinking hidden unless asked for."""
@@ -862,43 +981,75 @@ class SlotScheduler:
             else:
                 c._eval([t])
 
+    def _choose(self, j):
+        """Next token of a request from the logits, while they are still its own: every slot shares one logits buffer,
+        so this has to happen before another prompt is read. False when the request ended with it."""
+        c, L = self.core, self.lib
+        self._use(j.slot)
+        t = L.dc_sample_cur(*j.samp)
+        if t < 0:
+            raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
+        if j.hidden and c.think_close is not None and j.n_think >= j.budget:
+            t = c.think_close                   # thinking budget spent
+        if self._emit(j, [t]):
+            self._finish(j)
+            return False
+        j.nxt = t
+        return True
+
     def _multi(self, jobs):
         """Two or more requests: their next tokens in one batched pass per sampler setting (8 rows at most)."""
         c, L = self.core, self.lib
         for j in list(jobs):                  # requests whose logits are ready choose their next token first
-            if j.nxt is None:
-                self._use(j.slot)
-                heat, keep, nucleus, floor, echo, win = j.samp
-                t = L.dc_sample_cur(heat, keep, nucleus, floor, echo, win)
-                if t < 0:
-                    raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
+            if j.nxt is None and not self._choose(j):
+                jobs.remove(j)
+        import os as _os
+        use_mixed = hasattr(L, "dc_multi_mixed") and _os.environ.get("DUET_MIXED_BATCH", "1") != "0"
+        if use_mixed:
+            batches = [(None, jobs[i:i + 8]) for i in range(0, len(jobs), 8)]
+        else:
+            groups = {}
+            for j in jobs:
+                groups.setdefault(j.samp, []).append(j)
+            batches = [(samp, grp[i:i + 8]) for samp, grp in groups.items() for i in range(0, len(grp), 8)]
+        # a conversation whose thought just used up its budget takes no guess: one that is right would be emitted too (budget + 1)
+        spent = any(j.hidden and c.think_close is not None and j.n_think >= j.budget for j in jobs)
+        if 2 <= len(jobs) <= 3 and hasattr(L, "dc_multi_guess") and not spent:      # places left in the pass hold guesses
+            got = L.dc_multi_guess([j.slot for j in jobs], [j.nxt for j in jobs], [j.samp for j in jobs])
+            if got == -1:
+                raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
+            if got:
+                for j, toks in zip(list(jobs), got):
+                    (c.live if j.slot == self.cur else self.live[j.slot]).extend([j.nxt] + toks[:-1])
+                    ended = self._emit(j, toks[:-1])
+                    t = toks[-1]
+                    if not ended:
+                        if j.hidden and c.think_close is not None and j.n_think >= j.budget:
+                            t = c.think_close
+                        ended = self._emit(j, [t])
+                    j.nxt = None if ended else t
+                    if ended: self._finish(j)
+                return
+        for samp, part in batches:
+            n = len(part)
+            sl, tk, out = (ctypes.c_int * n)(*[j.slot for j in part]), (ctypes.c_int * n)(*[j.nxt for j in part]), (ctypes.c_int * n)()
+            if use_mixed:
+                rc = L.dc_multi_mixed(n, sl, tk, [j.samp for j in part], out)
+            else:
+                heat, keep, nucleus, floor, echo, win = samp
+                rc = L.dc_multi(n, sl, tk, heat, keep, nucleus, floor, echo, win, out)
+            if rc != 0:
+                raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
+            for idx, j in enumerate(part):
+                (c.live if j.slot == self.cur else self.live[j.slot]).append(j.nxt)
+                t = int(out[idx])
                 if j.hidden and c.think_close is not None and j.n_think >= j.budget:
-                    t = c.think_close           # thinking budget spent
+                    t = c.think_close
                 if self._emit(j, [t]):
-                    self._finish(j); jobs.remove(j)
+                    j.nxt = None
+                    self._finish(j)
                 else:
                     j.nxt = t
-        groups = {}
-        for j in jobs:
-            groups.setdefault(j.samp, []).append(j)
-        for samp, grp in groups.items():
-            for i in range(0, len(grp), 8):
-                part = grp[i:i + 8]
-                n = len(part)
-                sl, tk, out = (ctypes.c_int * n)(*[j.slot for j in part]), (ctypes.c_int * n)(*[j.nxt for j in part]), (ctypes.c_int * n)()
-                heat, keep, nucleus, floor, echo, win = samp
-                if L.dc_multi(n, sl, tk, heat, keep, nucleus, floor, echo, win, out) != 0:
-                    raise RuntimeError("Duet Core: " + L.dc_error().decode("utf-8", "replace"))
-                for idx, j in enumerate(part):
-                    (c.live if j.slot == self.cur else self.live[j.slot]).append(j.nxt)
-                    t = int(out[idx])
-                    if j.hidden and c.think_close is not None and j.n_think >= j.budget:
-                        t = c.think_close
-                    if self._emit(j, [t]):
-                        j.nxt = None
-                        self._finish(j)
-                    else:
-                        j.nxt = t
 
     def _loop(self):
         import queue
@@ -907,10 +1058,18 @@ class SlotScheduler:
                 if not self.jobs:
                     nj = self.q.get()           # idle: wait for work
                     self.q.put(nj)
+                import os as _os
+                chunked = _os.environ.get("DUET_CHUNKED_PREFILL", "1") != "0"
                 while self.free and not self.q.empty():
+                    for o in list(self.jobs):   # reading the new prompt overwrites the logits they wait on
+                        if o.pf_plan is None and o.nxt is None:
+                            self._choose(o)
                     j = self.q.get_nowait()
                     try:
-                        self._start(j)
+                        if chunked:
+                            self._admit(j)
+                        else:
+                            self._start(j)
                         self.jobs.append(j)
                     except Exception as e:  # noqa: BLE001
                         self._finish(j, e)
@@ -918,10 +1077,26 @@ class SlotScheduler:
                     continue
                 c = self.core
                 c.busy = True
-                if len(self.jobs) == 1:
-                    self._single(self.jobs[0])
-                else:
-                    self._multi(list(self.jobs))
+                ready = [j for j in self.jobs if j.pf_plan is None]
+                prefilling = [j for j in self.jobs if j.pf_plan is not None]
+                if ready:
+                    if len(ready) == 1:
+                        self._single(ready[0])
+                    else:
+                        self._multi(list(ready))
+                if prefilling:
+                    for o in list(self.jobs):   # preserve ready logits before switching slots to prefill
+                        if o.pf_plan is None and o.nxt is None:
+                            self._choose(o)
+                    # shortest remaining prompt first so short crew replies get their first token immediately
+                    pj = min(prefilling, key=lambda x: len(x.ids) - len(c.live if x.slot == self.cur else self.live[x.slot]))
+                    E = getattr(self.lib, "E", None)
+                    full_step = E.pf.P if E is not None and getattr(E, "pf", None) is not None and E.pf.ok else getattr(E, "P4", 0) or 256
+                    slice_sz = max(64, int(_os.environ.get("DUET_PREFILL_SLICE", "512") or 512)) if ready else full_step
+                    try:
+                        self._prefill_step(pj, slice_sz, use_staging=not ready)
+                    except Exception as e:  # noqa: BLE001
+                        self._finish(pj, e)
                 c.busy = bool(self.jobs)
             except queue.Empty:
                 continue

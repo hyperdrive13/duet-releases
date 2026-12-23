@@ -31,8 +31,8 @@ ok('an invented value is refused', I.parseProposal('{"setting":"core_chunk","val
 ok('an invented setting is refused', I.parseProposal('{"setting":"vram_reserve_gb","value":0.5}', opts) === null);
 ok('text without JSON is refused', I.parseProposal('raise everything', opts) === null);
 
-const r = await T.engineTune('{"vram_reserve_gb": 2}');
-ok('the agent can not lower the VRAM reserve under 2.5', r.isError && Number(M.settings().vram_reserve_gb) >= 2.5, JSON.stringify(r));
+const r = await T.engineTune('{"vram_reserve_gb": 1}');
+ok('the agent can not lower the VRAM reserve under the limit', r.isError && Number(M.settings().vram_reserve_gb) >= I.MIN_VRAM_RESERVE, JSON.stringify(r));
 ok('without a model a cycle does nothing', Boolean((await I.improveOnce()).skipped));
 
 const names = (q) => S.relevantSkills(q, null, 3).map((s) => s.slug || s.name);

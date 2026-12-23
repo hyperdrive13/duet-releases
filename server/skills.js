@@ -57,7 +57,7 @@ function readSkill(dir, source) {
   const file = path.join(dir, 'SKILL.md');
   if (!fs.existsSync(file)) return null;
   const text = fs.readFileSync(file, 'utf8');
-  const { meta } = frontMatter(text);
+  const { meta, body } = frontMatter(text);
   const slug = path.basename(dir);
   let requires = Array.isArray(meta.requires) ? meta.requires : meta.requires ? [meta.requires] : [];
   const reqFile = path.join(dir, '.requires');
@@ -68,7 +68,9 @@ function readSkill(dir, source) {
   const mark = source === 'builtin' ? '' : print(dir, files), known = source === 'builtin' || state.value.approved?.[slug] === mark;
   const prov = fs.existsSync(path.join(dir, 'SOURCE.txt')) ? fs.readFileSync(path.join(dir, 'SOURCE.txt'), 'utf8').split('\n')[0] : '';
   const pm = /^(.*) (\S+) · (.*) · (.*)$/.exec(prov) || [];
-  return { slug, name: meta.name && meta.name !== slug ? meta.name : source === 'imported' ? slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : pm[1] || meta.name || slug, description: meta.description || '', category: meta.category || '', requires, author: meta.author || (source === 'imported' ? 'this PC' : pm[3]) || (source === 'builtin' ? 'Duet' : source === 'mine' ? 'you' : ''), license: meta.license || pm[4] || '', version: meta.version || (source === 'imported' ? '' : pm[2]) || '', source, files: files.filter((f) => !f.startsWith('.')), enabled: known && !state.value.disabled.includes(slug), ...(known ? {} : { news: state.value.approved?.[slug] ? 'changed since your yes' : 'waits for your yes' }), mark, dir };
+  // whose text it is, shown before the owner says yes: only what was written here or brought in from this PC counts as the owner's own
+  const from = source !== 'installed' || / local · /.test(prov) ? '' : /^\s*> (?:Imported|Adapted) from ([\w.-]+\/[\w.-]+)/.exec(body)?.[1] || String(meta.category || meta.author || 'other people');
+  return { slug, from, name: meta.name && meta.name !== slug ? meta.name : source === 'imported' ? slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : pm[1] || meta.name || slug, description: meta.description || '', category: meta.category || '', requires, author: meta.author || (source === 'imported' ? 'this PC' : pm[3]) || (source === 'builtin' ? 'Duet' : source === 'mine' ? 'you' : ''), license: meta.license || pm[4] || '', version: meta.version || (source === 'imported' ? '' : pm[2]) || '', source, files: files.filter((f) => !f.startsWith('.')), enabled: known && !state.value.disabled.includes(slug), ...(known ? {} : { news: state.value.approved?.[slug] ? 'changed since your yes' : 'waits for your yes' }), mark, dir };
 }
 
 export function listSkills() {
@@ -89,7 +91,8 @@ export const publicSkills = () => listSkills().map(({ dir, mark, ...s }) => s);
 // once, when this list is new: what is in use now stays in use
 if (!state.value.approved) { state.value.approved = {}; for (const s of listSkills()) if (s.source !== 'builtin' && !state.value.disabled.includes(s.slug)) state.value.approved[s.slug] = s.mark; state.save(); }
 const changed = () => { indexCache.at = 0; state.save(); };      // the index below is made anew
-const approve = (slug) => { const s = listSkills().find((x) => x.slug === slug); if (s?.mark) state.value.approved[slug] = s.mark; changed(); };
+const one = (slug) => { const dir = path.join(INSTALLED, path.basename(String(slug))); return fs.existsSync(dir) ? readSkill(dir, 'installed') : null; };      // without reading thousands of others
+const approve = (slug) => { const s = one(slug); if (s?.mark) state.value.approved[slug] = s.mark; changed(); };
 
 /* Which tools a requirement list needs; a skill is dormant for an agent missing any of them. */
 export function toolsFor(requires) {

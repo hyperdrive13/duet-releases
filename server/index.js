@@ -20,6 +20,7 @@ import * as REG from './registry.js';
 import { startSpar, stopSpar, setSpar, publicSpar } from './spar.js';
 import { agentName } from './seravex.js';
 import { platformApi, peerApi, initPlatform } from './routes.js';
+import { openaiApi } from './openai.js';
 import { initNetwork, resolvePeer, pickNode, reportPathFailure } from './network.js';
 import { startScheduler } from './scheduler.js';
 import { labStarted, labStopped } from './lab.js';
@@ -254,6 +255,8 @@ function probePython(exe) {
   });
 }
 
+/* Windows: the Python in the download (tools/package.sh), for a PC without one that has NumPy. */
+const OWN_PYTHON = process.platform === 'win32' ? path.join(path.dirname(ROOT), 'python', 'python.exe') : null;
 let pyPending = null;
 async function detectPython(force = false) {
   if (!force && pyCache.val && Date.now() - pyCache.at < 60_000) return pyCache.val;
@@ -262,13 +265,18 @@ async function detectPython(force = false) {
     const venv = process.platform === 'win32'
       ? path.join(ROOT, '.venv', 'Scripts', 'python.exe')
       : path.join(ROOT, '.venv', 'bin', 'python');
-    const candidates = [...new Set([process.env.DUET_PYTHON, venv, process.platform === 'win32' ? 'python' : 'python3', 'python', process.platform === 'win32' ? 'py' : null].filter(Boolean))];
-    let result = { ok: false, exe: null, torch: false, transformers: false, cuda: false, version: '', gpu: '', gpu_mem: 0 };
+    const candidates = [...new Set([process.env.DUET_PYTHON, venv, process.platform === 'win32' ? 'python' : 'python3', 'python', process.platform === 'win32' ? 'py' : null, OWN_PYTHON].filter(Boolean))];
+    let some = null, result = { ok: false, exe: null, torch: false, transformers: false, cuda: false, version: '', gpu: '', gpu_mem: 0 };
     for (const exe of candidates) {
       if (path.isAbsolute(exe) && !fs.existsSync(exe)) continue;
       const info = await probePython(exe);
-      if (info) { result = { ok: true, exe, ...info }; break; }
+      if (!info) continue;
+      some ||= { ok: true, exe, ...info };
+      if (info.numpy || exe === process.env.DUET_PYTHON) { result = { ok: true, exe, ...info }; break; }   // the engine needs NumPy; a set DUET_PYTHON always counts
     }
+    if (!result.ok && some) result = some;
+    // the included one was chosen: agents and checks that call plain `python` get it too
+    if (result.exe === OWN_PYTHON && !String(process.env.PATH || '').includes(path.dirname(OWN_PYTHON))) process.env.PATH = `${path.dirname(OWN_PYTHON)}${path.delimiter}${process.env.PATH || ''}`;
     pyCache = { at: Date.now(), val: result };
     return result;
   })();
@@ -1472,6 +1480,7 @@ function serveStatic(req, res, url) {
 async function appHandler(req, res, reqCtx = {}) {
   const url = reqCtx.url || new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (url.pathname.startsWith('/api/')) return api(req, res, url, reqCtx);
+  if (url.pathname.startsWith('/v1/')) return openaiApi(req, res, url.pathname, reqCtx);
   return serveStatic(req, res, url);
 }
 

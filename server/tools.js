@@ -17,11 +17,13 @@ import { runScript, projectMap } from './toolscript.js';
 import { page, checkFile, keepCopy, undoList, undoFiles, withFile, noteLook, noteWrite, changedByOther, setPlan, sameError, plainPath } from './workcare.js';
 import { tether, untether } from './tethers.js';
 import { overseerGate, ownerTarget, sealed } from './overseer.js';
+import { profileOf, jailArgs, sandboxFetchText } from './sandbox.js';
 import { foreign, foreignFile } from './foreign.js';
 import { recall, addMemory, graphLink } from './memory.js';
 import { deliver } from './integrations.js';
 import * as SX from './seravex-tools.js';
 import * as HW from './hardware.js';
+import { checkCode, findingsText, shrinkImages } from './checks.js';
 
 export const toolStats = store('tool-stats.json', { counts: {}, last: {} });
 let statsDirty = false;
@@ -36,6 +38,8 @@ export const TOOL_DEFS = {
   write_file: S('Create or overwrite a text file (parent folders are created).', { path: str('file path'), content: str('full file content') }),
   edit_file: S('Replace one exact, unique piece of text in a file.', { path: str('file path'), old_text: str('text to replace, must occur once'), new_text: str('replacement') }),
   project_map: S('Overview of a code project: its files with the functions and classes each defines and their line numbers, the most used first. Start here in a project you do not know.', { path: str('project folder'), focus: str('words for what you are looking for, optional') }, ['path']),
+  check_code: S('Look for known bugs and security holes in a file or folder (JavaScript, TypeScript, Python, keys left in files). Takes seconds, uses no model. Run it on code you wrote before you say it is finished.', { path: str('file or folder') }),
+  shrink_images: S('Make PNG and JPEG files smaller in place, a file or a whole folder. A copy is kept (undo_files).', { path: str('file or folder'), mode: { type: 'string', enum: ['same', 'web'], description: 'same (default): every pixel stays. web: at most 1920 wide or high and JPEG at quality 82, for pages' } }, ['path']),
   run_script: S('Do several steps in one go: a JavaScript program that calls your tools. await tool("read_file", {path}) returns the text and throws on failure; Promise.all runs calls side by side; print(...) is what you get back. No other access. Use it whenever you would call three or more tools, or to filter long results.', { code: str('the program, e.g. for (const f of ["a.js","b.js"]) { const t = await tool("read_file",{path:f}); print(f, t.split("\\n").length) }') }),
   undo_files: S('Put files back as they were before agents changed them with write_file or edit_file: one change by id, or "task" for everything this task changed. "list" shows recent changes. Does not cover changes made by commands.', { change: str('change id, "task" or "list"'), why: str('what was wrong with it, one line') }, ['change']),
   plan: S('Your plan for this task, kept beside the conversation so it is not lost in long work. Set it once when a task needs more than three steps, then mark steps as they are finished. Returns the plan.', { steps: { type: 'array', items: { type: 'string' }, description: 'all steps in order, one short line each, at most 12 (replaces the plan)' }, done: { type: 'array', items: { type: 'integer' }, description: 'numbers of the steps that are finished' } }, []),
@@ -215,6 +219,9 @@ export async function runTool(name, args, ctx) {
   if (args && args.__invalid !== undefined) return { isError: true, content: 'the tool arguments were not valid JSON · try again' };
   // before the gates, so that they judge the path that is really used
   if (args && typeof args === 'object') { args = { ...args }; for (const k of ['path', 'cwd', 'file']) if (typeof args[k] === 'string') args[k] = plainPath(args[k]); }
+  // a jailed agent (sandbox.js): relative paths mean its own folder; the Overseer and the human gate judge the result
+  const jailed = profileOf(actor, ctx.sandbox).sandboxed;
+  if (jailed && args && typeof args === 'object') args = jailArgs(actor, name, args);
   // validate required string arguments (eager-streamed inputs are not checked by the API)
   for (const k of TOOL_DEFS[name].parameters.required) {
     if (args?.[k] === undefined || args[k] === null || (TOOL_DEFS[name].parameters.properties[k].type === 'string' && typeof args[k] !== 'string')) {
@@ -228,7 +235,7 @@ export async function runTool(name, args, ctx) {
   const inPlace = await labGate(name, args || {}, resolvePath).catch((e) => `the copy of Duet is not available: ${e.message}`);      // Duet itself is changed in its copy only
   if (inPlace) { audit(actor, `${name} not in place`, inPlace); return { isError: true, blocked: true, content: `blocked: ${inPlace}` }; }
   const asking = setTimeout(() => { if (ctx.task) ctx.task.note = 'waiting for your approval (Security)'; }, 700);   // the chat says why nothing moves
-  const denied = await check(actor, name, args, ctx.signal).finally(() => clearTimeout(asking));
+  const denied = await check(actor, name, args, ctx.signal, ctx).finally(() => clearTimeout(asking));
   if (denied) { audit(actor, `${name} blocked`, denied); return refuse(denied); }
 
   if ((name === 'write_file' || name === 'edit_file') && args.path && insideApp(resolvePath(String(args.path)))) await autoSnapshot(ctx.task, `${name} ${args.path}`);
@@ -327,6 +334,25 @@ export async function runTool(name, args, ctx) {
         return { content: `edited ${p}${await checkFile(p)}` };
       }
       case 'project_map': return { content: projectMap(resolvePath(args.path), { focus: args.focus || '', max: ctx.window === 'large' ? 30000 : 9000 }) };
+      case 'check_code': {
+        const p = resolvePath(args.path), hidden = overseerGate(actor, 'read_file', { path: p }, ctx, resolvePath);
+        if (hidden) return refuse(hidden);
+        const r = await checkCode(p, { signal: ctx.signal });
+        return { isError: !r.ok, content: findingsText(r) };
+      }
+      case 'shrink_images': {
+        // every picture passes the gates a written file passes, one by one
+        const put = async (p, bytes, was) => {
+          const a = { path: p, content: '' }, no = overseerGate(actor, 'write_file', a, ctx, resolvePath) || await labGate('write_file', a, resolvePath).catch((e) => e.message);
+          if (no) return no;
+          return withFile(p, async () => {
+            if ((await fsp.stat(p)).size !== was) return 'it changed meanwhile';
+            await keepCopy(p, { task: ctx.task?.id, actor }); await fsp.writeFile(p, bytes); noteWrite(p, ctx.run, actor); return null;
+          });
+        };
+        const r = await shrinkImages(resolvePath(args.path), { mode: args.mode, signal: ctx.signal, put });
+        return { isError: !r.ok, content: r.text };
+      }
       case 'run_script': {
         // same actor, same task: every call inside is checked, counted and logged like a call of its own
         const outside = [];
@@ -359,7 +385,7 @@ export async function runTool(name, args, ctx) {
         return { content: `exit ${r.code}\n${cap(r.out.trim() || '(no output)')}${r.code ? hintFor(r.out) : ''}`, isError: r.code !== 0 };
       }
       case 'web_search': return { content: outer(await webSearch(args.query), 'web search') };
-      case 'fetch_url': return { content: outer(await fetchUrl(args.url), args.url) };
+      case 'fetch_url': return { content: outer(await (jailed ? sandboxFetchText(args.url, ctx.signal) : fetchUrl(args.url)), args.url) };
       case 'research': {
         const X = await import('./research.js');
         const r = await X.research(String(args.question || ''), { signal: ctx.signal, budget: Number(knobs.settings.research_chars) || 22000, pages: Number(knobs.settings.research_pages) || 8 });

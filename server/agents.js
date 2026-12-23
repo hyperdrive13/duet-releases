@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { store, audit, bus, nowClock, readJson, WORKSPACE, knobs } from './core.js';
 import { conversation, bays, overBudget, bayReady, asCrew, asChat, looseJSON } from './providers.js';
 import { toolList, runTool, TOOL_NAMES } from './tools.js';
+import { profileOf, SANDBOX_TOOLS } from './sandbox.js';
 import { gov } from './governance.js';
 import { moreAgents } from './overseer.js';
 import { recallBlock, isLocalSource, graphNode, graphLink } from './memory.js';
@@ -15,10 +16,12 @@ import { rulesBlock } from './evolution.js';
 import { knowledgeBlock } from './skills.js';
 import { selfBrief } from './self.js';
 import { journalBlock } from './seravex.js';
+import { personalityBlock } from './personality.js';
 import { helpers, helpersBrief, askPremium } from './premium.js';
 import { methodsBlock } from './exam.js';
 import { foreign, FOREIGN_RULE } from './foreign.js';
-import { fitResult, planText, sameError, onlyLooks, changesOf, plainPath } from './workcare.js';
+import { fitResult, planText, sameError, onlyLooks, changesOf, textBefore, plainPath } from './workcare.js';
+import { checkCode, checksReady } from './checks.js';
 import { tether, untether, requestWorked, tetherBlock, goalFrom, whyFrom } from './tethers.js';
 
 const DEFAULT_PODS = [
@@ -87,6 +90,7 @@ function systemFor(pod, task, privateMem) {
     pod ? `Your role: ${pod.name} — ${pod.role}.${pod.class ? ` Class: ${pod.class}.` : ''}` : '',
     pod?.reads ? ROLE.reviewer : pod?.proof ? ROLE.doctor : '',
     pod?.personality ? `Personality: ${pod.personality}` : '',
+    pod?.id === 'seravex' ? personalityBlock({ displayName: pod.name }) : '',      // who he is (fixed) and how he has grown (personality.js)
     pod?.beliefs?.some((b) => b.status === 'accepted') ? `What you know about your commander (accepted beliefs):\n${pod.beliefs.filter((b) => b.status === 'accepted').map((b) => `- ${b.text}`).join('\n')}` : '',
     rulesBlock(),
     privateMem ? '' : helpersBrief(),
@@ -105,7 +109,7 @@ function contextFor(pod, task, privateMem, chat = false) {
     pod?.id === 'seravex' && (!chat || SYSTEMY.test(task)) ? journalBlock() : '',
     methodsBlock(task),
     knobs.settings.skills_auto === false ? '' : knowledgeBlock(task,pod?.tools?.length ? [...pod.tools, 'spawn_agent', 'search_memory', 'save_memory'] : TOOL_NAMES, { inject: Number(knobs.settings.skills_inject ?? 3), budget: Number((isLocalSource(sourceOf(pod)) ? knobs.settings.skills_budget_local : knobs.settings.skills_budget) ?? 14000) }),
-    privateMem ? '' : MEM.mobiusBlock(task, Number(knobs.settings.recall_depth ?? 6), undefined, { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] }),
+    privateMem ? '' : MEM.mobiusBlock(task, Number(knobs.settings.recall_depth ?? 6), { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] }),
     privateMem ? '' : tetherBlock(task)
   ].filter(Boolean).join('\n\n');
 }
@@ -136,7 +140,7 @@ export function __measure(text) {
   const toolChars = tools.map((t) => `${t.name}${JSON.stringify(t.parameters?.properties || {})}${t.description}`).join('').length;
   const pieces = { journal: pod?.id === 'seravex' ? journalBlock().length : 0,
     knowledge: knowledgeBlock(text, TOOL_NAMES, { inject: Number(knobs.settings.skills_inject ?? 3), budget: Number(knobs.settings.skills_budget_local ?? 14000) }).length,
-    memory: MEM.mobiusBlock(text, Number(knobs.settings.recall_depth ?? 6), undefined, { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] }).length };
+    memory: MEM.mobiusBlock(text, Number(knobs.settings.recall_depth ?? 6), { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] }).length };
   return { system_chars: sys.length, tools: tools.length, tool_chars: toolChars, per_message: pieces };
 }
 
@@ -176,22 +180,24 @@ function headTools({ pod, task, depth, privateMem }) {
   if (privateMem) names = names.filter((t) => t !== 'search_memory' && t !== 'save_memory');
   if (names.includes('write_file') || names.includes('edit_file')) names = [...new Set([...names, 'undo_files'])];
   names = depth === 0 && names.includes('spawn_agent') ? [...new Set([...names, 'crew_run'])] : names.filter((t) => t !== 'crew_run');      // one lead per job
-  names = [...new Set([...names, 'plan', 'run_script', ...(names.includes('read_file') ? ['project_map'] : [])])];
+  names = [...new Set([...names, 'plan', 'run_script', ...(names.includes('read_file') ? ['project_map', ...(checksReady() ? ['check_code', ...(names.includes('write_file') ? ['shrink_images'] : [])] : [])] : [])])];
   names = names.includes('run_command') && depth === 0 ? [...new Set([...names, 'finish_check'])] : names.filter((t) => t !== 'finish_check');
   // the library holds the owner's chats and notes: like memories, it stays off cloud models
   if (privateMem) names = names.filter((t) => !['library_search', 'library_read'].includes(t));
   names = helpers().length && !privateMem && !String(task?.origin || '').startsWith('peer') ? [...new Set([...names, 'ask_premium'])] : names.filter((t) => t !== 'ask_premium');
   if (pod?.reads) names = names.filter((t) => READS.has(t));
+  if (profileOf(pod?.id, podSandbox(pod)).sandboxed) names = names.filter((t) => SANDBOX_TOOLS.has(t));      // a jailed agent is offered its folder, the public web and skills only (sandbox.js)
   return names;
 }
-const READS = new Set(['read_file', 'list_dir', 'search_files', 'project_map', 'search_memory', 'library_search', 'library_read', 'search_skills', 'load_skill', 'plan', 'run_script']);      // a script may call only these, too
+const podSandbox = (pod) => (pod ? { sandboxed: pod.sandboxed === true, requireHumanApproval: pod.requireHumanApproval === true } : undefined);
+const READS = new Set(['read_file', 'list_dir', 'search_files', 'project_map', 'check_code', 'search_memory', 'library_search', 'library_read', 'search_skills', 'load_skill', 'plan', 'run_script']);      // a script may call only these, too
 
 /* Which calls of one reply may run at the same time: groups of call numbers, one group after the other. Reading and
    searching go together; files are written together when they are different files; crew members start together.
    Whatever is not listed here (commands, scripts, settings) runs alone, in its place. */
 const LOOK = new Set(['web_search', 'fetch_url', 'research', 'library_search', 'library_read', 'search_memory', 'search_skills', 'load_skill', 'system_status', 'node_list', 'ask_premium', 'ask_partner']);
 /* Calls that change nothing: a call that failed before them fails after them, too. */
-const QUIET = new Set([...LOOK, 'read_file', 'list_dir', 'search_files', 'project_map', 'plan', 'finish_check', 'self_changes', 'hardware_scan', 'propose_belief', 'save_memory', 'seravex_journal']);
+const QUIET = new Set([...LOOK, 'read_file', 'list_dir', 'search_files', 'project_map', 'check_code', 'plan', 'finish_check', 'self_changes', 'hardware_scan', 'propose_belief', 'save_memory', 'seravex_journal']);
 const quiet = (c) => QUIET.has(c.name) || (c.name === 'run_command' && onlyLooks(c.args?.command));
 const moves = new WeakMap();                     // task -> how often anything in it changed something (the crew shares it)
 const FOLDER = new Set(['list_dir', 'search_files', 'project_map']), CHANGE = new Set(['write_file', 'edit_file']), MEMBER = new Set(['spawn_agent', 'spawn_clone', 'summon_agent']);
@@ -284,7 +290,8 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
   graphLink('agent', who, 'ran', 'task', task?.id, who);
   if (task?.parent) graphLink('task', task.parent, 'delegated', 'task', task.id, who);
   for (const mid of recalled) graphLink('memory', mid, 'informed', 'task', task?.id, who);
-  let finalText = '';
+  let finalText = '', claimRetries = 0;
+  const called = new Set(), done = [];                  // names of the calls that worked, and the calls themselves
   const failed = new Map(), move = () => moves.get(task) || 0;      // call -> how it failed last, how often, and what had changed until then
   const runGate = () => gateRun(task, actor, signal);
   for (let turn = 0; ; turn++) {
@@ -313,6 +320,16 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
     if (step.done) {
       const late = worker ? '' : said(task);      // the owner spoke while the answer was being written
       if (late) { convo.add(late); failed.clear(); continue; }
+      if (process.env.DUET_CLAIM_GUARD !== '0' && claimRetries < 1 && step.text) {
+        const missing = unbackedClaims(step.text, called, names, done);
+        if (missing.length) {
+          claimRetries++;
+          const desc = missing.map((m) => `${m.label} (${m.tools.join(' or ')})`).join(', ');
+          log(actor, `claim guard · nudging missing tool call: ${desc}`, 'ye');
+          convo.user(`Wait: your answer claims you completed ${desc}, but you did not actually call ${missing.map((m) => m.tools.join('/')).join(', ')} in this run. Call the tool now to perform it, or if you cannot, say plainly that it was not done.`);
+          continue;
+        }
+      }
       // the task set itself a check: it has to pass before the answer counts
       const g = depth === 0 ? task?.gate : null;
       if (!g || g.passed) break;
@@ -347,8 +364,10 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
         return;
       }
       if (pod?.reads && !names.includes(call.name)) { results[i] = { id: call.id, isError: true, content: `not run: ${pod.name} only reads` }; return; }
+      const act = (on, ok) => bus.emit('act', { who: actor, tool: call.name, on, ok, task: task?.id });
+      act(true);
       const r = await runTool(call.name, call.args, {
-        actor, task, holder, signal, names, run, window: ['dmx', 'cpu'].includes(convo.conn?.kind) ? 'small' : 'large',
+        actor, task, holder, signal, names, run, sandbox: podSandbox(pod), window: ['dmx', 'cpu'].includes(convo.conn?.kind) ? 'small' : 'large',
         log: (line) => log(actor, line, 'cy'),
         crew: depth === 0 ? (parts, how = {}) => (how.mode === 'build' ? buildRun(parts, how.check, { parent: task, source, model, signal, actor }) : crewRun(parts, { parent: task, source, model, signal, actor })) : undefined,
         spawn: (podName, sub) => spawnSub({ parent: task, podName, prompt: sub, source, model, signal, depth: depth + 1, kind: 'dispatch' }),
@@ -359,9 +378,10 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
           return spawnSub({ parent: task, podName: np.name, prompt: sub, source, model, signal, depth: depth + 1, kind: 'summon' });
         },
         belief: (text) => proposeBelief(pod, text, actor)
-      });
+      }).catch((err) => { act(false, false); throw err; });
+      act(false, !r.isError);
       results[i] = { id: call.id, content: r.content, isError: r.isError };
-      if (!r.isError) { failed.delete(key); if (!quiet(call)) moves.set(task, move() + 1); return; }
+      if (!r.isError) { called.add(call.name); done.push({ name: call.name, args: call.args }); failed.delete(key); if (!quiet(call)) moves.set(task, move() + 1); return; }
       log(actor, String(r.content).slice(0, 160), 're');
       const how = sameError(r.content), again = f && f.how === how && f.move === move();
       failed.set(key, { how, first: String(r.content).replace(/\s+/g, ' ').slice(0, 160), n: again ? f.n + 1 : 1, at: Date.now(), move: move() });
@@ -396,8 +416,75 @@ async function agentLoop({ task, prompt, source, model, pod, actor, signal, dept
 const workerCtl = new Map(); // worker id -> AbortController
 const closing = new Set();   // tasks whose agent has given its last answer
 
+const NEGATED = /\b(?:did not|didn't|have not|haven't|could not|couldn't|unable to|failed to|not yet|never|won't|will not|cannot|can't)\s+(?:[a-z]+\s+){0,3}(?:save|saved|propose|proposed|add|added|record|recorded|store|stored|log|logged|write|wrote|written|edit|edited|update|updated|create|created)\b/i;
+const BY_OTHERS = ['crew_run', 'spawn_agent', 'spawn_clone', 'summon_agent', 'run_command', 'run_admin', 'run_script', 'finish_check', 'artifact', 'undo_files', 'shrink_images'];
+const CLAIM_RULES = [
+  {
+    label: 'saving a belief',
+    tools: ['propose_belief'],
+    re: /(?:\b(?:i(?:'ve| have)?|just|already)\s+(?:saved|proposed|added|recorded|logged|stored)\b[^.\n]{0,60}\bbelief\b|\bbelief\b[^.\n]{0,40}\b(?:has been |is now |was )?(?:saved|proposed|added|recorded|stored)\b)/i
+  },
+  {
+    label: 'saving a memory',
+    tools: ['save_memory'],
+    re: /(?:\b(?:i(?:'ve| have)?|just|already)\s+(?:saved|stored|recorded|added|committed)\b[^.\n]{0,50}\b(?:to |in )?memor(?:y|ies)\b|\bsaved\b[^.\n]{0,40}\bto (?:your |my )?memory\b)/i
+  },
+  {
+    label: 'writing a journal entry',
+    tools: ['seravex_journal'],
+    re: /(?:\b(?:i(?:'ve| have)?|just|already)\s+(?:logged|recorded|written|wrote|added|saved)\b[^.\n]{0,50}\bjournal\b|\bjournal entry\b[^.\n]{0,30}\b(?:logged|recorded|saved|added|written)\b)/i
+  },
+  {
+    label: 'writing or editing a file',
+    tools: ['write_file', 'edit_file'],
+    re: /\b(?:i(?:'ve| have)?|just)\s+(?:wrote|written|edited|updated|saved|created|patched)\s+(?:the\s+file\b|[^.\n]{0,50}\.(?:js|mjs|cjs|ts|tsx|jsx|py|json|md|html|css|sh|yaml|yml|toml|txt)\b)/i
+  }
+];
+/* Could this successful call have written a file? Only what plainly cannot is ruled out: a command that only looks,
+   a script that only calls tools that change nothing, finish_check (it only sets a check), a pod that only reads.
+   Anything unclear counts as a write. */
+const readsOnlyPod = (name) => Boolean(pods.value.items.find((p) => p.name === String(name || '').toLowerCase())?.reads);
+export function mayHaveWritten(call) {
+  const a = call?.args || {};
+  switch (call?.name) {
+    case 'finish_check': return false;
+    case 'run_command': return !onlyLooks(a.command) || /\x60/.test(String(a.command));
+    case 'run_script': return [...String(a.code || '').matchAll(/\btool\s*\(\s*([^,)]*)/g)].some((m) => !QUIET.has(m[1].trim().replace(/^(["'])(\w+)\1$/, '$2')));
+    case 'spawn_agent': return !readsOnlyPod(a.pod);
+    case 'crew_run': {
+      let parts = a.parts;
+      if (typeof parts === 'string') { try { parts = JSON.parse(parts); } catch { return true; } }
+      return !(Array.isArray(parts) && parts.length && parts.every((p) => readsOnlyPod(p?.pod)));
+    }
+    default: return true;
+  }
+}
+/* Detect first-person past-tense claims of tool actions that never succeeded in this run.
+   done: the successful calls ({name, args}); with it a command or helper that could not have written a file does not excuse a file claim. */
+export function unbackedClaims(text, calledTools, availableTools, done) {
+  const s = String(text || '');
+  if (!s.trim()) return [];
+  const calledSet = calledTools instanceof Set ? calledTools : new Set(calledTools || []);
+  const availSet = availableTools instanceof Set ? availableTools : new Set(availableTools || []);
+  const out = [];
+  for (const rule of CLAIM_RULES) {
+    const offer = rule.tools.filter((t) => availSet.has(t));
+    if (!offer.length) continue;
+    if (offer.some((t) => calledSet.has(t))) continue;
+    if (rule.tools.includes('write_file') && (Array.isArray(done) ? done.some((c) => BY_OTHERS.includes(c.name) && mayHaveWritten(c)) : BY_OTHERS.some((t) => calledSet.has(t)))) continue;      // a helper, a command or a script may have written it
+    const m = s.match(rule.re);
+    if (!m) continue;
+    const start = Math.max(0, m.index - 40);
+    const snippet = s.slice(start, m.index + m[0].length);
+    if (NEGATED.test(snippet)) continue;
+    out.push({ label: rule.label, tools: offer });
+  }
+  return out;
+}
+
 const places = () => Math.max(1, Number(knobs.settings.max_pods) || 4);
-const atWork = () => pods.value.items.reduce((a, p) => a + (p.working || 0), 0);
+/* Count only active crew workers; seravex is the coordinator awaiting crewRun and must not starve or deadlock max_pods. */
+export const atWork = () => pods.value.items.reduce((a, p) => a + (p.id === 'seravex' ? 0 : (p.working || 0)), 0);
 
 /* Parts of one job, worked on side by side by the crew, as many at a time as there are places. */
 async function crewRun(raw, { parent, source, model, signal, actor }) {
@@ -428,13 +515,16 @@ async function crewRun(raw, { parent, source, model, signal, actor }) {
   };
   while (out.size < parts.length) {
     if (signal.aborted) throw new Error('stopped');
+    let cascaded = false;
     for (const p of parts) {
       if (out.has(p.name) || going.has(p.name) || !p.after.every((a) => out.has(a))) continue;
       const bad = p.after.find((a) => !out.get(a).ok);
-      if (bad) { out.set(p.name, { ok: false, text: `not started: it needs ${bad}, which failed` }); continue; }
+      if (bad) { out.set(p.name, { ok: false, text: `not started: it needs ${bad}, which failed` }); cascaded = true; continue; }
       if (atWork() >= places()) break;
       going.set(p.name, start(p).finally(() => going.delete(p.name)));
     }
+    // cascade transitive dependency failures immediately without sleeping 500 ms per hop
+    if (cascaded && out.size < parts.length) continue;
     // a place may also be taken by another task's crew: look again now and then
     if (out.size < parts.length) await Promise.race([...going.values(), new Promise((r) => setTimeout(r, 500))]);
   }
@@ -465,10 +555,19 @@ async function buildRun(raw, check, o) {
   /* The reviewer's findings, those the files bear out first. */
   const review = async (last) => {
     const files = mine();
-    const r = await start([{ name: 'review', pod: 'reviewer', task: `Review the work on this job.\n\nThe job: ${job}\n\nFiles that were changed:\n${files.map((x) => `- ${x}`).join('\n') || '(see the reports)'}\n\nWhat the coders report:\n${made.content.slice(0, 6000)}${last.length ? `\n\nFound last time and said to be repaired, look at these again:\n${last.map((x) => `- ${x.file}: ${x.problem}`).join('\n')}` : ''}\n\nRead every changed file. Does it do what was asked, do the parts fit together (names, paths, formats), what breaks? Answer with JSON only:\n{"verdict": "ok" or "repair", "findings": [{"file": "path", "line": 12, "quote": "the wrong line, copied exactly from the file (something is missing: the line it belongs next to)", "problem": "what is wrong and what happens because of it", "side": "front" or "back"}]}` }]), said = r.out?.get('review') || { ok: false, text: r.content };
-    if (!said.ok) return { why: said.text.slice(0, 200) };
+    /* What the code check finds is proved without a model: the reviewer gets it and looks for the rest. */
+    // A line that stood in the file before this job is not this job's to repair.
+    const ours = (x) => { try { const at = fs.readFileSync(x.file, 'utf8').split('\n')[x.line - 1].trim(); return !textBefore(parent.id, files.find((q) => same(q) === same(x.file)) || x.file).split('\n').some((l) => l.trim() === at); } catch { return false; } };
+    const seen = checksReady() ? await checkCode(files.filter((f) => fs.existsSync(f)), { signal }) : { findings: [] }, found = seen.findings.filter(ours);
+    if (seen.why && !signal?.aborted) notes.push(`The code check: ${seen.why}`);
+    if (seen.unread?.length) notes.push(`The code check could not read all of: ${seen.unread.map((u) => u.file || u).slice(0, 6).join(', ')} · look at those yourself`);
+    const sure = found.filter((x) => x.sure).slice(0, 8)
+      .map((x) => ({ file: x.file, line: x.line, quote: x.quote, problem: `${x.problem} (${x.rule})`, side: FRONT.test(x.file) ? 'front' : 'back' }));
+    const r = await start([{ name: 'review', pod: 'reviewer', task: `Review the work on this job.\n\nThe job: ${job}\n\nFiles that were changed:\n${files.map((x) => `- ${x}`).join('\n') || '(see the reports)'}\n\nWhat the coders report:\n${made.content.slice(0, 6000)}${last.length ? `\n\nFound last time and said to be repaired, look at these again:\n${last.map((x) => `- ${x.file}: ${x.problem}`).join('\n')}` : ''}${found.length ? `\n\nThe code check has already found these, look for what it cannot see:\n${found.slice(0, 12).map((x) => `- ${x.file}:${x.line} ${x.problem}`).join('\n')}` : ''}\n\nRead every changed file. Does it do what was asked, do the parts fit together (names, paths, formats), what breaks? Answer with JSON only:\n{"verdict": "ok" or "repair", "findings": [{"file": "path", "line": 12, "quote": "the wrong line, copied exactly from the file (something is missing: the line it belongs next to)", "problem": "what is wrong and what happens because of it", "side": "front" or "back"}]}` }]), said = r.out?.get('review') || { ok: false, text: r.content };
+    const only = sure.length ? { proved: sure, not: [], verdict: 'repair' } : null;       // proved stays proved without a reviewer
+    if (!said.ok) return only || { why: said.text.slice(0, 200) };
     let v = null; for (let i = said.text.indexOf('{'); i >= 0 && !v?.verdict; i = said.text.indexOf('{', i + 1)) { try { v = looseJSON(said.text.slice(i)); } catch { v = null; } }
-    if (!v?.verdict) return { why: 'the reviewer gave no usable verdict' };
+    if (!v?.verdict) return only || { why: 'the reviewer gave no usable verdict' };
     const proved = [], not = [];
     for (const x of (Array.isArray(v.findings) ? v.findings : []).slice(0, 12)) {
       const name = plainPath(x?.file || ''), p = path.resolve(WORKSPACE, name), file = files.find((q) => same(q) === same(p)) || files.find((q) => name && q.replace(/\\/g, '/').endsWith(`/${name.replace(/\\/g, '/').replace(/^\.?\//, '')}`)) || p;
@@ -476,7 +575,7 @@ async function buildRun(raw, check, o) {
       const row = { file, line: Number(x?.line) || 0, quote: String(x?.quote || '').slice(0, 400), problem: flat(x?.problem).slice(0, 600), side: x?.side === 'front' || (x?.side !== 'back' && FRONT.test(file)) ? 'front' : 'back' };
       (row.problem && flat(row.quote).length > 2 && text.includes(flat(row.quote)) ? proved : not).push(row);
     }
-    return { proved, not, verdict: String(v.verdict) };
+    return { proved: [...sure, ...proved.filter((x) => !sure.some((y) => same(y.file) === same(x.file) && y.line === x.line))], not, verdict: String(v.verdict) };
   };
   /* Front and back side by side; a file belongs to one doctor only. */
   const repair = async (found, output = '') => {
@@ -522,6 +621,7 @@ async function spawnSub({ parent, podName, clone, prompt, source, model, signal,
   const relay = () => wac.abort();
   signal.addEventListener('abort', relay, { once: true });
   workerCtl.set(worker.id, wac);
+  bus.emit('worker', { who: pod.name, by: parent.pod || parent.bay, task: parent.id, id: worker.id, on: true });
   log(pod.name, `${kind === 'spawn' ? 'clone spawned' : kind === 'summon' ? 'specialist summoned' : 'pod dispatched'} · ${String(prompt).slice(0, 100)}`, 'ye');
   if (!clone) { pod.runs = (pod.runs || 0) + 1; pod.working = (pod.working || 0) + 1; pods.save(); }
   try {
@@ -543,6 +643,7 @@ async function spawnSub({ parent, podName, clone, prompt, source, model, signal,
     worker.finishedAt = new Date().toISOString();
     signal.removeEventListener('abort', relay);
     workerCtl.delete(worker.id);
+    bus.emit('worker', { who: pod.name, by: parent.pod || parent.bay, task: parent.id, id: worker.id, on: false, status: worker.status });
     tasksDirty = true;
     if (!clone) { pod.working = Math.max(0, (pod.working || 1) - 1); pods.save(); }
   }
@@ -764,7 +865,7 @@ export function acceptTask(id) {
 }
 
 export function recruit({ name, role, tools, klass, class: cls, personality, bay, model }) {
-  const n = String(name || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 24) || 'specialist';
+  const n = String(name || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').slice(0, 24).replace(/-+$/, '') || 'specialist';
   if (pods.value.items.some((p) => p.name === n)) throw new Error(`a pod named ${n} already exists`);
   const pod = { id: n, name: n, role: String(role || 'helps the crew').slice(0, 120), color: 'var(--violet)', tools: Array.isArray(tools) && tools.length ? tools.filter((t) => TOOL_NAMES.includes(t)) : ['read_file', 'write_file', 'list_dir', 'run_command', 'web_search', 'fetch_url'], runs: 0, on: true,
     class: String(klass || cls || '').slice(0, 40), personality: String(personality || '').slice(0, 600), bay: bay || null, model: model || null, beliefs: [] };

@@ -1,181 +1,181 @@
+/* Crew: the agents, live. One 3D stage (crew3d.js) with the roster, the picked agent and the mission line on it; below it
+   the work, the models they run on, the team log and the schedules. The roster templates, the field limits and the team log
+   come from the Duet Team UI (Grok's dev team). Events arrive over /api/crew/live; /api/station is read when something changed. */
 import { $, $$, esc, icon, toast, modal, every, renderMarkdown, relTime, fmtInt } from '../lib.js';
 
 const GLYPH = { claude: 'CL', gemini: 'GM', chatgpt: 'CG', grok: 'GK', local: 'LC' };
-let data = null;
+const LIM = { name: 24, role: 120, personality: 600, belief: 240, klass: 40 };
+const BUILTIN = new Set(['seravex', 'builder', 'researcher', 'tester', 'docs', 'frontend', 'backend', 'reviewer', 'frontend-doctor', 'backend-doctor']);
+const READ = ['read_file', 'list_dir', 'search_files', 'project_map'];
+const TEMPLATES = {
+  engineer: { klass: 'engineer', role: 'Makes small, tested code changes in the files it is given and nothing else', tools: [...READ, 'write_file', 'edit_file', 'run_command', 'undo_files', 'finish_check'],
+    personality: 'You make the smallest change that meets the brief, in the files named and no others. Read before you write. Run the check from the brief and quote its output.' },
+  tester: { klass: 'analyst', role: 'Reproduces bugs, writes and runs tests, reports with file:line, never fakes a pass', tools: [...READ, 'write_file', 'run_command'],
+    personality: 'You find and prove problems. Reproduce first, then report: steps, expected, actual, file:line. A test you did not run is not a pass. Write only in test folders.' },
+  researcher: { klass: 'researcher', role: 'Finds facts and docs; every claim carries its source; says when it does not know', tools: [...READ, 'research', 'web_search', 'fetch_url', 'search_memory', 'library_search', 'library_read'],
+    personality: 'You answer with sourced facts. Every claim has a URL or file:line. Prefer primary sources and current versions. If sources disagree or are missing, say so.' },
+  systems: { klass: 'engineer', role: 'Reads the machine state, changes only reversible things, notes every change with its way back', tools: [...READ, 'run_command', 'system_status', 'write_file'],
+    personality: 'You inspect first and change second. Every change is reversible: back up, write down the way back, prove the result with a command. No deletes of the owner\'s data.' },
+  manager: { klass: 'commander', role: 'Plans, splits work into independent parts, delegates with complete briefs, checks before reporting', tools: [...READ, 'plan', 'finish_check', 'crew_run', 'spawn_agent', 'search_memory', 'save_memory', 'system_status', 'load_skill', 'search_skills'],
+    personality: 'You lead a small crew. Answer first, short. Split work into parts that do not touch each other. Each brief has goal, paths, limits, result and a check. Check the work yourself before you report.' }
+};
+const STATUS_PILL = { running: 'yellow', done: 'green', unfinished: 'yellow', failed: 'red', interrupted: 'red', stopped: '', resumed: 'cyan' };
+let data = null, stage = null, picked = null, tab = 'work', noteTab = 'log', lastWrite = 0;
 
 const pct = (used, budget) => (budget ? Math.min(100, Math.round((used / budget) * 100)) : 0);
-
 const fmtK = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));
-
-function bayHTML(b, working) {
-  const on = b.on !== false;
-  return `<button class="bay ${working ? 'working' : ''} ${on && b.ready ? '' : 'off'}" data-bay="${esc(b.id)}" style="--bc:${esc(b.color)}" title="${b.ready ? 'click to configure' : on ? 'needs an API key · click to configure' : 'dark · click to configure'}">
-    <div class="glyph">${GLYPH[b.id] || esc(b.id.slice(0, 2).toUpperCase())}</div>
-    <h3>${esc(b.name)}</h3>
-    <div class="role">${esc(b.role)}${b.kind !== 'main' ? ` · ${esc(b.model || 'no model')}` : ''}</div>
-    <div class="bar"><i style="width:${pct(b.usedToday, b.budget)}%"></i></div>
-    <div class="statline"><span>${b.runs || 0} runs</span><span>${pct(b.usedToday, b.budget)}% day</span></div>
-    <div class="gear">${(b.gears || []).map((g) => `<span class="gear-chip on">${esc(g)}</span>`).join('')}<span class="gear-chip">${!on ? 'OFF' : b.ready ? 'LIT' : 'NO KEY'}</span></div>
-  </button>`;
-}
-
-function podHTML(p) {
-  const working = (p.working || 0) > 0;
-  const off = p.on === false;
-  return `<div class="pod ${working ? 'working' : ''}" data-pod="${esc(p.id)}" style="--pc:${esc(p.color)};cursor:pointer${off ? ';opacity:.45' : ''}">
-    <div class="podhead"><span class="poddot" style="opacity:${working ? 1 : 0.35}"></span><b>${esc(p.name)}</b><span class="pill ${working ? 'green' : ''}" style="margin-left:auto">${off ? 'OFF' : working ? 'WORKING' : 'IDLE'}</span></div>
-    <small>${esc(p.role)}</small>
-    <div class="podfoot"><span>${esc((p.tools || [])[0] || '—')}</span><span>${working ? 'attached' : `${p.runs || 0} runs`}</span></div>
-  </div>`;
-}
-
-function logRow(r) {
-  return `<div><span class="t">${esc(r.t)}</span><span class="${esc(r.cls)}">${esc(r.who)}</span> <span class="${r.cls === 'di' ? 'di' : ''}">${esc(r.msg)}</span></div>`;
-}
-
-const STATUS_PILL = { running: 'yellow', done: 'green', failed: 'red', stopped: '' };
-function taskRow(t) {
-  return `<div class="roster-row" data-task="${esc(t.id)}" style="cursor:pointer"><div style="min-width:0"><div class="pname mono" style="font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px">${esc(t.text)}</div><div class="mono-sm" style="font-size:7px">${esc(t.bay)} · ${esc(t.mode)} · ${t.toolCalls || 0} tools · ${esc(relTime(t.createdAt))}</div></div><span class="pill ${STATUS_PILL[t.status] || ''}">${esc(String(t.status).toUpperCase())}</span></div>`;
+const stars = (n) => '★★★★★'.slice(0, Math.round(n)) + '☆☆☆☆☆'.slice(0, 5 - Math.round(n));
+const avg = (a) => (a?.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+const running = () => (data?.tasks || []).filter((t) => t.status === 'running');
+const isBusy = (p) => (p.working || 0) > 0 || running().some((t) => t.pod === p.name || (p.id === 'seravex' && !t.pod && t.bay === 'local') || (t.workers || []).some((w) => w.pod === p.name && w.status === 'running'));
+const nameOf = (p) => (p.id === 'seravex' ? data.headName || 'SERAVEX' : p.name);
+/* Live letters-left under a field, as Duet cuts longer text. */
+function count(input, max) {
+  if (!input) return;
+  const c = document.createElement('span'); c.className = 'left mono'; input.after(c);
+  const on = () => { const n = input.value.length; c.textContent = `${n} / ${max}`; c.classList.toggle('over', n > max); };
+  input.addEventListener('input', on); on();
 }
 
 export function render() {
   return `
-  <div class="cmd-deck">
-    <div class="cd-top">
-      <div class="cd-ticker mono" id="cdTicker">ORBITAL RING 07 · LINKING…</div>
-      <div class="cd-actions">
-        <button class="btn" id="connectBay">${icon('plus', 13)} CONNECT BAY</button>
-        <button class="btn" id="recruit">${icon('plus', 13)} RECRUIT POD</button>
-        <button class="btn cyan" id="dispatch">${icon('bolt', 13)} DISPATCH SWARM</button>
-      </div>
-    </div>
-    <div class="cd-grid">
-      <section class="cd-hero">
-        <i class="br tl"></i><i class="br tr"></i><i class="br bl"></i><i class="br br2"></i>
-        <div class="cd-hero-head mono" id="cdSector">SECTOR // L2-ORBIT</div>
-        <div id="station3d" aria-label="Live 3D station: drag to orbit, scroll to zoom, click a module or drone"></div>
-        <div class="cd-hero-foot mono" id="cdVelocity">RING VELOCITY · —</div>
-      </section>
-      <aside class="cd-dock">
-        <div class="cd-h"><h2>Docking bay deck</h2><span class="mono cd-dim" id="cdBayN">— BAYS</span></div>
-        <div class="cd-chips" id="cdChips"></div>
-        <div id="cdBay"><div class="empty">linking bays…</div></div>
-      </aside>
-    </div>
-    <div class="cd-grid cd-low">
-      <section class="cd-comms">
-        <div class="cd-h"><h2>Station bridge comms</h2><span class="cd-dim">Live telemetry between docked bays</span><span class="pill green cd-push" id="cdComms"><i class="dot"></i>— ON COMMS</span></div>
-        <div class="cd-feed" id="cdFeed"><div class="empty">waiting for the crew…</div></div>
-        <form class="cd-cast" id="cdCast"><span class="mono">&gt;_</span><input class="input" id="cdCastText" placeholder="Broadcast a mission directive to the crew…" autocomplete="off"/><button class="btn cyan sm" type="submit">Broadcast</button></form>
-      </section>
-      <section class="cd-sys">
-        <div class="cd-h"><h2>Station systems</h2><span class="mono cd-ok" id="cdSysState">—</span></div>
-        <div id="cdSys"></div>
-      </section>
-    </div>
-    <div class="cd-crewrow">
-      <section class="cd-crew">
-        <div class="cd-h"><h2>Crew dossiers</h2><span class="cd-dim" id="crewN">—</span><button class="btn sm cd-push" id="crewRecruit">${icon('plus', 11)} RECRUIT</button></div>
-        <div class="crew-grid" id="crewGrid"><div class="empty">mustering the crew…</div></div>
-      </section>
-      <section class="cd-commsx">
-        <div class="cd-h"><h2>COMMS</h2><span class="cd-dim">talk to one crew member · watch it work</span><span class="pill cd-push" id="commsState">IDLE</span></div>
-        <div class="comms-who" id="commsWho"></div>
-        <div class="comms-thread" id="commsThread"><div class="empty">pick a crew member and give it work</div></div>
-        <div class="comms-workers" id="commsWorkers"></div>
-        <div class="comms-appr" id="commsAppr"></div>
-        <form class="cd-cast" id="commsForm"><span class="mono">&gt;_</span><input class="input" id="commsText" placeholder="Message the crew member…" autocomplete="off"/><button class="btn ghost sm" type="button" id="commsStop">STOP</button><button class="btn cyan sm" type="submit">SEND</button></form>
-      </section>
-    </div>
-  </div>
-
-  <div class="split">
-    <div>
-      <div class="panel glow-cyan">
-        <div class="panel-head"><div class="ph-left"><h2>Bays</h2><span class="pill cyan" id="bayCount"><i class="dot"></i>—</span></div><div class="ph-right">click to configure · light / dark</div></div>
-        <div class="panel-body"><div class="bays" id="bays"><div class="empty">linking bays…</div></div></div>
-      </div>
-
-      <div class="panel" style="margin-top:12px">
-        <div class="panel-head"><div class="ph-left"><h2>Sub-agent pods</h2><span class="pill green" id="podCount">—</span></div><div class="ph-right">lower deck</div></div>
-        <div class="panel-body"><div class="pods" id="pods"></div></div>
-      </div>
-
-      <div class="panel" style="margin-top:12px">
-        <div class="panel-head"><div class="ph-left"><h2>Tasks</h2><span class="pill" id="taskCount">0</span></div><div class="ph-right">click for output</div></div>
-        <div class="panel-body" id="taskList" style="max-height:260px;overflow:auto"></div>
-      </div>
-
-      <div class="panel" style="margin-top:12px">
-        <div class="panel-head"><div class="ph-left"><h2>Harness log</h2></div><div class="ph-right"><span class="rec"></span> LIVE</div></div>
-        <div class="panel-body"><div class="logbox" id="harnessLog"><div class="di">waiting for the crew…</div></div></div>
-      </div>
-    </div>
-
-    <div class="side-stack">
-      <div class="panel">
-        <div class="panel-head"><div class="ph-left"><h2>Roster</h2></div><div class="ph-right" id="rosterCount">—</div></div>
-        <div class="panel-body" style="padding-top:6px">
-          <div id="roster"></div>
-          <button class="btn sm ghost" id="rosterAdd" style="margin-top:8px">${icon('plus', 11)} NEW SPECIALIST</button>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head"><div class="ph-left"><h2>Schedules</h2></div><div class="ph-right"><button class="btn sm ghost" id="schedNew" title="new schedule">${icon('plus', 10)}</button> <button class="btn sm ghost" id="integrations">DELIVERY</button></div></div>
-        <div class="panel-body" id="schedules"></div>
-      </div>
-
-      <div class="panel pad">
-        <div class="mono-sm" style="color:var(--pink)">// CANNED LINE</div>
-        <p class="muted" style="font-size:11.5px;margin:5px 0 0">“A crew is not a bigger model. It is a smaller model with somewhere to put its hands.”</p>
-        <div class="mono-sm" style="margin-top:8px">STATION · REV 07</div>
-      </div>
-    </div>
+  <div class="crew">
+    <section class="crew-stage" aria-label="Crew, live">
+      <div class="crew-scene" id="crewScene"></div>
+      <header class="crew-top">
+        <div class="crew-title"><h1>Crew</h1><span id="crewLine" class="mono">linking…</span></div>
+        <div class="crew-acts"><button class="btn sm" id="replay" title="Show the last recorded work again">${icon('play', 11)} REPLAY</button><button class="btn sm" id="recruit">${icon('plus', 11)} NEW AGENT</button><button class="btn sm magenta" id="stopAll" hidden>${icon('pause', 11)} STOP ALL</button></div>
+      </header>
+      <nav class="crew-list" id="crewList" aria-label="Agents"></nav>
+      <aside class="crew-agent" id="crewAgent" hidden></aside>
+      <div class="crew-feed mono" id="crewFeed" aria-live="off"></div>
+      <form class="crew-ask" id="crewAsk">
+        <select class="select" id="askWho" aria-label="Who gets it"></select>
+        <input class="input" id="askText" placeholder="Give the crew a mission…" autocomplete="off"/>
+        <button class="btn ghost sm" type="button" id="askMore" title="Choose the model and the way they work">OPTIONS</button>
+        <button class="btn cyan" type="submit">${icon('bolt', 12)} GO</button>
+      </form>
+    </section>
+    <div id="crewAppr"></div>
+    <div class="crew-tabs mono" role="tablist">${[['work', 'WORK'], ['models', 'MODELS'], ['notes', 'TEAM LOG'], ['plan', 'SCHEDULES'], ['log', 'EVERY EVENT']].map(([k, n]) => `<button role="tab" data-tab="${k}" class="${k === tab ? 'on' : ''}">${n}<em id="n-${k}"></em></button>`).join('')}</div>
+    <section class="crew-pane" id="crewPane"></section>
   </div>`;
 }
 
-let commsPod = null;
-const stars = (n) => '★★★★★'.slice(0, Math.round(n)) + '☆☆☆☆☆'.slice(0, 5 - Math.round(n));
-const avg = (a) => (a?.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
-const STATUS_CLS = { running: 'yellow', done: 'green', unfinished: 'yellow', failed: 'red', stopped: '', interrupted: 'red', resumed: 'cyan' };
-function crewCard(p) {
-  const working = (p.working || 0) > 0;
-  const bay = data.bays.find((b) => b.id === p.bay);
-  const proposed = (p.beliefs || []).filter((b) => b.status === 'proposed').length;
-  return `<button class="crew-card ${working ? 'working' : ''} ${p.on === false ? 'off' : ''} ${commsPod === p.name ? 'sel' : ''}" data-crew="${esc(p.id)}" style="--pc:${esc(p.color || 'var(--cyan)')}">
-    <div class="cc-top"><span class="cc-av">${esc(p.name.slice(0, 2).toUpperCase())}</span><div class="cc-id"><b>${esc(p.name)}</b><small>${esc(String(p.class || 'specialist').toUpperCase())}</small></div><span class="cc-lamp" title="${working ? 'live run' : 'idle'}"></span></div>
-    <div class="cc-role">${esc(p.role)}</div>
-    <div class="cc-meta mono"><span>${esc(bay ? bay.name : 'follows task')}</span><span>${p.runs || 0} runs</span><span class="cc-stars">${p.ratings?.length ? stars(avg(p.ratings)) : '—'}</span></div>
-    <div class="cc-foot">${(p.tools || []).slice(0, 4).map((t) => `<i>${esc(t.replace(/_/g, ' '))}</i>`).join('')}${proposed ? `<em>${proposed} belief${proposed > 1 ? 's' : ''} to review</em>` : ''}</div>
-  </button>`;
+/* ------------------------------------------------------------------- paint */
+const same = new WeakMap();
+/* Writes HTML only when it changed: nothing flickers, and a scrolled list stays where it is. */
+function put(el, html) { if (el && same.get(el) !== html) { same.set(el, html); el.innerHTML = html; } }
+
+function paint() {
+  if (!data || !$('#crewList')) return;
+  const run = running(), core = data.sys?.core, e = data.sys?.engine || {};
+  put($('#crewLine'), `${data.pods.length} agents · <b class="${run.length ? 'hot' : ''}">${run.length ? `${run.length} job${run.length > 1 ? 's' : ''} running` : 'ready'}</b>${core?.last?.out_tokens > 20 ? ` · ${Math.round(core.last.decode_tps)} tok/s` : ''} · ${esc(e.state === 'ready' ? 'model on' : e.state === 'loading' ? 'model loading' : 'no model loaded')}`);
+  $('#stopAll').hidden = !run.length;
+  const list = [...data.pods].sort((a, b) => (b.id === 'seravex') - (a.id === 'seravex') || isBusy(b) - isBusy(a));
+  put($('#crewList'), list.map((p) => `<button data-pick="${esc(p.id)}" class="${isBusy(p) ? 'busy' : ''} ${p.on === false ? 'off' : ''} ${picked === p.id ? 'on' : ''}" style="--pc:${esc(p.color || 'var(--cyan)')}"><i></i><span><b>${esc(nameOf(p))}</b><small>${esc(isBusy(p) ? noteOf(p) : p.on === false ? 'off duty' : p.class || 'agent')}</small></span></button>`).join(''));
+  const sel = $('#askWho'), was = sel.value || 'seravex';
+  put(sel, list.filter((p) => p.on !== false).map((p) => `<option value="${esc(p.id)}">${esc(nameOf(p))}</option>`).join('')); sel.value = was; if (!sel.value) sel.value = 'seravex';
+  put($('#crewAppr'), (data.approvals || []).map((a) => `<div class="crew-ok"><span class="mono">YOUR YES?</span><div><b>${esc(a.actor)}</b> wants <b>${esc(String(a.tool).replace(/_/g, ' '))}</b><small>${esc(String(a.detail).slice(0, 200))}</small></div><button class="btn sm cyan" data-appr="${esc(a.id)}|1">ALLOW ONCE</button><button class="btn sm ghost" data-appr="${esc(a.id)}|0">NO</button></div>`).join(''));
+  $('#n-work').textContent = run.length ? ` ${run.length}` : ''; $('#n-models').textContent = ` ${data.bays.length}`;
+  paintFeed(); paintAgent(); paintPane();
 }
-function workerRow(t, w) {
-  return `<div class="wk-row"><span class="wk-kind mono">${esc(w.kind.toUpperCase())}</span><b>${esc(w.pod)}</b><span class="wk-p">${esc(w.prompt.slice(0, 90))}</span><span class="pill ${STATUS_CLS[w.status] || ''}">${esc(w.status.toUpperCase())}</span>${w.status === 'running' ? `<button class="btn ghost sm" data-wstop="${esc(t.id)}|${esc(w.id)}">INTERRUPT</button>` : ['interrupted', 'failed', 'stopped', 'unfinished'].includes(w.status) ? `<button class="btn ghost sm" data-wresume="${esc(t.id)}|${esc(w.id)}">RESUME</button>` : ''}</div>`;
+const noteOf = (p) => running().find((t) => t.pod === p.name || (p.id === 'seravex' && !t.pod))?.note || 'working';
+function paintFeed() { put($('#crewFeed'), data.log.slice(0, 5).map((r) => `<div><b class="${esc(r.cls)}">${esc(r.who)}</b> ${esc(String(r.msg).slice(0, 110))}</div>`).join('')); }
+
+function paintAgent(force) {
+  const box = $('#crewAgent'), p = data.pods.find((x) => x.id === picked);
+  box.hidden = !p; $('.crew-stage').classList.toggle('open', Boolean(p));
+  if (!p) return;
+  if (!force && box.dataset.id === p.id && box.contains(document.activeElement) && document.activeElement.id !== 'agentText') return;
+  if (box.dataset.id !== p.id) {
+    box.dataset.id = p.id;
+    box.innerHTML = `<div class="ca-head" style="--pc:${esc(p.color || 'var(--cyan)')}"><span class="ca-av">${esc(nameOf(p).slice(0, 2).toUpperCase())}</span><div><h2>${esc(nameOf(p))}</h2><small id="caRole"></small></div><button class="icon-btn" id="caX" aria-label="Close">✕</button></div>
+      <div class="ca-facts mono" id="caFacts"></div><div class="ca-talk" id="caTalk"></div>
+      <form id="agentForm" class="ca-form"><input class="input" id="agentText" placeholder="Message ${esc(nameOf(p))}…" autocomplete="off"/><button class="btn cyan sm" type="submit">SEND</button></form>
+      <div class="ca-acts"><button class="btn sm" id="caEdit">EDIT AGENT</button><button class="btn sm ghost" id="caStop">STOP</button></div>`;
+  }
+  const t = data.tasks.find((x) => x.pod === p.name || (p.id === 'seravex' && !x.pod && x.bay === 'local')), bay = data.allBays.find((b) => b.id === p.bay);
+  $('#caRole').textContent = p.role || '';
+  put($('#caFacts'), [p.runs ? `${p.runs} runs` : '', `${(p.tools || []).length} tools`, bay ? bay.name : 'your model', p.ratings?.length ? stars(avg(p.ratings)) : ''].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join(''));
+  put($('#caTalk'), t ? `<div class="ct-you"><span class="mono">YOU</span>${esc(String(t.text).split('\n\n(')[0].slice(0, 600))}</div><div class="ct-them"><span class="mono">${esc(String(t.status).toUpperCase())} · ${t.toolCalls || 0} TOOLS · ${esc(relTime(t.createdAt))}</span><div class="md">${t.output ? renderMarkdown(String(t.output).slice(0, 5000)) : t.status === 'running' ? `<span class="muted">${esc(t.note || 'working…')}</span>` : `<span class="muted">${esc(t.error || 'no output')}</span>`}</div>${workers(t)}${['done', 'unfinished'].includes(t.status) ? rate(t) : ''}</div>` : `<p class="muted">No work for ${esc(nameOf(p))} yet. Send it a message.</p>`);
+  $('#caStop').disabled = t?.status !== 'running'; $('#caStop').dataset.task = t?.id || '';
 }
-function paintCrew() {
-  const pods = data.pods || [];
-  if (!commsPod || !pods.some((p) => p.name === commsPod)) commsPod = (pods.find((p) => p.on !== false) || {}).name || null;
-  $('#crewN').textContent = `${pods.length} aboard · ${pods.filter((p) => (p.working || 0) > 0).length} live`;
-  $('#crewGrid').innerHTML = pods.map(crewCard).join('') || '<div class="empty">no crew yet · recruit one</div>';
-  $('#commsWho').innerHTML = pods.filter((p) => p.on !== false).map((p) => `<button class="cd-chip ${p.name === commsPod ? 'on' : ''}" data-cpick="${esc(p.name)}" style="--bc:${esc(p.color || 'var(--cyan)')}"><i></i>${esc(p.name)}</button>`).join('');
-  const t = data.tasks.find((x) => x.pod === commsPod);
-  const st = $('#commsState');
-  st.textContent = t ? String(t.status).toUpperCase() : 'IDLE';
-  st.className = `pill cd-push ${t ? STATUS_CLS[t.status] || '' : ''}`;
-  $('#commsStop').disabled = !(t && t.status === 'running');
-  $('#commsStop').dataset.task = t?.id || '';
-  const lines = data.log.filter((r) => String(r.who).toLowerCase() === String(commsPod).toLowerCase()).slice(0, 4).reverse();
-  $('#commsThread').innerHTML = t ? `
-    <div class="ct-you"><span class="mono">YOU</span>${esc(t.text)}</div>
-    <div class="ct-them"><span class="mono">${esc(String(commsPod).toUpperCase())} · ${t.toolCalls || 0} TOOLS · ${esc(relTime(t.createdAt))}</span>
-      <div class="md">${t.output ? renderMarkdown(String(t.output).slice(0, 5000)) : t.status === 'running' ? '<span class="muted">working…</span>' : `<span class="muted">${esc(t.error || 'no output')}</span>`}</div>
-      ${lines.length ? `<div class="ct-log mono">${lines.map((r) => `<div>· ${esc(r.msg)}</div>`).join('')}</div>` : ''}
-      ${['done', 'unfinished'].includes(t.status) ? `<div class="ct-rate">rate this work <span>${[1, 2, 3, 4, 5].map((n) => `<button data-rate="${esc(t.id)}|${n}" class="${(t.rating || 0) >= n ? 'on' : ''}">★</button>`).join('')}</span></div>` : ''}
-    </div>` : '<div class="empty">no work for this crew member yet · send it a message</div>';
-  const run = t && t.workers?.length ? t : data.tasks.find((x) => x.workers?.length && x.status === 'running');
-  $('#commsWorkers').innerHTML = run?.workers?.length ? `<div class="cd-mk mono">WORKER TREE · ${esc(run.id)}</div>${run.workers.map((w) => workerRow(run, w)).join('')}` : '';
-  $('#commsAppr').innerHTML = (data.approvals || []).map((a) => `<div class="appr"><span class="mono">APPROVE?</span><b>${esc(a.actor)}</b> wants <b>${esc(a.tool)}</b><small>${esc(String(a.detail).slice(0, 160))}</small><button class="btn sm" data-appr="${esc(a.id)}|1">ALLOW</button><button class="btn ghost sm" data-appr="${esc(a.id)}|0">DENY</button></div>`).join('');
+const rate = (t) => `<div class="ct-rate">rate this work <span>${[1, 2, 3, 4, 5].map((n) => `<button data-rate="${esc(t.id)}|${n}" class="${(t.rating || 0) >= n ? 'on' : ''}">★</button>`).join('')}</span></div>`;
+const workers = (t) => (t.workers?.length ? `<div class="crew-wk">${t.workers.slice(-12).map((w) => `<div><i class="${esc(w.status)}"></i><b>${esc(w.pod)}</b><span>${esc(String(w.prompt).slice(0, 90))}</span>${w.status === 'running' ? `<button class="btn sm ghost" data-wstop="${esc(t.id)}|${esc(w.id)}">STOP</button>` : w.status === 'interrupted' || w.status === 'failed' ? `<button class="btn sm ghost" data-wresume="${esc(t.id)}|${esc(w.id)}">AGAIN</button>` : `<em class="mono">${esc(w.status)}</em>`}</div>`).join('')}</div>` : '');
+
+const PANES = {
+  work: () => (data.tasks.length ? `<div class="crew-jobs">${data.tasks.slice(0, 24).map((t) => `<article class="crew-job ${esc(t.status)}" data-task="${esc(t.id)}" tabindex="0"><div><span class="pill ${STATUS_PILL[t.status] || ''}">${esc(String(t.status).toUpperCase())}</span><b>${esc(t.pod || (t.bay === 'local' ? data.headName : t.bay))}</b><time>${esc(relTime(t.createdAt))}</time></div><p>${esc(String(t.text).split('\n\n(')[0].slice(0, 170))}</p>${t.status === 'running' ? `<small>${esc(t.note || 'working…')}</small>` : ''}${workers(t)}<footer class="mono">${t.toolCalls || 0} tools${t.workers?.length ? ` · ${t.workers.length} helpers` : ''}${t.usage ? ` · ${fmtInt((t.usage.prompt_tokens || 0) + (t.usage.completion_tokens || 0))} tok` : ''}</footer></article>`).join('')}</div>` : '<div class="empty">No work yet. Give the crew a mission above.</div>'),
+  models: () => `<div class="crew-bays">${data.bays.map((b) => `<button data-bay="${esc(b.id)}" style="--bc:${esc(b.color)}" class="${b.working ? 'busy' : ''}"><span class="ca-av">${GLYPH[b.id] || esc(b.id.slice(0, 2).toUpperCase())}</span><div><b>${esc(b.name)}</b><small>${esc(b.kind === 'main' ? data.sys?.engine?.model || 'no model loaded' : b.model || 'no model')}</small><small class="mono">${b.runs || 0} runs · ${fmtK(b.usedToday)} tokens today · ${pct(b.usedToday, b.budget)}% of the day</small></div></button>`).join('')}<button id="connectBay" class="add">${icon('plus', 14)}<div><b>Connect a model</b><small>Grok, Gemini, ChatGPT or any key</small></div></button></div>${engineRow()}`,
+  plan: () => `<div class="crew-row"><button class="btn sm" id="schedNew">${icon('plus', 10)} NEW SCHEDULE</button><button class="btn sm ghost" id="integrations">WHERE RESULTS GO</button></div>${data.schedules.length ? data.schedules.map((s) => `<div class="crew-line"><button class="link" data-sched-edit="${esc(s.id)}"><b>${esc(s.name)}</b><small>${esc(s.when || '')}${s.lastRun ? ` · last ${esc(relTime(s.lastRun))} · ${esc(s.lastStatus || '')}` : ''}</small></button><button class="pill ${s.active ? 'green' : ''}" data-sched="${esc(s.id)}">${s.running ? 'RUNNING' : s.active ? 'ON' : 'OFF'}</button></div>`).join('') : '<div class="empty">No schedules.</div>'}`,
+  log: () => `<div class="logbox">${data.log.map((r) => `<div><span class="t">${esc(r.t)}</span><span class="${esc(r.cls)}">${esc(r.who)}</span> <span>${esc(r.msg)}</span></div>`).join('')}</div>`,
+  notes: () => notes
+};
+function engineRow() {
+  const c = data.sys?.core; if (!c) return '';
+  const cell = (n, v, f) => `<div><span>${n}</span><b class="mono">${v}</b><i style="--w:${Math.round(100 * Math.max(0, Math.min(1, f)))}%"></i></div>`;
+  return `<div class="crew-eng">${cell('Model on the card', `${Math.round(100 * c.expert_slots / Math.max(1, c.experts_total))}%`, c.expert_slots / Math.max(1, c.experts_total))}${cell('Card memory', `${c.vram_used_gb.toFixed(1)} / ${c.vram_total_gb.toFixed(0)} GB`, c.vram_used_gb / c.vram_total_gb)}${cell('PC memory', `${(data.sys.ramUsed / 2 ** 30).toFixed(0)} / ${(data.sys.ramTotal / 2 ** 30).toFixed(0)} GB`, data.sys.ramUsed / data.sys.ramTotal)}${cell('Agents kept ready', String((c.state_cache?.ram_states || 0) + (c.state_cache?.ssd_states || 0)), (c.state_cache?.ram_states || 0) / 24)}</div>`;
+}
+let notes = '<div class="empty">reading…</div>';
+function paintPane() { if (tab !== 'notes' || same.get($('#crewPane')) == null) put($('#crewPane'), PANES[tab]()); }
+async function loadNotes(ctx) {
+  try {
+    const n = await ctx.api.get(`/api/crew/notes?which=${noteTab}`);
+    const secs = n.text.split(/\n(?=## )/).filter((x) => x.trim()); if (noteTab === 'log') secs.reverse();      // newest first
+    notes = `<div class="crew-row"><button class="btn sm ${noteTab === 'log' ? 'cyan' : 'ghost'}" data-note="log">TEAM LOG</button><button class="btn sm ${noteTab === 'playbook' ? 'cyan' : 'ghost'}" data-note="playbook">PLAYBOOK</button><input class="input" id="noteFind" placeholder="Find in it…"/><small class="mono muted">${esc(n.file || '')}</small></div>
+      ${n.error ? `<div class="empty">${esc(n.error)}</div>` : !n.file ? '<div class="empty">Choose the file in Matrix → Team log. Outside agents (Grok, Claude) and you write to it; it is only shown here.</div>' : secs.slice(0, 40).map((x) => `<article class="crew-note md">${renderMarkdown(x.slice(0, 14000))}</article>`).join('')}`;
+  } catch (err) { notes = `<div class="empty">${esc(err.message)}</div>`; }
+  if (tab === 'notes') put($('#crewPane'), notes);
+}
+
+function pick(ctx, id) { picked = id === picked ? null : id; stage?.focus(picked); if (data) paint(); }
+
+let pending = null, asked = 0;
+/* At most one read of the station every 350 ms, however many events come in. */
+async function refresh(ctx, now) {
+  if (!now) { if (pending) return; pending = setTimeout(() => { pending = null; refresh(ctx, true); }, Math.max(0, 350 - (Date.now() - asked))); return; }
+  asked = Date.now();
+  const d = await ctx.api.get('/api/station');
+  d.allBays = d.bays; d.bays = d.bays.filter((b) => b.kind === 'main' || b.ready); d.headName = ctx.state.settings?.agent_name || 'SERAVEX';
+  data = d; if (!$('#crewList')) return;
+  stage?.update(d); stage?.writing(d.tasks.some((t) => t.status === 'running' && t.bay === 'local')); paint();
+}
+
+function newAgentModal(ctx) {
+  const tools = data?.tools || [];
+  modal(`
+    <div class="kicker">// CREW · NEW AGENT</div>
+    <h2 style="margin-top:4px">A new specialist</h2>
+    <p>Pick a starting point, give it one job, and it joins the crew.</p>
+    <div class="crew-tpl">${Object.entries(TEMPLATES).map(([k, t]) => `<button class="btn" data-tpl="${k}"><b>${k}</b><small>${esc(t.role)}</small></button>`).join('')}</div>
+    <div class="form-grid" style="margin-top:10px"><div class="field"><label>Name</label><input class="input" id="podName" placeholder="e.g. archivist"/><small class="mono muted" id="podSlug"></small></div><div class="field"><label>Class</label><input class="input" id="podClass" placeholder="engineer"/></div></div>
+    <div class="field" style="margin-top:8px"><label>Its one job</label><input class="input" id="podRole" placeholder="e.g. indexes old runs and answers from them"/></div>
+    <div class="field" style="margin-top:8px"><label>How it works and talks</label><textarea class="input" id="podPers"></textarea></div>
+    <details style="margin-top:8px"><summary class="mono-sm">TOOLS · <span id="podTn"></span></summary><div class="grid-2" style="margin-top:6px">${tools.map((t) => `<label class="check"><input type="checkbox" data-tool="${esc(t)}"/><span><b>${esc(t.replace(/_/g, ' '))}</b></span></label>`).join('')}</div></details>
+    <div class="m-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn cyan" id="podGo">${icon('plus', 12)} ADD TO THE CREW</button></div>`, {
+    onMount(card, close) {
+      const f = { n: $('#podName', card), c: $('#podClass', card), r: $('#podRole', card), p: $('#podPers', card) }, boxes = $$('[data-tool]', card);
+      const slug = () => f.n.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').slice(0, LIM.name).replace(/-+$/, '');
+      const say = () => { $('#podTn', card).textContent = `${boxes.filter((b) => b.checked).length} chosen`; const s = slug(); $('#podSlug', card).textContent = s && s !== f.n.value ? `saved as ${s}` : ''; };
+      const use = (k) => { const t = TEMPLATES[k]; f.c.value = t.klass; f.r.value = t.role; f.p.value = t.personality; boxes.forEach((b) => { b.checked = t.tools.includes(b.dataset.tool); }); [f.r, f.p].forEach((x) => x.dispatchEvent(new Event('input'))); $$('[data-tpl]', card).forEach((b) => b.classList.toggle('cyan', b.dataset.tpl === k)); say(); };
+      count(f.r, LIM.role); count(f.p, LIM.personality); card.addEventListener('input', say); $('[data-close]', card).onclick = close;
+      $$('[data-tpl]', card).forEach((b) => { b.onclick = () => use(b.dataset.tpl); }); use('engineer'); f.n.focus();
+      $('#podGo', card).onclick = async () => {
+        if (!slug()) return toast('give it a name', { title: 'CREW', err: true });
+        if (f.r.value.length > LIM.role || f.p.value.length > LIM.personality) return toast('a text is too long: Duet would cut it', { title: 'CREW', err: true });
+        try { const r = await ctx.api.post('/api/pods', { name: slug(), role: f.r.value.trim(), class: f.c.value.trim(), personality: f.p.value.trim(), tools: boxes.filter((b) => b.checked).map((b) => b.dataset.tool) }); close(); toast(`${r.pod.name} joined the crew`, { title: 'CREW' }); await refresh(ctx, true); picked = null; pick(ctx, r.pod.id); }
+        catch (err) { toast(err.message, { title: 'CREW', err: true }); }
+      };
+    }
+  });
+}
+
+function connectModal(ctx) {
+  const off = (data?.allBays || []).filter((b) => !(b.kind === 'main' || b.ready));
+  if (!off.length) return toast('every model is connected', { title: 'MODELS' });
+  modal(`<div class="kicker">// CREW · CONNECT A MODEL</div><h2 style="margin-top:4px">Add an outside model</h2><p>It joins once it has a working key or sign-in. Your own model is always aboard.</p>
+    <div style="display:grid;gap:6px;margin-top:10px">${off.map((b) => `<button class="btn" data-cb="${esc(b.id)}" style="justify-content:flex-start">${esc(b.name)} <span class="muted" style="margin-left:8px">${esc(b.role)}</span></button>`).join('')}</div>
+    <div class="m-actions"><button class="btn ghost" data-close>Close</button></div>`, { onMount(card, close) { $('[data-close]', card).onclick = close; card.addEventListener('click', (e) => { const x = e.target.closest('[data-cb]'); if (!x) return; close(); const b = off.find((y) => y.id === x.dataset.cb); if (b) bayModal(ctx, b); }); } });
 }
 
 function dossierModal(ctx, p) {
@@ -196,7 +196,8 @@ function dossierModal(ctx, p) {
       <div id="dBeliefs">${beliefs.length ? beliefs.map((b) => `<div class="belief ${esc(b.status)}"><span>${esc(b.text)}</span><em>${esc(b.status)}</em>${b.status !== 'accepted' ? `<button class="btn sm" data-bel="${esc(b.id)}|accepted">ACCEPT</button>` : ''}${b.status !== 'struck' ? `<button class="btn ghost sm" data-bel="${esc(b.id)}|struck">STRIKE</button>` : ''}<button class="btn ghost sm" data-bel="${esc(b.id)}|delete">×</button></div>`).join('') : '<div class="muted" style="font-size:11px">none yet · agents propose beliefs as they learn how you work</div>'}</div>
       <div style="display:flex;gap:6px;margin-top:6px"><input class="input" id="dNewBelief" placeholder="Add one yourself, e.g. prefers working demos over specs"/><button class="btn sm" id="dAddBelief">ADD</button></div>
     </div>
-    <div class="m-actions"><button class="btn ghost" data-close>Close</button><button class="btn" id="dComms">OPEN COMMS</button><button class="btn cyan" id="dSave">SAVE DOSSIER</button></div>`, {
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="dOn" ${p.on !== false ? 'checked' : ''}/><span><b>On duty</b><small>an agent off duty gets no work</small></span></label>
+    <div class="m-actions">${BUILTIN.has(p.id) ? '' : '<button class="btn ghost" id="dDel" style="margin-right:auto">REMOVE</button>'}<button class="btn ghost" data-close>Close</button><button class="btn" id="dComms">TALK</button><button class="btn cyan" id="dSave">SAVE DOSSIER</button></div>`, {
     onMount(card, close) {
       $('[data-close]', card).onclick = close;
       const post = (patch) => ctx.api.post(`/api/pods/${encodeURIComponent(p.id)}`, patch);
@@ -204,17 +205,23 @@ function dossierModal(ctx, p) {
         const b = e.target.closest('[data-bel]');
         if (!b) return;
         const [id, status] = b.dataset.bel.split('|');
-        try { const r = await post({ belief: { id, status } }); close(); refresh(ctx).then(() => dossierModal(ctx, r.pod)); } catch (err) { toast(err.message, { title: 'DOSSIER', err: true }); }
+        try { const r = await post({ belief: { id, status } }); close(); refresh(ctx, true).then(() => dossierModal(ctx, r.pod)); } catch (err) { toast(err.message, { title: 'DOSSIER', err: true }); }
       });
       $('#dAddBelief', card).onclick = async () => {
         const v = $('#dNewBelief', card).value.trim();
         if (!v) return;
-        try { const r = await post({ addBelief: v }); close(); refresh(ctx).then(() => dossierModal(ctx, r.pod)); } catch (err) { toast(err.message, { title: 'DOSSIER', err: true }); }
+        try { const r = await post({ addBelief: v }); close(); refresh(ctx, true).then(() => dossierModal(ctx, r.pod)); } catch (err) { toast(err.message, { title: 'DOSSIER', err: true }); }
       };
-      $('#dComms', card).onclick = () => { commsPod = p.name; close(); paintCrew(); $('#commsText')?.focus(); };
+      $('#dComms', card).onclick = () => { close(); pick(ctx, p.id); $('#agentText')?.focus(); };
+      count($('#dRole', card), LIM.role); count($('#dPers', card), LIM.personality); count($('#dClass', card), LIM.klass); count($('#dNewBelief', card), LIM.belief);
+      const del = $('#dDel', card);
+      if (del) del.onclick = async () => {
+        if (del.dataset.sure !== '1') { del.dataset.sure = '1'; del.textContent = 'REALLY REMOVE?'; return; }
+        try { await ctx.api.del(`/api/pods/${encodeURIComponent(p.id)}`); close(); picked = null; toast(`${p.name} removed`, { title: 'CREW' }); refresh(ctx, true); } catch (err) { toast(err.message, { title: 'CREW', err: true }); }
+      };
       $('#dSave', card).onclick = async () => {
         try {
-          await post({ class: $('#dClass', card).value.trim(), role: $('#dRole', card).value.trim(), bay: $('#dBay', card).value, model: $('#dModel', card).value.trim(), personality: $('#dPers', card).value.trim(), tools: $$('[data-dtool]', card).filter((c) => c.checked).map((c) => c.dataset.dtool) });
+          await post({ on: $('#dOn', card).checked, class: $('#dClass', card).value.trim(), role: $('#dRole', card).value.trim(), bay: $('#dBay', card).value, model: $('#dModel', card).value.trim(), personality: $('#dPers', card).value.trim(), tools: $$('[data-dtool]', card).filter((c) => c.checked).map((c) => c.dataset.dtool) });
           toast('dossier saved', { title: 'CREW' });
           close();
           refresh(ctx);
@@ -222,92 +229,6 @@ function dossierModal(ctx, p) {
       };
     }
   });
-}
-
-let selBay = null;
-const gb = (b) => (b / 1073741824).toFixed(1);
-function meter(label, val, frac, cls = '') {
-  const f = Math.max(0, Math.min(1, frac || 0));
-  return `<div class="cd-meter ${cls}"><div class="cd-mrow"><span>${esc(label)}</span><b class="mono">${esc(val)}</b></div><div class="cd-track"><i style="width:${(f * 100).toFixed(1)}%"></i></div></div>`;
-}
-function paintDeck() {
-  const d = data, sys = d.sys || {}, core = sys.core;
-  const ready = d.bays.filter((b) => b.ready).length;
-  $('#cdTicker').textContent = `ORBITAL RING 07 · ${d.pods.length} AGENTS DOCKED · ${d.live} LIVE RUNS · ${d.toolRate} TOOL CALLS/MIN`;
-  $('#cdSector').innerHTML = `SECTOR // L2-ORBIT <i class="dot ${ready ? 'on' : ''}"></i> BAYS LIT ${ready}/${d.bays.length}`;
-  $('#cdVelocity').textContent = `RING VELOCITY · ${d.toolRate}/MIN · ENGINE ${String(sys.engine?.state || 'idle').toUpperCase()}`;
-  $('#cdBayN').textContent = `${d.bays.length} CREW BAYS`;
-  if (!selBay || !d.bays.some((b) => b.id === selBay)) selBay = (d.bays.find((b) => b.working) || d.bays.find((b) => b.ready) || d.bays[0] || {}).id;
-  $('#cdChips').innerHTML = d.bays.map((b, i) => `<button class="cd-chip ${b.id === selBay ? 'on' : ''} ${b.working ? 'working' : ''}" data-sel="${esc(b.id)}" style="--bc:${esc(b.color)}" title="${esc(b.name)}"><i></i>${String(i + 1).padStart(2, '0')}</button>`).join('');
-  const b = d.bays.find((x) => x.id === selBay);
-  if (b) {
-    const i = d.bays.indexOf(b) + 1;
-    const state = b.on === false ? 'DARK' : !b.ready ? 'NO KEY' : b.working ? 'WORKING' : 'LIT';
-    const mine = d.log.filter((r) => `${r.who} ${r.msg}`.toLowerCase().includes(b.name.toLowerCase()) || String(r.who).toLowerCase().includes(b.id)).slice(0, 4);
-    const rows = (mine.length ? mine : d.log.slice(0, 3));
-    $('#cdBay').innerHTML = `
-      <div class="cd-card" style="--bc:${esc(b.color)}">
-        <div class="cd-card-k mono">BAY ${String(i).padStart(2, '0')} · ${esc(String(b.role || '').toUpperCase())}<span class="cd-state ${b.working ? 'hot' : ''}">${state}</span></div>
-        <div class="cd-who"><span class="cd-av">${GLYPH[b.id] || esc(b.id.slice(0, 2).toUpperCase())}</span><div><h3>${esc(b.name)}</h3><div class="mono cd-dim">${esc(b.kind === 'main' ? 'Duet engine host' : b.model || 'no model')} · ${esc(b.role || '')}</div></div></div>
-      </div>
-      <div class="cd-tiles">
-        <div><span>RUNS</span><b>${b.runs || 0}</b></div>
-        <div><span>BUDGET</span><b>${pct(b.usedToday, b.budget)}%</b></div>
-        <div><span>TOKENS</span><b>${fmtK(b.usedToday)}</b></div>
-      </div>
-      <div class="cd-mission mono"><div class="cd-mk">MISSION // ${b.working ? 'ACTIVE' : 'STANDBY'}</div>${rows.length ? rows.map((r) => `<div>&gt; ${esc(r.msg)}</div>`).join('') : '<div class="cd-dim">no traffic yet</div>'}</div>
-      <div class="cd-tags">${(b.gears || []).map((g) => `<span>${esc(g)}</span>`).join('')}</div>
-      <div class="cd-btns"><button class="btn cd-go" data-dbay="${esc(b.id)}" ${b.ready ? '' : 'disabled'}>${icon('bolt', 12)} DISPATCH TO BAY</button><button class="btn ghost" data-bay="${esc(b.id)}">Configure</button></div>`;
-  }
-  const feed = d.log.slice(0, 4); // the harness log is newest first
-  $('#cdFeed').innerHTML = feed.length ? feed.map((r) => `<div class="cd-row"><span class="cd-who2 mono ${esc(r.cls)}">${esc(r.who)}</span><span class="cd-msg">${esc(r.msg)}</span><span class="cd-t mono">${esc(r.t)}</span></div>`).join('') : '<div class="empty">waiting for the crew…</div>';
-  $('#cdComms').innerHTML = `<i class="dot"></i>${ready} BAYS ON COMMS`;
-  const local = d.bays.find((x) => x.id === 'local');
-  const parts = [];
-  if (core) {
-    parts.push(meter('GPU expert pool', `${core.vram_used_gb.toFixed(1)} / ${core.vram_total_gb.toFixed(0)} GB`, core.vram_used_gb / core.vram_total_gb, 'warm'));
-    const h = core.hits + core.misses;
-    parts.push(meter('Expert cache hits', h ? `${((core.hits / h) * 100).toFixed(1)}%` : '—', h ? core.hits / h : 0));
-    parts.push(meter('Experts in VRAM', `${core.expert_slots} / ${core.experts_total}`, core.expert_slots / core.experts_total, 'violet'));
-    const sc = core.state_cache;
-    if (sc) parts.push(meter('Agent states · RAM / SSD', `${sc.ram_states} · ${sc.ram_gb} GB / ${sc.ssd_states} · ${sc.ssd_gb} GB`, (sc.hits_ram + sc.hits_ssd) / Math.max(1, sc.hits_ram + sc.hits_ssd + sc.misses)));
-  } else parts.push(meter('Duet engine', sys.engine?.state === 'loading' ? 'loading…' : 'no model loaded', 0));
-  if (sys.ramTotal) parts.push(meter('System RAM', `${gb(sys.ramUsed)} / ${gb(sys.ramTotal)} GB`, sys.ramUsed / sys.ramTotal, 'violet'));
-  if (local) parts.push(meter('Local model budget', `${fmtK(local.usedToday)} / ${fmtK(local.budget)}`, local.budget ? local.usedToday / local.budget : 0, 'warm'));
-  $('#cdSys').innerHTML = parts.join('') + (sys.engine?.model ? `<div class="cd-mrow cd-model"><span>Loaded model</span><b class="mono" title="${esc(sys.engine.model)}">${esc(sys.engine.model)}</b></div>` : '');
-  $('#cdSysState').textContent = sys.engine?.state === 'failed' ? 'ENGINE FAULT' : 'ALL NOMINAL';
-}
-
-function paint() {
-  if (!data || !document.getElementById('bays')) return;
-  paintDeck();
-  paintCrew();
-  $('#bays').innerHTML = data.bays.map((b) => bayHTML(b, b.working)).join('');
-  $('#bayCount').innerHTML = `<i class="dot"></i>${data.bays.filter((b) => b.ready).length}`;
-  $('#pods').innerHTML = data.pods.map(podHTML).join('');
-  const working = data.pods.filter((p) => (p.working || 0) > 0).length;
-  $('#podCount').textContent = `${working} working`;
-  $('#roster').innerHTML = data.pods.map((r) => `<div class="roster-row"><div class="who"><span class="ri" style="--rc:${esc(r.color)}">${esc(r.name.slice(0, 2).toUpperCase())}</span><div><div class="pname mono" style="font-size:9.5px">${esc(r.name)}</div><div class="mono-sm" style="font-size:7px">${esc(r.role)}</div></div></div><span class="pill">${r.runs || 0} RUNS</span></div>`).join('');
-  $('#rosterCount').textContent = `${data.pods.length} agents`;
-  $('#schedules').innerHTML = data.schedules.length ? data.schedules.map((s) => `<div class="roster-row"><div data-sched-edit="${esc(s.id)}" style="cursor:pointer"><div class="pname mono" style="font-size:9.5px">${esc(s.name)}${s.running ? ' · running' : ''}</div><div class="mono-sm" style="font-size:7px">${esc(s.when)} · ${esc(s.to)}${s.lastStatus === 'error' ? ' · last run failed' : ''}</div></div><span class="pill ${s.active ? 'green' : ''}" data-sched="${esc(s.id)}" style="cursor:pointer">${s.active ? 'ARMED' : 'PAUSED'}</span></div>`).join('') : '<div class="empty">no schedules</div>';
-  $('#taskCount').textContent = String(data.tasks.length);
-  $('#taskList').innerHTML = data.tasks.length ? data.tasks.slice(0, 20).map(taskRow).join('') : '<div class="empty" style="padding:14px">No tasks yet. Dispatch one.</div>';
-  paintLog(data.log);
-}
-
-function paintLog(rows) {
-  const box = document.getElementById('harnessLog');
-  if (!box) return;
-  box.innerHTML = rows.length ? rows.map(logRow).join('') : '<div class="di">waiting for the crew…</div>';
-}
-
-async function refresh(ctx) {
-  data = await ctx.api.get('/api/station');
-  // Only the local engine and connected cloud bays are part of the station; the rest wait behind + CONNECT.
-  data.allBays = data.bays;
-  data.bays = data.bays.filter((b) => b.kind === 'main' || b.ready);
-  station3d?.update(data);
-  paint();
 }
 
 /* ------------------------------------------------------------------ modals */
@@ -411,56 +332,6 @@ function dispatchModal(ctx, preset = {}) {
         } catch (err) { toast(err.message, { title: 'DISPATCH', err: true }); }
       };
       setTimeout(() => $('#taskText', card)?.focus(), 50);
-    }
-  });
-}
-
-function podModal(ctx, p) {
-  modal(`
-    <div class="kicker">// POD · ${esc(p.name.toUpperCase())}</div>
-    <h2 style="margin-top:4px">${esc(p.name)}</h2>
-    <p>${esc(p.role)}</p>
-    <div class="mono-sm" style="margin-top:8px">TOOLS</div>
-    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${(p.tools || []).map((t) => `<span class="tag on">${esc(t)}</span>`).join('') || '<span class="tag">none</span>'}</div>
-    <div class="mono-sm" style="margin-top:10px">${p.runs || 0} RUNS · ${(p.working || 0) > 0 ? 'WORKING NOW' : 'IDLE'}</div>
-    <label class="check" style="margin-top:10px"><input type="checkbox" id="pOn" ${p.on !== false ? 'checked' : ''}/><span><b>On duty</b><small>an off pod cannot be spawned</small></span></label>
-    <div class="m-actions"><button class="btn ghost" id="pDel" style="margin-right:auto">REMOVE</button><button class="btn ghost" data-close>Close</button><button class="btn cyan" id="pGo">${icon('bolt', 12)} DISPATCH TO THIS POD</button></div>`, {
-    onMount(card, close) {
-      $('[data-close]', card).onclick = close;
-      $('#pOn', card).onchange = async (e) => {
-        try { await ctx.api.post(`/api/pods/${p.id}`, { on: e.target.checked }); refresh(ctx); } catch (err) { toast(err.message, { title: 'POD', err: true }); }
-      };
-      $('#pDel', card).onclick = async () => {
-        try { await ctx.api.del(`/api/pods/${p.id}`); close(); toast(`${p.name} removed`, { title: 'STATION' }); refresh(ctx); } catch (err) { toast(err.message, { title: 'POD', err: true }); }
-      };
-      $('#pGo', card).onclick = () => { close(); dispatchModal(ctx, { pod: p.name }); };
-    }
-  });
-}
-
-function recruitModal(ctx) {
-  const tools = data?.tools || [];
-  const defaults = new Set(['read_file', 'write_file', 'list_dir', 'run_command', 'web_search', 'fetch_url']);
-  modal(`
-    <div class="kicker">// STATION · RECRUIT</div>
-    <h2 style="margin-top:4px">A new specialist</h2>
-    <p>Name it, give it one job and its tools, and it gets its own pod.</p>
-    <div class="field" style="margin-top:10px"><label>Name</label><input class="input" id="podName" placeholder="e.g. archivist" /></div>
-    <div class="field" style="margin-top:8px"><label>Role</label><input class="input" id="podRole" placeholder="e.g. indexes old runs and answers from them" /></div>
-    <div class="mono-sm" style="margin-top:10px">TOOLS</div>
-    <div class="grid-2" style="margin-top:6px">${tools.map((t) => `<label class="check"><input type="checkbox" data-tool="${esc(t)}" ${defaults.has(t) ? 'checked' : ''}/><span><b>${esc(t)}</b></span></label>`).join('')}</div>
-    <div class="m-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn magenta" id="podGo">${icon('plus', 12)} RECRUIT</button></div>`, {
-    onMount(card, close) {
-      $('[data-close]', card).onclick = close;
-      $('#podGo', card).onclick = async () => {
-        const body = { name: $('#podName', card).value.trim(), role: $('#podRole', card).value.trim(), tools: $$('[data-tool]', card).filter((c) => c.checked).map((c) => c.dataset.tool) };
-        try {
-          const r = await ctx.api.post('/api/pods', body);
-          close();
-          toast(`${r.pod.name} joined the crew`, { title: 'STATION' });
-          refresh(ctx);
-        } catch (err) { toast(err.message, { title: 'RECRUIT', err: true }); }
-      };
     }
   });
 }
@@ -572,99 +443,76 @@ function integrationsModal(ctx) {
 }
 
 /* ------------------------------------------------------------------- mount */
-let station3d = null;
+/* Shows the recorded events of the last work again, faster: the same signals, marked as a replay. */
+let replaying = 0;
+function replay() {
+  if (!data || !stage || replaying) return;
+  const rows = data.log.slice(0, 40).reverse(), root = $('.crew-stage'); if (!rows.length) return toast('nothing recorded yet', { title: 'CREW' });
+  root.classList.add('replay'); let i = 0;
+  replaying = setInterval(() => {
+    const r = rows[i++];
+    if (!r || !$('.crew-stage')) { clearInterval(replaying); replaying = 0; root.classList.remove('replay'); return; }
+    if (/dispatched|spawned|summoned/.test(r.msg)) stage.worker({ who: r.who, on: true });
+    else if (/^(done|not finished|task (done|unfinished))/.test(r.msg)) stage.worker({ who: r.who, on: false, status: /^(done|task done)/.test(r.msg) ? 'done' : 'failed' });
+    else { const tool = (data.tools || []).find((t) => String(r.msg).startsWith(t)); if (tool) { stage.act({ who: r.who, tool, on: true }); setTimeout(() => stage?.act({ who: r.who, tool, on: false, ok: r.cls !== 're' }), 500); } }
+  }, 260);
+}
+
 export function mount(el, ctx) {
-  data = null;
-  import('../station3d.js').then(({ mountStation3D }) => {
-    const box = document.getElementById('station3d');
-    if (!box) return;
-    station3d = mountStation3D(box, {
-      onBay: (id) => { const b = data?.bays.find((x) => x.id === id); if (b) bayModal(ctx, b); },
-      onPod: (id) => { const p = data?.pods.find((x) => x.id === id); if (p) dossierModal(ctx, p); },
-    });
-    if (data) station3d.update(data);
-  }).catch((e) => console.warn('station3d', e));
-  ctx.state.cleanup.push(() => { station3d?.dispose(); station3d = null; });
-  const stopPoll = every(2000, () => refresh(ctx));
-  ctx.state.cleanup.push(stopPoll);
+  data = null; picked = null; notes = '<div class="empty">reading…</div>';
+  let gone = false;
+  import('../crew3d.js').then(({ mountCrew3D }) => {
+    const box = $('#crewScene'); if (gone || !box) return;
+    stage = mountCrew3D(box, { onPick: (id) => { if (id) { picked = null; pick(ctx, id); } else if (picked) pick(ctx, picked); } });
+    if (data) stage.update(data);
+    window.__crewStage = stage;
+  }).catch((e) => { console.warn('crew3d', e); $('.crew-stage')?.classList.add('flat'); });      // no WebGL: the page works without the scene
+  const es = new EventSource('/api/crew/live');
+  es.onmessage = (m) => {
+    let e; try { e = JSON.parse(m.data); } catch { return; }
+    if (e.type === 'act') { stage?.act(e); return; }
+    if (e.type === 'worker') stage?.worker(e);
+    if (e.type === 'task') stage?.worker({ who: e.who, on: e.on, status: e.status });
+    if (e.type === 'log' && data) { data.log.unshift(e.row); data.log.length = Math.min(data.log.length, 80); paintFeed(); if (tab === 'log') paintPane(); if (e.row.cls === 'cy') return; }
+    refresh(ctx);
+  };
+  const stop = every(8000, () => (document.hidden ? null : refresh(ctx, true)));                  // the engine's numbers, and a missed event
+  ctx.state.cleanup.push(() => { gone = true; es.close(); stop(); clearTimeout(pending); pending = null; clearInterval(replaying); replaying = 0; stage?.dispose(); stage = null; window.__crewStage = null; });
 
-  el.addEventListener('click', async (e) => {
-    const crew = e.target.closest('[data-crew]');
-    if (crew && data) { const p = data.pods.find((x) => x.id === crew.dataset.crew); if (p) dossierModal(ctx, p); return; }
-    const cp = e.target.closest('[data-cpick]');
-    if (cp) { commsPod = cp.dataset.cpick; if (data) paintCrew(); return; }
-    const act = e.target.closest('[data-wstop],[data-wresume],[data-rate],[data-appr]');
-    if (act) {
-      try {
-        if (act.dataset.wstop) { const [t, w] = act.dataset.wstop.split('|'); await ctx.api.post(`/api/tasks/${t}/workers/${w}/stop`, {}); toast('worker interrupted', { title: 'CREW' }); }
-        if (act.dataset.wresume) { const [t, w] = act.dataset.wresume.split('|'); await ctx.api.post(`/api/tasks/${t}/workers/${w}/resume`, {}); toast('worker resumed on the same prompt', { title: 'CREW' }); }
-        if (act.dataset.rate) { const [t, n] = act.dataset.rate.split('|'); await ctx.api.post(`/api/tasks/${t}/rate`, { stars: Number(n) }); }
-        if (act.dataset.appr) { const [a, ok] = act.dataset.appr.split('|'); await ctx.api.post(`/api/approvals/${a}`, { ok: ok === '1' }); }
-        refresh(ctx);
-      } catch (err) { toast(err.message, { title: 'CREW', err: true }); }
-      return;
-    }
-    const sel = e.target.closest('[data-sel]');
-    if (sel) { selBay = sel.dataset.sel; if (data) paintDeck(); return; }
-    const db = e.target.closest('[data-dbay]');
-    if (db) { dispatchModal(ctx); const s = document.getElementById('taskBay'); if (s) s.value = db.dataset.dbay; return; }
-    const bay = e.target.closest('[data-bay]');
-    if (bay && data) { const b = data.bays.find((x) => x.id === bay.dataset.bay); if (b) bayModal(ctx, b); return; }
-    const pod = e.target.closest('[data-pod]');
-    if (pod && data) { const p = data.pods.find((x) => x.id === pod.dataset.pod); if (p) podModal(ctx, p); return; }
-    const task = e.target.closest('[data-task]');
-    if (task) { taskModal(ctx, task.dataset.task); return; }
-    const pill = e.target.closest('[data-sched]');
-    if (pill && data) {
-      const s = data.schedules.find((x) => x.id === pill.dataset.sched);
-      if (!s) return;
-      try {
-        await ctx.api.post('/api/schedules', { id: s.id, active: !s.active });
-        toast(`schedule ${s.active ? 'paused' : 'armed'}`, { title: 'SCHEDULE' });
-        refresh(ctx);
-      } catch (err) { toast(err.message, { title: 'SCHEDULE', err: true }); }
-      return;
-    }
-    const edit = e.target.closest('[data-sched-edit]');
-    if (edit && data) { const s = data.schedules.find((x) => x.id === edit.dataset.schedEdit); if (s) scheduleModal(ctx, s); }
+  const post = async (url, b, title) => { try { const r = await ctx.api.post(url, b || {}); refresh(ctx); return r; } catch (err) { toast(err.message, { title: title || 'CREW', err: true }); return null; } };
+  const send = (id, text) => post('/api/comms', { pod: id, text });
+  el.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ask = e.target.id === 'crewAsk', box = $(ask ? '#askText' : '#agentText'), text = box?.value.trim(); if (!text) return;
+    if (await send(ask ? $('#askWho').value : picked, text)) { box.value = ''; if (ask && picked !== $('#askWho').value) { picked = null; pick(ctx, $('#askWho').value); } }
   });
-
-  $('#dispatch').onclick = () => dispatchModal(ctx);
-  $('#crewRecruit').onclick = () => recruitModal(ctx);
-  $('#connectBay').onclick = () => {
-    const off = (data?.allBays || []).filter((b) => !(b.kind === 'main' || b.ready));
-    if (!off.length) { toast('every bay is connected', { title: 'BAYS' }); return; }
-    modal(`<div class="kicker">// STATION · CONNECT A BAY</div><h2 style="margin-top:4px">Add a cloud model to the station</h2>
-      <p>Bays show up on the station once they have a working key. Your local model is always aboard.</p>
-      <div style="display:grid;gap:6px;margin-top:10px">${off.map((b) => `<button class="btn" data-cb="${esc(b.id)}" style="justify-content:flex-start">${esc(b.name)} <span class="muted" style="margin-left:8px">${esc(b.role)}</span></button>`).join('')}</div>
-      <div class="m-actions"><button class="btn ghost" data-close>Close</button></div>`, {
-      onMount(card, close) {
-        $('[data-close]', card).onclick = close;
-        card.addEventListener('click', (e) => { const x = e.target.closest('[data-cb]'); if (!x) return; const b = off.find((y) => y.id === x.dataset.cb); close(); if (b) bayModal(ctx, b); });
-      }
-    });
-  };
-  $('#commsForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const text = $('#commsText').value.trim();
-    if (!text || !commsPod) return;
-    try { await ctx.api.post('/api/comms', { pod: commsPod, text }); $('#commsText').value = ''; refresh(ctx); }
-    catch (err) { toast(err.message, { title: 'COMMS', err: true }); }
-  };
-  $('#commsStop').onclick = async () => {
-    const id = $('#commsStop').dataset.task;
-    if (id) { await ctx.api.post(`/api/tasks/${id}/stop`, {}).catch(() => {}); refresh(ctx); }
-  };
-  $('#cdCast').onsubmit = (e) => {
-    e.preventDefault();
-    const t = $('#cdCastText').value.trim();
-    dispatchModal(ctx);
-    const box = document.getElementById('taskText');
-    if (box) { box.value = t; box.focus(); }
-    $('#cdCastText').value = '';
-  };
-  $('#recruit').onclick = () => recruitModal(ctx);
-  $('#rosterAdd').onclick = () => recruitModal(ctx);
-  $('#schedNew').onclick = () => scheduleModal(ctx, {});
-  $('#integrations').onclick = () => integrationsModal(ctx);
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-task]')) taskModal(ctx, e.target.dataset.task); });
+  el.addEventListener('input', (e) => { if (e.target.id !== 'noteFind') return; const q = e.target.value.trim().toLowerCase(); $$('.crew-note').forEach((n) => { n.hidden = Boolean(q) && !n.textContent.toLowerCase().includes(q); }); });
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('button, [data-task]'); if (!b || !data) return;
+    const d = b.dataset, [x, y] = String(d.wstop || d.wresume || d.rate || d.appr || '').split('|');
+    if (d.pick) return pick(ctx, d.pick);
+    if (d.tab) { tab = d.tab; $$('[data-tab]').forEach((t) => t.classList.toggle('on', t === b)); put($('#crewPane'), PANES[tab]()); if (tab === 'notes') loadNotes(ctx); return; }
+    if (d.note) { noteTab = d.note; return loadNotes(ctx); }
+    if (d.wstop) return post(`/api/tasks/${x}/workers/${y}/stop`);
+    if (d.wresume) return post(`/api/tasks/${x}/workers/${y}/resume`);
+    if (d.rate) return post(`/api/tasks/${x}/rate`, { stars: Number(y) });
+    if (d.appr) return post(`/api/approvals/${x}`, { ok: y === '1' });
+    if (d.bay) { const v = data.bays.find((z) => z.id === d.bay); return v && bayModal(ctx, v); }
+    if (d.sched) { const s = data.schedules.find((z) => z.id === d.sched); return s && post('/api/schedules', { id: s.id, active: !s.active }, 'SCHEDULE'); }
+    if (d.schedEdit) { const s = data.schedules.find((z) => z.id === d.schedEdit); return s && scheduleModal(ctx, s); }
+    switch (b.id) {
+      case 'caX': return pick(ctx, picked);
+      case 'caEdit': { const p = data.pods.find((z) => z.id === picked); return p && dossierModal(ctx, p); }
+      case 'caStop': return post(`/api/tasks/${d.task}/stop`);
+      case 'stopAll': for (const t of running()) await post(`/api/tasks/${t.id}/stop`); return undefined;
+      case 'recruit': return newAgentModal(ctx);
+      case 'replay': return replay();
+      case 'connectBay': return connectModal(ctx);
+      case 'schedNew': return scheduleModal(ctx, {});
+      case 'integrations': return integrationsModal(ctx);
+      case 'askMore': { const who = $('#askWho').value; dispatchModal(ctx, who === 'seravex' ? {} : { pod: data.pods.find((p) => p.id === who)?.name }); const t = $('#taskText'); if (t) t.value = $('#askText').value; return undefined; }
+    }
+    if (d.task) return taskModal(ctx, d.task);
+  });
 }

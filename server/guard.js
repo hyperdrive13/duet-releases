@@ -12,17 +12,47 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
+import path from 'node:path';
 import { store, audit } from './core.js';
+
+
+const SMALL_MODEL_RE = /(0\.5b|1\.5b|1\.7b|2b|3b|4b|guard|small|tiny|mini)/i;
+export function defaultGuardModel({ env = process.env, platform = process.platform, home = os.homedir(), dirs } = {}) {
+  const fromEnv = String(env.DUET_GUARD_MODEL || '').trim();
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+  const roots = dirs || (platform === 'win32'
+    ? ['D:\\DuetModels\\test\\Qwen2.5-0.5B-Instruct', 'D:\\DuetModels', path.join(home, 'Models')]
+    : [path.join(home, 'Models'), path.join(home, '.local', 'share', 'duet-matrix', 'models'), path.join(home, 'DuetModels')]);
+  for (const r of roots) {
+    if (!r || !fs.existsSync(r)) continue;
+    try {
+      const st = fs.statSync(r);
+      if (st.isFile() && r.toLowerCase().endsWith('.gguf') && !/mmproj/i.test(path.basename(r))) return r;
+      if (!st.isDirectory()) continue;
+      if (fs.existsSync(path.join(r, 'config.json'))) return r;
+      const entries = fs.readdirSync(r, { withFileTypes: true });
+      for (const e of entries) {
+        const full = path.join(r, e.name);
+        if (e.isDirectory() && SMALL_MODEL_RE.test(e.name) && fs.existsSync(path.join(full, 'config.json'))) return full;
+        if (e.isFile() && e.name.toLowerCase().endsWith('.gguf') && !/mmproj/i.test(e.name) && SMALL_MODEL_RE.test(e.name)) {
+          try { if (fs.statSync(full).size <= 5 * 1024 ** 3) return full; } catch {}
+        }
+      }
+    } catch {}
+  }
+  return '';
+}
 
 const GD = store('guard.json', {
   enabled: false,
-  model: 'D:\\DuetModels\\test\\Qwen2.5-0.5B-Instruct',
+  model: defaultGuardModel(),
   review_every_s: 120,
   helper: true,      // also take short background writing off the GPU (helperAsk)
   blocks: [],        // { ip, until, reason, by, at, strikes }
   reviews: [],       // { at, summary, verdicts: [{ ip, verdict, reason }], ms }
   stats: { events: 0, blocked: 0, reviews: 0 }
 });
+if (process.platform !== 'win32' && /^[A-Za-z]:\\/.test(String(GD.value.model || '')) && !fs.existsSync(GD.value.model)) GD.value.model = defaultGuardModel();
 GD.save();
 
 const WEIGHT = { pair_fail: 3, login_fail: 3, bad_token: 4, not_found: 1, scanner: 6, rate: 2, origin: 2 };
@@ -88,6 +118,7 @@ export function unblock(ip) {
 let proc = null, ready = false, waiting = new Map(), seq = 0, buf = '', starting = null, lastErr = '';
 function startModel() {
   if (proc || starting) return starting;
+  if (!GD.value.model || !fs.existsSync(GD.value.model)) { lastErr = GD.value.model ? `guard model not found: ${GD.value.model}` : 'no guard model configured'; return Promise.resolve(false); }
   starting = new Promise((resolve) => {
     const gguf = String(GD.value.model).toLowerCase().endsWith('.gguf');
     const script = `${appDir}/engine/duet/${gguf ? 'cpu_engine.py' : 'cpu_small.py'}`;

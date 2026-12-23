@@ -8,6 +8,7 @@ dp4a kernels, fused gate/up and down+combine, experts placed by exact size with 
 """
 from __future__ import annotations
 
+import bisect
 import ctypes as C
 import json
 import math
@@ -313,13 +314,14 @@ class Engine:
         self._kv_alloc(S)
         self.ssm_pool, self.conv_pool = f(S * self.ssm_n), f(S * self.conv_n)
         # the checkpoint (save, restore) gets its memory when it is used first: saved states do its work today
-        self.ck_ssm_pool, self.ck_conv_pool = (f(S * self.ssm_n), f(S * self.conv_n)) if S > 1 else (0, 0)
+        self.ck_ssm_pool, self.ck_conv_pool = 0, 0
         self.hist_stride = 4 * (self.ctx + 16)
         self.hist_pool = cu.malloc(S * self.hist_stride)
         self.mh2_pool = f(S * 4 * ne)
         self.slot = 0
         self.slot_state = [None] * S
         self.slot_graphs = [{} for _ in range(S)]
+        self.crew_graphs = {}
         self.kc, self.vc = self.kc_pool, self.vc_pool
         self.ssm, self.convst = self.ssm_pool, self.conv_pool
         self.ck_ssm, self.ck_conv = self.ck_ssm_pool, self.ck_conv_pool
@@ -368,10 +370,16 @@ class Engine:
         self.abl = 0
         import prefill
         self.pf = prefill.Prefill(self)
+        if getattr(self.pf, "snaps", None):
+            cu.free(self.sp_ssm); cu.free(self.sp_conv)
+            self.sp_list = self.pf.snaps; self.sp_ssm, self.sp_conv = self.sp_list[0]
         self.notes.append(f"prompt chunks {self.pf.P}" if self.pf.ok else "prompt: 16-row path")
         import spec
+        global crewguess
+        import crewguess
         self.sp = spec.Spec(self)
         if not self.sp.ok: self.sp = spec.NoSpec()
+        self.sp.crew = None            # made at the first shared pass
 
     # ------------------------------------------------------------------------------------------------ elastic window
     # A long context window costs VRAM (3 GB at 256K) that most chats never use, and every GB is ~570 experts of the 35B
@@ -380,18 +388,30 @@ class Engine:
     # and move back once chats are short again. Total VRAM never changes, addresses and graphs stay valid, and the
     # output is the same: an expert gives the same numbers wherever it is read from.
     def _kv_alloc(self, S):
-        start = int(os.environ.get("DUET_KV_START", "8192") or 0)
-        self.kv_step = max(1024, int(os.environ.get("DUET_KV_STEP", "8192") or 8192))
-        self.kv_room, self.kv_lent, self.kv_moves, self._kv_calm = self.ctx, 0, 0, 0
+        # several conversations: each starts with, and grows by, what one 2 MB page holds of a layer. 8192 tokens took three
+        # pages a layer for every one of them, and ~150 experts had to leave the card
+        page = str(max(1024, (2 << 20) // max(1, self.kvpb))) if S > 1 else "8192"
+        start = int(os.environ.get("DUET_KV_START", page) or 0)
+        self.kv_step = max(1024, int(os.environ.get("DUET_KV_STEP", page) or 8192))
+        self.kv_room, self.kv_rooms, self.kv_lent, self.kv_moves, self._kv_calm = self.ctx, [self.ctx] * S, 0, 0, [0] * S
         self.kpg = self.vpg = self.xpg = None
         self.kv_spare = []         # pages between owners
-        self.kv_elastic = (cu.HAS_PAGES and os.environ.get("DUET_KV_ELASTIC", "1") != "0" and S == 1
+        self.kv_elastic = (cu.HAS_PAGES and os.environ.get("DUET_KV_ELASTIC", "1") != "0"
+                           and (S == 1 or os.environ.get("DUET_KV_ELASTIC_MULTI", "1") != "0")
                            and 0 < start < self.ctx and self.n_exp > 0 and self.n_full > 0)
         if self.kv_elastic:
             try:
-                self.kpg, self.vpg = cu.Pages(self.d, self.kv_stride), cu.Pages(self.d, self.kv_stride)
+                # align per-slot stride to whole VMM pages so adjacent slots never share a physical page
+                self.kpg = cu.Pages(self.d, self.kv_stride)
+                pgsz = self.kpg.page
+                if S > 1:
+                    self.kpg.free(); self.kpg = None
+                    self.kv_stride = ((self.kv_stride + pgsz - 1) // pgsz) * pgsz
+                    self.kpg = cu.Pages(self.d, S * self.kv_stride)
+                self.vpg = cu.Pages(self.d, S * self.kv_stride)
                 self.kv_start = start
-                for pg, i in self._kv_pages(start):
+                self.kv_rooms = [start] + [0] * (S - 1)
+                for pg, i in self._kv_pages(start, 0):
                     pg.put(i, pg.create()); cu.memset0(pg.base + i * pg.page, pg.page)
                 self.kv_room = start
                 self.kc_pool, self.vc_pool = self.kpg.base, self.vpg.base
@@ -399,35 +419,43 @@ class Engine:
             except cu.CudaError:
                 for pg in (self.kpg, self.vpg):
                     if pg: pg.free()
-                self.kv_elastic, self.kpg, self.vpg, self.kv_room = False, None, None, self.ctx
+                self.kv_elastic, self.kpg, self.vpg, self.kv_room, self.kv_rooms = False, None, None, self.ctx, [self.ctx] * S
         self.kc_pool, self.vc_pool = cu.malloc(S * self.kv_stride), cu.malloc(S * self.kv_stride)
         cu.memset0(self.kc_pool, S * self.kv_stride); cu.memset0(self.vc_pool, S * self.kv_stride)
 
-    def _kv_pages(self, room):
-        """Every page the cache needs for `room` positions, in a fixed order."""
+    def _kv_pages(self, room, slot=None):
+        """Every page slot `slot` needs for `room` positions, in a fixed order."""
+        if room <= 0:
+            return []
+        s = getattr(self, "slot", 0) if slot is None else int(slot)
+        base = s * self.kv_stride
         out = []
         for pg in (self.kpg, self.vpg):
             want = set()
             for f in range(self.n_full):
-                a = f * self.ctx * self.kvpb
+                a = base + f * self.ctx * self.kvpb
                 want.update(range(a // pg.page, (a + room * self.kvpb - 1) // pg.page + 1))
             out += [(pg, i) for i in sorted(want)]
         return out
 
-    def _kv_missing(self, room):
-        return [(pg, i) for pg, i in self._kv_pages(room) if i not in pg.have]
+    def _kv_missing(self, room, slot=None):
+        return [(pg, i) for pg, i in self._kv_pages(room, slot) if i not in pg.have]
 
     def _kv_fixed(self):
         """Give the cache its whole window now, for good (tiers that read experts from disk or on the CPU)."""
         if self.kv_elastic:
-            for pg, i in self._kv_missing(self.ctx):
-                pg.put(i, pg.create()); cu.memset0(pg.base + i * pg.page, pg.page)
+            for s in range(self.nslots):
+                for pg, i in self._kv_missing(self.ctx, s):
+                    pg.put(i, pg.create()); cu.memset0(pg.base + i * pg.page, pg.page)
+            self.kv_rooms = [self.ctx] * self.nslots
             self.kv_room, self.kv_elastic = self.ctx, False
 
-    def kv_need(self, end):
-        """Called before anything writes the cache: room for positions up to `end`."""
-        if self.kv_elastic and end > self.kv_room:
-            self._kv_grow(min(self.ctx, -(-end // self.kv_step) * self.kv_step))
+    def kv_need(self, end, slot=None):
+        """Called before anything writes the cache: room for positions up to `end` in `slot`."""
+        s = getattr(self, "slot", 0) if slot is None else int(slot)
+        if self.kv_elastic and end > self.kv_rooms[s]:
+            want = min(self.ctx, max(self.kv_start, -(-end // self.kv_step) * self.kv_step))
+            self._kv_grow(want, s)
 
     def _cold_slot(self, sz):
         """Pinned RAM for one expert: a slot an earlier one left, or a new block of 32."""
@@ -436,11 +464,24 @@ class Engine:
             self.kv_slots[sz] = [p + i * sz for i in range(32)]
         return self.kv_slots[sz].pop()
 
-    def _kv_grow(self, room):
-        miss = self._kv_missing(room)
-        self._pool_give(miss)
-        self.kv_lent += len(miss)
-        self.kv_room = room
+    def _kv_reclaim_idle(self, skip_slot):
+        """Return mapped pages from empty idle slots before evicting GPU experts."""
+        if not (self.kv_elastic and self.nslots > 1):
+            return
+        for s in range(self.nslots):
+            if s != skip_slot and self.kv_rooms[s] > 0 and self._slot_pos(s) == 0:
+                self._kv_shrink(0, s)
+
+    def _kv_grow(self, room, slot=None):
+        s = getattr(self, "slot", 0) if slot is None else int(slot)
+        miss = self._kv_missing(room, s)
+        if self.nslots > 1 and miss and self.xpg and len(miss) > len(self.xpg.have):
+            self._kv_reclaim_idle(s)
+        if miss:
+            self._pool_give(miss)
+            self.kv_lent += len(miss)
+        self.kv_rooms[s] = room
+        self.kv_room = max(self.kv_rooms)
         self._pool_done()
 
     def _pool_give(self, miss):
@@ -493,14 +534,20 @@ class Engine:
         self.eptr[3 * k:3 * k + 3] = (base, base + y.gsz, base + y.gsz + y.usz)
         self.res[k] = 1
 
-    def _kv_shrink(self, room):
-        keep = {(id(pg), i) for pg, i in self._kv_pages(room)}
+    def _kv_shrink(self, room, slot=None):
+        s = getattr(self, "slot", 0) if slot is None else int(slot)
+        keep = set()
+        for q in range(self.nslots):
+            rq = room if q == s else self.kv_rooms[q]
+            for pg, i in self._kv_pages(rq, q):
+                keep.add((id(pg), i))
         back = [(pg, i) for pg in (self.kpg, self.vpg) for i in sorted(pg.have) if (id(pg), i) not in keep]
+        self.kv_rooms[s] = room
+        self.kv_room = max(self.kv_rooms)
         if not back:
             return
         self._pool_back(back)
-        self.kv_lent -= len(back)
-        self.kv_room = room
+        self.kv_lent = max(0, self.kv_lent - len(back))
         self._pool_done()
 
     def _pool_back(self, back):
@@ -552,7 +599,7 @@ class Engine:
         cu.htod(self.d_eptr, self.eptr.ctypes.data, self.eptr.nbytes)
         cu.htod(self.d_res, self.res.ctypes.data, self.TE)
         self.kv_moves += 1
-        self._kv_calm = 0
+        self._kv_calm = [0] * self.nslots
         was, self.all_in_vram = self.all_in_vram, bool((self.res == 1).all())
         if was != self.all_in_vram and self.cpu:       # only the CPU tier is part of the captured graphs
             self.graph_drop()
@@ -561,9 +608,21 @@ class Engine:
         """From adapt(): after a while of short chats the pages go back to the experts."""
         if not (self.kv_elastic and self.kv_lent):
             return
-        self._kv_calm = self._kv_calm + 1 if self.pos < self.kv_room // 4 else 0
-        if self._kv_calm >= 4:
-            self._kv_shrink(max(self.kv_start, -(-2 * self.pos // self.kv_step) * self.kv_step))
+        shrinks = []
+        for s in range(self.nslots):
+            pos = self._slot_pos(s)
+            room = self.kv_rooms[s]
+            floor = self.kv_start if s == 0 else 0
+            if room <= floor:
+                self._kv_calm[s] = 0
+                continue
+            self._kv_calm[s] = self._kv_calm[s] + 1 if pos < room // 4 else 0
+            if self._kv_calm[s] >= 4:
+                target = 0 if (s > 0 and pos == 0) else max(floor, -(-2 * pos // self.kv_step) * self.kv_step)
+                if target < room:
+                    shrinks.append((s, target))
+        for s, target in shrinks:
+            self._kv_shrink(target, s)
 
     # ------------------------------------------------------------------------------------------------ experts
     def _pool_alloc(self, n):
@@ -614,18 +673,25 @@ class Engine:
         order = np.argsort(-prio, kind="stable")
         fr, tot = self.d.mem()
         reserve = int(reserve_gb * (1 << 30))
-        budget = max(0, fr - reserve - (192 << 20))
+        later = (72 if getattr(self.pf, "snaps", None) else 192) << 20       # what is allocated after this: graphs, and the guesses' states unless they share
+        budget = max(0, fr - reserve - later)
         self.kv_slots, self.cpu = {}, None
         self.sums, self.mended, self.unmended, self._scrub_at = None, 0, 0, 0
         self.kv_tail = lend = 0            # what the pool may have to give to the cache
         if self.kv_elastic:
-            self.kv_tail = len(self._kv_missing(self.ctx)); lend = self.kv_tail * self.kpg.page
+            one_slot = len(self._kv_missing(self.ctx, 0))
+            if self.nslots > 1:
+                cap = max(one_slot, int(budget * 0.35) // self.kpg.page)
+                self.kv_tail = min(self.nslots * one_slot, cap)
+            else:
+                self.kv_tail = one_slot
+            lend = self.kv_tail * self.kpg.page
             if (budget < 2 * lend or self._want_nvme(int(sizes.sum()) - budget + lend)
                     or os.environ.get("DUET_CPU_EXPERTS", "auto").strip().lower() in ("1", "on", "true", "yes")):
                 self._kv_fixed()
                 self.kv_tail = lend = 0
                 fr, tot = self.d.mem()
-                budget = max(0, fr - reserve - (192 << 20))
+                budget = max(0, fr - reserve - later)
         full_budget, budget = budget, budget - lend      # staging is sized for the full window: that is when prompts are long
         # NVMe tier: when the experts outside VRAM would not fit in free RAM (or DUET_NVME=1), they are not pinned:
         # they stay file pages the OS reads from NVMe on demand. Decode computes them with the CPU tier; long
@@ -669,15 +735,22 @@ class Engine:
         # VRAM pool (exact sizes, in key order so a layer's experts sit together)
         keys = np.sort(resident)
         pool_bytes = int(sizes[keys].sum())
+        # every expert fits and there is room left: the pool gets empty pages at its end, which chats take before any expert
+        # has to leave (four short chats need 0.13 GB, 73 experts of the 35B)
+        room = 0
+        if self.kv_elastic and len(keys) == self.TE and self.nslots > 1:
+            room = max(0, min(self.d.mem()[0] - reserve - later - pool_bytes, self.kv_tail * self.kpg.page))
         while True:
             try:
-                self._pool_alloc(max(pool_bytes, 256))
+                self._pool_alloc(max(pool_bytes + (room if len(keys) == self.TE else 0), 256))
             except cu.CudaError:
+                if room: room = 0; continue
                 keys = keys[:-64]; pool_bytes = int(sizes[keys].sum()); continue
             f2, _ = self.d.mem()
             if f2 + (64 << 20) >= reserve or len(keys) == 0:
                 break
             self._pool_free()  # WDDM oversubscribes silently: give room back until the reserve is real
+            if room: room = 0; continue
             cut = 0; need = reserve - f2
             while need > 0 and len(keys) > cut:
                 cut += 1; need -= int(sizes[keys[-cut]])
@@ -709,7 +782,8 @@ class Engine:
         self.h_map = {}
         if self.zc_want:
             self.zc = self.cold_pool or self._map_host([] if self.nvme else layers)
-            if not self.zc and not self.nvme:  # pinning refused (too big for RAM / memlock): stream from disk instead
+            # no experts (a dense model): only the token table was to be pinned, and it goes to VRAM below instead
+            if not self.zc and not self.nvme and self.n_exp:  # pinning refused (too big for RAM / memlock): stream from disk instead
                 for t in (t for y in layers for t in (y.ge, y.ue, y.de) if t is not None):
                     t.host_addr = 0
                 try:
@@ -722,7 +796,7 @@ class Engine:
                     self.notes.append("NVMe tier (pinning refused)")
                 except cu.CudaError:
                     pass
-        if not self.zc and not self.nvme:
+        if not self.zc and not self.nvme and self.n_exp:
             raise RuntimeError("could not map the model file for the experts that do not fit in VRAM")
         for k in np.nonzero(self.res == 0)[0].tolist():
             y = layers[k // self.n_exp]; e = k % self.n_exp
@@ -742,7 +816,9 @@ class Engine:
         self.notes.append(f"experts {int((self.res == 1).sum())}/{self.TE} in VRAM ({pool_bytes / 2**30:.2f} GiB)")
         if self.kv_elastic:
             if self.nvme:                  # pinning was refused above: nothing may move later
-                self._kv_grow(self.ctx); self.kv_elastic = False
+                for _s in range(self.nslots):
+                    self._kv_grow(self.ctx, _s)
+                self.kv_elastic = False
                 if self.spg is not None:
                     self.prompt_begin(1 << 30); self.spg = None      # it keeps the staging area for good
             else:
@@ -793,20 +869,23 @@ class Engine:
             for r in "gud":
                 self.direct.reserve(f"{r}{i}", max(getattr(y, r + "e").bytes for y in layers) + 8192)
 
-        self.sums = np.zeros((self.TE, 3), np.uint64)
+        want_xsum = os.environ.get("DUET_SCRUB", "1") != "0"
+        self.sums = np.zeros((self.TE, 3), np.uint64) if want_xsum else None
 
-        def rd(i):
+        def rd(i, xpool):
             y = layers[i]
             got = [self.direct.read(t.file.path, t.off, t.bytes, region=f"{r}{i & 1}") for t, r in ((y.ge, "g"), (y.ue, "u"), (y.de, "d"))]
-            for j, (a, sz) in enumerate(zip(got, (y.gsz, y.usz, y.dsz))):
-                self.sums[i * n:(i + 1) * n, j] = _xsum(a, sz, n)
+            if want_xsum:
+                futs = [xpool.submit(_xsum, a, sz, n) for a, sz in zip(got, (y.gsz, y.usz, y.dsz))]
+                for j, fut in enumerate(futs):
+                    self.sums[i * n:(i + 1) * n, j] = fut.result()
             return got
-        with ThreadPoolExecutor(1) as ahead:
-            nxt = ahead.submit(rd, 0)
+        with ThreadPoolExecutor(1) as ahead, ThreadPoolExecutor(3) as xpool:
+            nxt = ahead.submit(rd, 0, xpool)
             for i, y in enumerate(layers):
                 src = nxt.result()
                 if i + 1 < len(layers):        # the other buffer set is free: layer i-1's copies were waited for
-                    nxt = ahead.submit(rd, i + 1)
+                    nxt = ahead.submit(rd, i + 1, xpool)
                 for e in range(n):
                     k = i * n + e
                     host = self.cold_host.get(k)
@@ -1296,25 +1375,36 @@ class Engine:
             return f"k_attn_long<{gq}, {ch}, {nr}>" if gq else "k_attn_long_merge"
         return f"k_attn_win<256, {gq}, {ch}, {nr}>" if gq else "k_attn_win_merge"
 
+    def attn_own(self, sl=0):
+        """Last arguments of the attention kernel: where the conversation of each row is (k_attn_long only)."""
+        return [U(sl), U(self.kv_stride if sl else 0)] if self.kv8 and self.attn_fast else []
+
     def attn_shape(self):
         """Positions a block takes and blocks: short chats in small pieces (more blocks at work), only as many as can be used."""
         mode = int(self.attn_long)
         return (64, 64) if mode <= 1 else (256, 256) if mode == 2 else (256, self.rows_split)
 
-    def _layer_rows(self, y, l, X, R, dpos, snap, src=0):
+    def _layer_rows(self, y, l, X, R, dpos, snap, src=0, sl=0, groups=None):
+        """One layer over R rows (1 to 4). They follow each other in one conversation, or, with sl (address of R slot
+        numbers on the card), each is the next token of a conversation of its own. groups: [(first row, conversations,
+        rows each)] when some have two rows; those leave the state after their first row in snapshot 0, 1."""
         ne, big, BB, L_ = self.n_embd, self.big, self.BB, self.L_
+        groups = groups or [(0, R, 1) if sl else (0, 1, R)]
         L_("k_rms_q8_rows", R, 1024, [U(X), U(y.attn_norm.dev), U(self.XNB), U(self.WQ), U(self.WD), ne, self.eps])
         if y.full:
             H, hd, nkv = self.n_head, self.hd, self.n_kv
             gq, off = H // nkv, y.fi * self.ctx * self.kvpb
+            kc, vc = (self.kc_pool, self.vc_pool) if sl else (self.kc, self.vc)
             if not self._fw_set([(y.q, BB[0]), (y.k, BB[1]), (y.v, BB[2])], self.WQ, self.WD, big, R):
                 self.mmn(y.q, self.WQ, self.WD, BB[0], big, R); self.mmn(y.k, self.WQ, self.WD, BB[1], big, R); self.mmn(y.v, self.WQ, self.WD, BB[2], big, R)
-            L_("k_win_qkv", (H + nkv, R), 256, [U(BB[0]), U(BB[1]), U(BB[2]), big, U(y.qn.dev), U(y.kn.dev), U(self.RQ), U(self.RG), U(self.kc + off), U(self.vc + off),
-                                                H, nkv, hd, self.rot, self.theta, U(dpos), self.eps])
+            L_("k_win_qkv", (H + nkv, R), 256, [U(BB[0]), U(BB[1]), U(BB[2]), big, U(y.qn.dev), U(y.kn.dev), U(self.RQ), U(self.RG), U(kc + off), U(vc + off),
+                                                H, nkv, hd, self.rot, self.theta, U(dpos), self.eps, U(sl), U(self.kv_stride if sl else 0)])
             ch, ns = self.attn_shape()
-            for j in range(0, R, 2):
+            for r0, z, w in groups if sl else ():
+                self._attn_crew(off, dpos, sl, r0, z, w)
+            for j in range(0, 0 if sl else R, 2):
                 nr = min(2, R - j)
-                L_(self.attn_kernel(gq, ch, nr), (nkv, ns), 256, [U(self.RQ + 4 * j * H * hd), U(self.kc + off), U(self.vc + off), U(self.rows_po), U(self.rows_ml), nkv, ns, 1.0 / math.sqrt(hd), U(dpos + 4 * j)])
+                L_(self.attn_kernel(gq, ch, nr), (nkv, ns), 256, [U(self.RQ + 4 * j * H * hd), U(self.kc + off), U(self.vc + off), U(self.rows_po), U(self.rows_ml), nkv, ns, 1.0 / math.sqrt(hd), U(dpos + 4 * j)] + self.attn_own())
                 L_(self.attn_kernel(), (H, nr), hd, [U(self.rows_po), U(self.rows_ml), U(self.RG + 4 * j * H * hd), ns, gq, H, hd, U(dpos + 4 * j), ch, nr, U(self.WQ + j * H * hd), U(self.WD + 4 * j * (H * hd // 32))])
             self.mmn(y.o, self.WQ, self.WD, X, ne, R, acc=True)
         else:
@@ -1325,11 +1415,13 @@ class Engine:
                 L_(f"k_mmvq_two<{t.type}, {R}>", (2 * t.rows + 8 * Rr - 1) // (8 * Rr), 256, [U(t.dev), U(y.alpha.dev), U(t.rb), U(self.WQ), U(self.WD), U(self.RBA), big, n, t.rows, G])
             so, co = 4 * y.li * nvh * self.ssm_state * dv, 4 * y.li * Cc * (self.ssm_conv - 1)
             # rows are written to the first R-1 snapshots; the state may be read from any of them (src)
-            sp = [(a + so, b + co) for a, b in (self.sp_list[: 3 if src else min(R - 1, self._nsnap)] if snap else [])]
-            sp += [(0, 0)] * (3 - len(sp))
-            L_("k_conv_win", (Cc + 255) // 256, 256, [U(BB[0]), big, U(self.convst + co), U(y.conv.dev), U(self.RCV), Cc, self.ssm_conv, R] + [U(b) for _, b in sp] + [U(src)])
-            L_("k_delta_win<128>", (nvh, (dv + 63) // 64), 256, [U(self.RCV), Cc, U(self.RBA), U(self.RBA + 4 * nvh), big, U(y.a.dev), U(y.dt.dev), U(self.ssm + so), U(self.ROR),
-                                                                nvh, self.ssm_groups, dv, self.kmap, R] + [U(a) for a, _ in sp] + [U(src)])
+            for r, z, w in groups:                              # z conversations, w rows each
+                sp = [(a + so, b + co) for a, b in (self.sp_list[:2] if sl and w > 1 else self.sp_list[: 3 if src else min(R - 1, self._nsnap)] if snap else [])]
+                sp += [(0, 0)] * (3 - len(sp))
+                ssm, conv, own, frm = (self.ssm_pool, self.conv_pool, sl + 4 * r, src if w > 1 else 0) if sl else (self.ssm, self.convst, 0, src)
+                L_("k_conv_win", ((Cc + 255) // 256, 1, z), 256, [U(BB[0] + 4 * r * big), big, U(conv + co), U(y.conv.dev), U(self.RCV + 4 * r * Cc), Cc, self.ssm_conv, w] + [U(b) for _, b in sp] + [U(frm), U(own), U(self.conv_n if sl else 0)])
+                L_("k_delta_win<128>", (nvh, (dv + 63) // 64, z), 256, [U(self.RCV + 4 * r * Cc), Cc, U(self.RBA + 4 * r * big), U(self.RBA + 4 * nvh + 4 * r * big), big, U(y.a.dev), U(y.dt.dev), U(ssm + so), U(self.ROR + 4 * r * nvh * dv),
+                                                                    nvh, self.ssm_groups, dv, self.kmap, w] + [U(a) for a, _ in sp] + [U(frm), U(own), U(self.ssm_n if sl else 0)])
             L_("k_gnorm_q8", (nvh, R), dv, [U(self.ROR), U(BB[1]), big, U(y.snorm.dev), nvh, dv, self.eps, 1 if getattr(self, "gate_sigmoid", False) else 0, U(self.WQ), U(self.WD)])
             self.mmn(y.sout, self.WQ, self.WD, X, ne, R, acc=True)
         self._ablate(l, 1, X, R)
@@ -1342,6 +1434,16 @@ class Engine:
             try: self._moe(y, l, self.XNB, X, R)
             finally: self._preq = False
         self._ablate(l, 2, X, R)
+
+    def _attn_crew(self, off, dpos, sl, r0, n, w):
+        """Attention of n conversations with w rows each, from row r0 of the window on."""
+        H, hd, nkv = self.n_head, self.hd, self.n_kv
+        gq = H // nkv; ch, ns = self.attn_shape()
+        room = max(1, min(4, 2 * self.rows_split // (ns * w)))           # conversations whose partial sums fit at once
+        for j in range(0, n, room):
+            z, r = min(room, n - j), r0 + j * w
+            self.L_(self.attn_kernel(gq, ch, w), (nkv, ns, z), 256, [U(self.RQ + 4 * r * H * hd), U(self.kc_pool + off), U(self.vc_pool + off), U(self.rows_po), U(self.rows_ml), nkv, ns, 1.0 / math.sqrt(hd), U(dpos + 4 * r)] + self.attn_own(sl + 4 * r))
+            self.L_(self.attn_kernel(), (H, w, z), hd, [U(self.rows_po), U(self.rows_ml), U(self.RG + 4 * r * H * hd), ns, gq, H, hd, U(dpos + 4 * r), ch, w, U(self.WQ + r * H * hd), U(self.WD + 4 * r * (H * hd // 32))])
 
     def attn(self, q, off, out, dp):
         """Decode attention for one row at device position *dp: grouped flash decoding when the shapes fit."""
@@ -1536,7 +1638,7 @@ class Engine:
                 pass
 
     def graph_drop(self):
-        for gd in getattr(self, "slot_graphs", [self.graphs]):
+        for gd in [*getattr(self, "slot_graphs", [self.graphs]), getattr(self, "crew_graphs", {})]:
             for g in gd.values():
                 g.drop()
             gd.clear()
@@ -1552,15 +1654,17 @@ class Engine:
             raise RuntimeError(f"slot {s} out of range (0..{self.nslots - 1})")
         if s == self.slot:
             return
+        self.sp.settle()                           # what the guesses left open belongs to the slot that is left
         self.d.sync()
         self.slot_state[self.slot] = {k: getattr(self, k, None) for k in self.SLOT_FIELDS}
         st = self.slot_state[s]
         self.slot = s
         self.kc, self.vc = self.kc_pool + s * self.kv_stride, self.vc_pool + s * self.kv_stride
         self.ssm, self.convst = self.ssm_pool + 4 * s * self.ssm_n, self.conv_pool + 4 * s * self.conv_n
-        self.ck_ssm, self.ck_conv = self.ck_ssm_pool + 4 * s * self.ssm_n, self.ck_conv_pool + 4 * s * self.conv_n
+        self.ck_ssm = (self.ck_ssm_pool + 4 * s * self.ssm_n) if self.ck_ssm_pool else 0
+        self.ck_conv = (self.ck_conv_pool + 4 * s * self.conv_n) if self.ck_conv_pool else 0
         self.d_hist = self.hist_pool + s * self.hist_stride
-        self.MH2 = self.mh2_pool + s * 4 * self.n_embd
+        self.MH2 = self.mh2_pool + 16 * s * self.n_embd      # four rows of it a slot
         self.graphs = self.slot_graphs[s]          # graphs bake in the slot's pointers
         if st is None:                             # first use: an empty conversation
             self.pos, self.hist, self.logits_ok, self.pending, self.hprev_ok, self.cur = 0, [], False, None, False, ("logits",)
@@ -1574,6 +1678,130 @@ class Engine:
     def _slot_pos(self, s):
         return self.pos if s == self.slot else (self.slot_state[s] or {}).get("pos", 0)
 
+    # ------------------------------------------------------------------------------------------------ conversations side by side
+    def crew_ok(self):
+        """Up to four conversations as rows of one fast pass (_layer_rows with a slot for every row)."""
+        ok = getattr(self, "_crew_ok", None)
+        if ok is None:
+            ok = self._crew_ok = bool(self.nslots > 1 and self.family == "q35" and self.kv8 and self.attn_fast and getattr(self, "hc", 0) == 0 and self.tok_embd.type in (0, 1, 30, 8, 12, 13, 14)
+                                      and self.output.type in QQ and os.environ.get("DUET_CREW_ROWS", "1") != "0" and all(self._rows_ok(y, 1) for y in self.L))
+        return ok
+
+    def crew_step(self, slots, toks, keys, tune):
+        """The next token of each conversation: toks[j] is read by slots[j], keys[j] its sampler (skey), tune[j] its
+        (temp, top_p, min_p). Conversations share every launch, so four cost little more than one."""
+        n = len(slots)
+        if n > 4:                                      # the readers take four rows: five are three and two
+            h = (n + 1) // 2 if n < 8 else 4
+            return self.crew_step(slots[:h], toks[:h], keys[:h], tune[:h]) + self.crew_step(slots[h:], toks[h:], keys[h:], tune[h:])
+        self.sp.settle(crew=False)
+        at = sorted(range(n), key=lambda j: slots[j])  # one graph for the same conversations in any order
+        slots, toks, keys, tune = ([v[j] for j in at] for v in (slots, toks, keys, tune))
+        M, V, R = self.d_mmeta, self.n_vocab, n
+        mt = (C.c_int * 64).from_address(self.h_mmeta)
+        poss = [self._slot_pos(s) for s in slots]
+        for j, s in enumerate(slots):
+            if poss[j] + 1 >= self.ctx:
+                raise RuntimeError(f"slot {s}: context full")
+            if self.kv_elastic and poss[j] + 16 > self.kv_rooms[s]:
+                self.kv_need(min(self.ctx, poss[j] + 16), s)
+            mt[j], mt[8 + j], mt[24 + j] = int(toks[j]), poss[j], s
+        K = self._crew_k(keys)
+        self.attn_long = self.attn_mode(max(poss))
+        cg = self.sp.crew = crewguess.make(self.sp) if self.sp.crew is None else self.sp.crew       # False: not for this model
+        if cg: cg.settle(); cg.before(slots)
+        self._crew_graph(("crew", tuple(slots), tuple(keys), max(1, int(self.attn_long))), lambda: self._crew_pass(slots, keys, R, K)).run()
+        self.d.sync()
+        out = [0] * n
+        for j, s in enumerate(slots):
+            t = 4 * j * 128 * K
+            out[at[j]] = int(mt[16 + j]) if keys[j][0] else self._finish(self.h_cv + t, self.h_ci + t, keys[j][1], *tune[j], stride_k=K)
+            self._crew_read(s, [int(toks[j])])
+        if cg: cg.note(slots, toks)
+        self._crew_count(R)
+        return out
+
+    def crew_guess(self, slots, toks, samps):
+        """crew_step for two or three conversations with guesses in the places left over: a list of tokens for each, or
+        None where that does not apply (the caller goes on with step_multi_mixed)."""
+        cg = self.sp.crew
+        if not cg or not 2 <= len(slots) <= 3: return None
+        at = sorted(range(len(slots)), key=lambda j: slots[j])
+        slots, toks, samps = ([v[j] for j in at] for v in (slots, toks, samps))
+        g = cg.able(slots)
+        if not g: return None
+        self.sp.settle(crew=False)
+        cg.before(slots)
+        got = cg.step(slots, toks, [self.skey(float(t), int(k), float(r), int(w)) for t, k, _p, _m, r, w in samps], [(float(t), float(p), float(m)) for t, _k, p, m, _r, _w in samps], g)
+        out = [None] * len(slots)
+        for i, j in enumerate(at): out[j] = got[i]
+        return out
+
+    def _crew_k(self, keys):
+        K = max((k[1] for k in keys if not k[0]), default=0)
+        if K and not getattr(self, "cv_m", 0):
+            self.cv_m, self.ci_m = cu.malloc(8 * 128 * self.KMAXC * 4), cu.malloc(8 * 128 * self.KMAXC * 4)
+        return K
+
+    def _crew_graph(self, gk, body):
+        g = self.crew_graphs.get(gk)
+        if g is None:
+            self.d.sync()
+            if len(self.crew_graphs) > 96:
+                for x in self.crew_graphs.values(): x.drop()
+                self.crew_graphs.clear()
+            g = cu.Graph(self.d.stream); g.begin()
+            try:
+                body(); g.end()
+            except Exception:
+                try: g.end()
+                except Exception: pass  # noqa: BLE001
+                raise
+            self.crew_graphs[gk] = g
+        return g
+
+    def _crew_read(self, s, toks):
+        """Conversation s has read these tokens in a shared pass."""
+        now = dict(logits_ok=False, hprev_ok=False, pending=None, forced=None, cur=("logits",))
+        if s == self.slot:
+            self.pos += len(toks); self.hist.extend(toks); self.__dict__.update(now)
+        else:
+            st = self.slot_state[s]; st["pos"] += len(toks); st["hist"].extend(toks); st.update(now)
+
+    def _crew_count(self, n):
+        self.ntok = getattr(self, "ntok", 0) + n
+        if self.ntok % self.adapt_every < n:
+            self.adapt()
+
+    def _crew_pass(self, slots, keys, R, K):
+        M = self.d_mmeta
+        cu.htod(M, self.h_mmeta, 128, stream=self.d.stream)
+        self._crew_body(slots, keys, R, K, M, M + 32, M + 64, M + 96)
+        if self.sp.crew: cu.dtod(self.sp.crew.HID, self.XB, 4 * R * self.n_embd, stream=self.d.stream)
+        cu.dtoh(self.h_mmeta + 64, M + 64, 4 * R, stream=self.d.stream)
+
+    def _crew_body(self, slots, keys, R, K, tok, pos, best, sl, groups=None, src=0):
+        """The model over R rows, slots[j] and keys[j] those of row j; tok, pos, best, sl: ints on the card, one a row."""
+        ne, V = self.n_embd, self.n_vocab
+        for j, s in enumerate(slots):
+            self.L_("k_hist_at", 1, 1, [U(self.hist_pool + s * self.hist_stride), U(tok + 4 * j), U(pos + 4 * j)])
+        self.L_(f"k_embed_rows<{self.tok_embd.type}>", R, 32, [U(self.embed_src), U(self.tok_embd.rb), U(tok), U(self.XB), ne])
+        for y in self.L:
+            self._layer_rows(y, y.idx, self.XB, R, pos, False, src=src, sl=sl, groups=groups)
+        self.L_("k_rms_q8_rows", R, 1024, [U(self.XB), U(self.out_norm.dev), U(self.XNB), U(self.WQ), U(self.WD), ne, self.eps])
+        self.mmn(self.output, self.WQ, self.WD, self.LB, V, R)
+        for j, s in enumerate(slots):
+            greedy, _, rep, win = keys[j]
+            lg = self.LB + 4 * j * V
+            if rep > 1.0 and win > 0:
+                self.L_("k_rep", 1, 1, [U(lg), U(self.hist_pool + s * self.hist_stride), U(pos + 4 * j), win, float(rep)])
+            if greedy:
+                self.L_("k_argmax1", 128, 256, [U(lg), V, U(self.am_v), U(self.am_i)])
+                self.L_("k_argmax2", 1, 32, [U(self.am_v), U(self.am_i), 128, U(best + 4 * j)])
+        if K:
+            self.L_("k_topk_rows", (128, R), 256, [U(self.LB), V, K, U(self.cv_m), U(self.ci_m)], shmem=4 * ((V + 127) // 128))
+            cu.dtoh(self.h_cv, self.cv_m, 4 * R * 128 * K, stream=self.d.stream); cu.dtoh(self.h_ci, self.ci_m, 4 * R * 128 * K, stream=self.d.stream)
+
     def step_multi(self, slots, toks, key, temp, top_p, min_p):
         """One token for each of R slots (R <= 8) in a single pass: every weight and expert read once for all rows.
         toks[j] is the next input of slot slots[j] (already sampled, not yet evaluated). Returns the next token of
@@ -1581,12 +1809,17 @@ class Engine:
         R = len(slots)
         if not 1 <= R <= 8:
             raise RuntimeError("step_multi takes 1..8 rows")
+        if self.crew_ok():
+            return self.crew_step(slots, toks, [key] * R, [(temp, top_p, min_p)] * R)
+        self.sp.settle()
         ne, V, M = self.n_embd, self.n_vocab, self.d_mmeta
         mt = (C.c_int * 64).from_address(self.h_mmeta)
         poss = [self._slot_pos(s) for s in slots]
         for j in range(R):
             if poss[j] + 1 >= self.ctx:
                 raise RuntimeError(f"slot {slots[j]}: context full")
+            if self.kv_elastic and poss[j] + 16 > self.kv_rooms[slots[j]]:
+                self.kv_need(min(self.ctx, poss[j] + 16), slots[j])
             mt[j], mt[8 + j] = int(toks[j]), poss[j]
         a = self.slot
         rowoff = [((s - a) * self.kv_stride, 4 * (s - a) * self.ssm_n, 4 * (s - a) * self.conv_n) for s in slots]
@@ -1634,6 +1867,96 @@ class Engine:
             out.append(int(mt[16 + j]) if greedy else
                        self._finish(self.h_cv + 4 * j * 128 * self.KMAXC, self.h_ci + 4 * j * 128 * self.KMAXC, K, temp, top_p, min_p))
             # the slot advanced by one token; its MTP head and window state no longer follow
+            if s == self.slot:
+                self.pos += 1; self.hist.append(int(toks[j])); self.hprev_ok = False; self.pending = None
+                self.logits_ok = False; self.cur = ("logits",); self.forced = None
+            else:
+                st = self.slot_state[s]
+                st["pos"] += 1; st["hist"].append(int(toks[j])); st["hprev_ok"] = False; st["pending"] = None
+                st["logits_ok"] = False; st["cur"] = ("logits",); st["forced"] = None
+        self.ntok = getattr(self, "ntok", 0) + R
+        if self.ntok % self.adapt_every < R:
+            self.adapt()
+        return out
+
+    def step_multi_mixed(self, slots, toks, samps):
+        """One pass for R <= 8 slots with independent per-row sampler tuples (temp, top_k, top_p, min_p, rep, rep_n).
+        All weights and experts are read once across mixed chat/crew/greedy rows; non-greedy rows use one coalesced
+        k_topk_rows launch and two contiguous DMA transfers instead of R launches and 2R transfers."""
+        R = len(slots)
+        if not 1 <= R <= 8:
+            raise RuntimeError("step_multi_mixed takes 1..8 rows")
+        keys = [self.skey(float(t), int(k), float(r), int(w)) for t, k, _p, _m, r, w in samps]
+        if self.crew_ok():
+            return self.crew_step(slots, toks, keys, [(float(t), float(p), float(m)) for t, _k, p, m, _r, _w in samps])
+        self.sp.settle()
+        if len(set(keys)) == 1 and len({(float(t), float(p), float(m)) for t, _k, p, m, _r, _w in samps}) == 1:
+            t0, _k0, p0, m0, _r0, _w0 = samps[0]
+            return self.step_multi(slots, toks, keys[0], float(t0), float(p0), float(m0))
+        ne, V, M = self.n_embd, self.n_vocab, self.d_mmeta
+        mt = (C.c_int * 64).from_address(self.h_mmeta)
+        poss = [self._slot_pos(s) for s in slots]
+        for j in range(R):
+            if poss[j] + 1 >= self.ctx:
+                raise RuntimeError(f"slot {slots[j]}: context full")
+            if self.kv_elastic and poss[j] + 16 > self.kv_rooms[slots[j]]:
+                self.kv_need(min(self.ctx, poss[j] + 16), slots[j])
+            mt[j], mt[8 + j] = int(toks[j]), poss[j]
+        any_sample = any(not k[0] for k in keys)
+        k_max = max((k[1] for k in keys if not k[0]), default=0)
+        if any_sample and not getattr(self, "cv_m", 0):
+            self.cv_m = cu.malloc(8 * 128 * self.KMAXC * 4)
+            self.ci_m = cu.malloc(8 * 128 * self.KMAXC * 4)
+        a = self.slot
+        rowoff = [((s - a) * self.kv_stride, 4 * (s - a) * self.ssm_n, 4 * (s - a) * self.conv_n) for s in slots]
+        self.attn_long = self.attn_mode(max(poss))
+        gk = ("multi_mixed", tuple(slots), tuple(keys), self.attn_long)
+        g = self.graphs.get(gk)
+        if g is None:
+            self.d.sync()
+            g = cu.Graph(self.d.stream); g.begin()
+            try:
+                cu.htod(M, self.h_mmeta, 64, stream=self.d.stream)
+                for j, s in enumerate(slots):
+                    self.L_("k_hist_at", 1, 1, [U(self.hist_pool + s * self.hist_stride), U(M + 4 * j), U(M + 32 + 4 * j)])
+                    self.L_(f"k_row_dev<{self.tok_embd.type}>", 1, 32, [U(self.embed_src), U(self.tok_embd.rb), U(M + 4 * j), U(self.XB + 4 * j * ne), ne])
+                for y in self.L:
+                    self._layer_win(y, y.idx, self.XB, R, M + 32, False, rowoff=rowoff)
+                self.rms(self.XB, self.out_norm, self.XNB, ne, R)
+                self.quant(self.XNB, ne, R, ne, self.WQ, self.WD)
+                self.mmn(self.output, self.WQ, self.WD, self.LB, V, R)
+                for j, s in enumerate(slots):
+                    greedy, _K, rep, win = keys[j]
+                    lg = self.LB + 4 * j * V
+                    if rep > 1.0 and win > 0:
+                        self.L_("k_rep", 1, 1, [U(lg), U(self.hist_pool + s * self.hist_stride), U(M + 32 + 4 * j), win, float(rep)])
+                    if greedy:
+                        self.L_("k_argmax1", 128, 256, [U(lg), V, U(self.am_v), U(self.am_i)])
+                        self.L_("k_argmax2", 1, 32, [U(self.am_v), U(self.am_i), 128, U(M + 64 + 4 * j)])
+                if any_sample:
+                    per = (V + 127) // 128
+                    self.L_("k_topk_rows", (128, R), 256, [U(self.LB), V, k_max, U(self.cv_m), U(self.ci_m)], shmem=4 * per)
+                    nbytes = 4 * R * 128 * k_max
+                    cu.dtoh(self.h_cv, self.cv_m, nbytes, stream=self.d.stream)
+                    cu.dtoh(self.h_ci, self.ci_m, nbytes, stream=self.d.stream)
+                cu.dtoh(self.h_mmeta + 64, M + 64, 4 * R, stream=self.d.stream)
+                g.end()
+            except Exception:
+                try: g.end()
+                except Exception: pass
+                raise
+            self.graphs[gk] = g
+        g.run()
+        self.d.sync()
+        out = []
+        for j, s in enumerate(slots):
+            greedy, K = keys[j][0], keys[j][1]
+            temp, _tk, top_p, min_p, _rep, _win = samps[j]
+            if greedy:
+                out.append(int(mt[16 + j]))
+            else:
+                off = 4 * j * 128 * k_max
+                out.append(self._finish(self.h_cv + off, self.h_ci + off, K, float(temp), float(top_p), float(min_p), stride_k=k_max))
             if s == self.slot:
                 self.pos += 1; self.hist.append(int(toks[j])); self.hprev_ok = False; self.pending = None
                 self.logits_ok = False; self.cur = ("logits",); self.forced = None
@@ -1880,8 +2203,8 @@ class Engine:
                 self._delta(b[4], BB[1] + 4 * j * big, BB[2] + 4 * j * big, BB[2] + 4 * j * big + 256, y, self.ssm + so + sj, BB[3] + 4 * j * big)
                 if snap and j < self._nsnap:
                     s_ssm, s_conv = self.sp_list[j]
-                    cu.dtod(s_ssm + so, self.ssm + so, 4 * nvh * self.ssm_state * dv, stream=self.d.stream)
-                    cu.dtod(s_conv + co, self.convst + co, 4 * Cc * (self.ssm_conv - 1), stream=self.d.stream)
+                    cu.dtod(s_ssm + so, self.ssm + so + sj, 4 * nvh * self.ssm_state * dv, stream=self.d.stream)
+                    cu.dtod(s_conv + co, self.convst + co + cj, 4 * Cc * (self.ssm_conv - 1), stream=self.d.stream)
             self.quant(BB[3], self.ssm_inner, R, big, self.WQ, self.WD)
             self.mmn(y.sout, self.WQ, self.WD, X, ne, R, acc=True)
         self._ablate(l, 1, X, R)
@@ -2056,7 +2379,7 @@ class Engine:
         ne, V, M = self.n_embd, self.n_vocab, self.d_meta
         cu.htod(M, self.h_meta, 48, stream=self.d.stream)
         self._mtp_pass(mrows)
-        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), 2])
+        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), U(M + 16), 2])
         for j in range(2):
             self.L_(f"k_row_dev<{self.tok_embd.type}>", 1, 32, [U(self.embed_src), U(self.tok_embd.rb), U(M + 4 * j), U(self.XB + 4 * j * ne), ne])
         for y in self.L:
@@ -2136,7 +2459,7 @@ class Engine:
         ne, V, M = self.n_embd, self.n_vocab, self.d_meta
         if upload:
             cu.htod(M, self.h_meta, 48, stream=self.d.stream)
-        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), R])
+        self.L_("k_hist_win", 1, 32, [U(self.d_hist), U(M), U(M + 16), R])
         for j in range(R):
             self.L_(f"k_row_dev<{self.tok_embd.type}>", 1, 32, [U(self.embed_src), U(self.tok_embd.rb), U(M + 4 * j), U(self.XB + 4 * j * ne), ne])
         for y in self.L:
@@ -2417,32 +2740,33 @@ class Engine:
             return int(C.c_int.from_address(self.h_out).value)
         return self._finish(self.h_cv, self.h_ci, K, temp, top_p, min_p)
 
-    def _finish(self, hcv, hci, K, temp, top_p, min_p):
-        nb = 128
-        v = np.ctypeslib.as_array((C.c_float * (nb * K)).from_address(hcv)).copy()
-        i = np.ctypeslib.as_array((C.c_int * (nb * K)).from_address(hci)).copy()
-        ok = (i >= 0) & np.isfinite(v)
-        v, i = v[ok], i[ok]
-        if not len(i):
+    def _finish(self, hcv, hci, K, temp, top_p, min_p, stride_k=None):
+        """Picks the word: hcv, hci hold 128 lists of candidates, each sorted from the best down. Runs for every row of
+        every pass, so only the few candidates that can be among the best K are looked at."""
+        w = K if stride_k is None else stride_k
+        v = np.ctypeslib.as_array((C.c_float * (128 * w)).from_address(hcv))
+        i = np.ctypeslib.as_array((C.c_int * (128 * w)).from_address(hci))
+        few = None
+        if K < 128:                                    # K lists start at or above this value, so the best K do too
+            top = np.partition(v[::w], 128 - K)[128 - K]
+            if np.isfinite(top): few = np.flatnonzero(v >= top)
+        cand = [(-a, t) for a, t in (zip(v.tolist(), i.tolist()) if few is None else zip(v[few].tolist(), i[few].tolist()))
+                if t >= 0 and -math.inf < a < math.inf]
+        if not cand:
             raise RuntimeError("the model's output is not a number any more (damaged state)")
-        if len(v) > 4 * K:                             # only what can be among the best K (ties included) is sorted
-            few = v >= np.partition(v, len(v) - K)[len(v) - K]
-            v, i = v[few], i[few]
-        order = np.lexsort((i, -v))[:K]
-        v, i = v[order].astype(np.float64), i[order]
-        p = np.exp(v / temp - v[0] / temp)
-        p /= p.sum()
-        keep = len(p)
-        if min_p > 0:
-            below = np.nonzero(p < min_p * p[0])[0]
-            if len(below): keep = max(1, int(below[0]))
-        if 0 < top_p < 1:
-            c = np.cumsum(p[:keep]); j = np.nonzero(c >= top_p)[0]
-            if len(j): keep = int(j[0]) + 1
-        p = p[:keep]
-        r = self.rng.uniform(0, p.sum())
-        j = int(np.searchsorted(np.cumsum(p), r))
-        return int(i[min(j, keep - 1)])
+        cand.sort()
+        del cand[K:]
+        best = cand[0][0]
+        p = [math.exp((best - a) / temp) for a, _ in cand]
+        whole, floor = math.fsum(p), min_p * p[0] if min_p > 0 else 0.0
+        stop = top_p * whole if 0 < top_p < 1 else math.inf
+        acc, run = 0.0, []
+        for q in p:
+            if q < floor and run: break
+            acc += q; run.append(acc)
+            if acc >= stop: break
+        r = self.rng.uniform(0, acc)
+        return cand[min(bisect.bisect_left(run, r), len(run) - 1)][1]
 
     # ------------------------------------------------------------------------------------------------ state
     def reset(self):
@@ -2453,8 +2777,10 @@ class Engine:
     def save(self):
         self.sp.settle()
         if not self.ck_ssm:
-            self.ck_ssm_pool, self.ck_conv_pool = self._f(self.ssm_n), self._f(self.conv_n)
-            self.ck_ssm, self.ck_conv = self.ck_ssm_pool, self.ck_conv_pool
+            if not self.ck_ssm_pool:
+                self.ck_ssm_pool, self.ck_conv_pool = self._f(self.nslots * self.ssm_n), self._f(self.nslots * self.conv_n)
+            self.ck_ssm = self.ck_ssm_pool + 4 * self.slot * self.ssm_n
+            self.ck_conv = self.ck_conv_pool + 4 * self.slot * self.conv_n
         cu.dtod(self.ck_ssm, self.ssm, 4 * self.ssm_n); cu.dtod(self.ck_conv, self.convst, 4 * self.conv_n)
         self.ck = (self.pos, list(self.hist))
 
@@ -2544,6 +2870,7 @@ class Engine:
                 "expert_slots": int((self.res == 1).sum()), "experts_total": int(self.TE), "all_in_vram": self.all_in_vram,
                 "swapped": self.swapped, "vram_used_gb": round((tot - fr) / 2**30, 2), "vram_total_gb": round(tot / 2**30, 2),
                 "cpu_threads": self.cpu.nt if self.cpu else 0, "cpu_experts": self.cpu.stats() if self.cpu else None,
+                "guess": self.sp.report() if getattr(self, "sp", None) is not None and self.sp.ok else None,
                 "ablated": self.abl_on, "notes": " ".join(self.notes)}
 
 
@@ -2610,6 +2937,18 @@ class Lib:
                 out[i] = t
             return 0
         return self._guard(go)
+    def _dc_multi_mixed(self, n, slots, toks, samps, out):
+        E = self.E
+        def go():
+            sl = [int(slots[i]) for i in range(int(n))]; tk = [int(toks[i]) for i in range(int(n))]
+            res = E.step_multi_mixed(sl, tk, list(samps))
+            for i, t in enumerate(res):
+                out[i] = t
+            return 0
+        return self._guard(go)
+    def _dc_multi_guess(self, slots, toks, samps):
+        """Tokens for each of two or three conversations, one or more; None: use dc_multi_mixed; -1: error."""
+        return self._guard(lambda: self.E.crew_guess([int(s) for s in slots], [int(t) for t in toks], samps))
     def _dc_sample_cur(self, temp, top_k, top_p, min_p, rep, rep_n):
         E = self.E
         return self._guard(lambda: E.sample_cur(float(temp), int(top_k), float(top_p), float(min_p), float(rep), int(rep_n)))

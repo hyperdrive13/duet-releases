@@ -22,12 +22,14 @@ if (process.argv[2] === 'as-linux') {
   const nic = { name: 'enp5s0', status: 'Up', linkBps: 25e9, mtu: 1500 };
   const opts = H.options({ power: 'schedutil', nics: [nic], gpus: [{ index: 0, powerLimitW: 300, powerMaxW: 350 }] });
   const cmd = (id) => { const o = opts.find((x) => x.id === id); const c = H.commandFor(o); return [o.title, c.cmd, c.revert(o.current)]; };
+  const card = { name: 'enp2s0', status: 'Up', linkBps: 1e9, mtu: 1500, tune: H.parseNic('Pre-set maximums:\nRX:\t\t\t8192\nTX:\t\t\t8192\nCurrent hardware settings:\nRX:\t\t\t1024\nTX:\t\t\t512\n', 'Adaptive RX: on  TX: on\n\nrx-usecs:\t8\nrx-frames:\t128\n') };
+  const tune = H.options({ nics: [card], gpus: [] }).map((o) => { const c = H.commandFor(o); return [o.id, c.cmd, c.revert(o.current)]; });
   let refused = false;
   try { H.commandFor({ id: 'nic_mtu', scope: 'x; reboot', target: '9000' }); } catch { refused = true; }
   console.log('RESULT ' + JSON.stringify({
     risk: Object.fromEntries(['sudo apt install jq', 'dd if=/dev/zero of=/dev/sda', 'cat x > /dev/nvme0n1', 'find . -name "*.o" -delete', 'pacman -S jq', 'systemctl reboot', 'ls -la', 'grep -r sudoku .', 'cat /proc/meminfo'].map((c) => [c, G.riskOf(c)])),
     tee: Boolean(O.overseerGate('a', 'run_command', { command: 'echo x | tee server/overseer.js' })), read: O.overseerGate('a', 'run_command', { command: 'cat server/overseer.js' }),
-    ids: opts.map((o) => o.id), mtu: cmd('nic_mtu'), governor: cmd('cpu_governor'), power: cmd('gpu_power'), refused
+    tune, ids: opts.map((o) => o.id), mtu: cmd('nic_mtu'), governor: cmd('cpu_governor'), power: cmd('gpu_power'), refused
   }));
   process.exit(0);
 }
@@ -92,6 +94,7 @@ const L = JSON.parse(c.stdout.split('\n').find((l) => l.startsWith('RESULT '))?.
 same('commands that wait for the owner on Linux', L.risk, { 'sudo apt install jq': 'admin', 'dd if=/dev/zero of=/dev/sda': 'flash', 'cat x > /dev/nvme0n1': 'flash', 'find . -name "*.o" -delete': 'recursive delete', 'pacman -S jq': 'install', 'systemctl reboot': 'reset', 'ls -la': null, 'grep -r sudoku .': null, 'cat /proc/meminfo': null });
 ok('the Overseer sees Linux ways to change its files, reading stays allowed', L.tee === true && L.read === null, c.stderr);
 same('hardware options and their commands', [L.ids, L.mtu, L.power, L.refused], [['cpu_governor', 'nic_mtu', 'gpu_power'], ['Jumbo MTU 9000 on enp5s0', 'ip link set dev enp5s0 mtu 9000', 'ip link set dev enp5s0 mtu 1500'], [L.power?.[0], 'nvidia-smi -i 0 -pl 350', 'nvidia-smi -i 0 -pl 300'], true]);
+same('network card buffers and interrupts on and back', L.tune, [['nic_rxbuf', 'ethtool -G enp2s0 rx 8192', 'ethtool -G enp2s0 rx 1024'], ['nic_txbuf', 'ethtool -G enp2s0 tx 8192', 'ethtool -G enp2s0 tx 512'], ['nic_intmod', 'ethtool -C enp2s0 adaptive-rx off rx-usecs 0', 'ethtool -C enp2s0 adaptive-rx on']]);
 ok('CPU governor on and back', /echo performance > "\$g"/.test(L.governor?.[1]) && /echo schedutil > "\$g"/.test(L.governor?.[2]));
 
 // Linux file names are case sensitive: every relative import must match the file exactly
@@ -107,6 +110,47 @@ const sh = fs.readFileSync(path.join(ROOT, 'scripts', 'linux.sh'), 'utf8'), unit
 ok('shell files and the unit have LF line ends', ![sh, unit, ...['linux-node.sh', 'install-forge.sh', '../start.sh'].map((f) => fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8'))].some((t) => t.includes('\r')));
 const marks = [...new Set(unit.split('\n').filter((l) => !l.startsWith('#')).join('\n').match(/@[A-Z]+@/g))];
 ok('linux.sh fills in every mark of the unit', marks.length === 4 && marks.every((m) => sh.includes(`s|${m}|`)), marks.join());
+
+// priorities: the engine leaves the idle class by itself, the server runs under a name of its own
+if (process.platform === 'linux' && spawnSync('chrt', ['--version']).status === 0) {
+  const py = "import sys, os; sys.path.insert(0, 'engine'); import host; print(os.sched_getscheduler(0), os.getpriority(os.PRIO_PROCESS, 0) <= max(0, int(sys.argv[1])))";
+  const at = (env) => spawnSync('chrt', ['-i', '0', 'python3', '-B', '-c', py, String(os.getPriority())], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } }).stdout.trim().split(' ')[0];
+  same('the engine leaves the idle class, DUET_ENGINE_NICE=off keeps it', [at({ DUET_ENGINE_NICE: '' }), at({ DUET_ENGINE_NICE: 'off' })], ['0', '5']);
+  const bad = spawnSync('python3', ['-B', '-c', "import sys; sys.path.insert(0, 'engine'); import host"], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, DUET_ENGINE_NICE: 'abc' } });
+  ok('a DUET_ENGINE_NICE that is not a number does not stop the engine from starting', bad.status === 0, (bad.stderr || '').trim().split('\n').pop());
+  const fn = sh.slice(sh.indexOf('server_node() {'), sh.indexOf('\n}\n', sh.indexOf('server_node() {')) + 3);
+  fs.mkdirSync(path.join(tmp, 'cache', 'kernels'), { recursive: true });
+  const n = spawnSync('sh', ['-c', `${fn}\nserver_node`], { encoding: 'utf8', env: { ...process.env, DUET_CACHE_DIR: path.join(tmp, 'cache', 'kernels') } }).stdout.trim();
+  ok('the server gets its own copy of Node, and it runs', n === path.join(tmp, 'cache', 'duet-server') && spawnSync(n, ['--version'], { encoding: 'utf8' }).stdout.startsWith('v'), n);
+  // a package manager keeps the build time of the files it installs: a newer Node can look older than the copy made earlier
+  const bin = path.join(tmp, 'bin2'); fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(path.join(tmp, 'cache2', 'kernels'), { recursive: true });
+  const script = [fn, 'printf "#!/bin/sh\\necho v1.0.0\\n" > "$B/node"; chmod +x "$B/node"; server_node >/dev/null',
+    'printf "#!/bin/sh\\necho v2.0.0\\n" > "$B/node"; touch -d 2000-01-01 "$B/node"; server_node'].join('\n');
+  const sv = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { ...process.env, B: bin, PATH: bin + ':' + process.env.PATH, DUET_CACHE_DIR: path.join(tmp, 'cache2', 'kernels') } }).stdout.trim();
+  ok('after Node is upgraded (older file time), the server still gets the new copy', sv === path.join(tmp, 'cache2', 'duet-server') && spawnSync(sv, ['--version'], { encoding: 'utf8' }).stdout.trim() === 'v2.0.0', sv);
+  // the window rests the service while it is open: the service must come back however the window ends
+  {
+    const app = path.join(tmp, 'app3'), st = path.join(tmp, 'svc-state'), lg = path.join(tmp, 'svc-log'), started = path.join(tmp, 'started');
+    for (const d of ['scripts', 'fakebin', path.join('shell-rs', 'target', 'release')]) fs.mkdirSync(path.join(app, d), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'linux.sh'), path.join(app, 'scripts', 'linux.sh'));
+    const exe = (p, body) => { fs.writeFileSync(p, '#!/bin/sh\n' + body + '\n'); fs.chmodSync(p, 0o755); };
+    exe(path.join(app, 'shell-rs', 'target', 'release', 'duet-shell'), 'touch "$STARTED"; exec sleep 30');
+    exe(path.join(app, 'fakebin', 'systemctl'), 'echo "$*" >> "$LG"; case "$2" in is-active) [ -f "$ST" ];; stop) rm -f "$ST";; start) touch "$ST";; esac');
+    fs.writeFileSync(st, '');
+    const env = { ...process.env, HOME: path.join(tmp, 'home3'), PATH: path.join(app, 'fakebin') + ':' + process.env.PATH, ST: st, LG: lg, STARTED: started,
+      DUET_DATA: path.join(tmp, 'data3'), DUET_CACHE_DIR: path.join(tmp, 'cache3', 'kernels') };
+    delete env.DUET_PYTHON;
+    const kid = spawn('bash', [path.join(app, 'scripts', 'linux.sh'), 'app'], { env, detached: true, stdio: 'ignore' });
+    for (let i = 0; i < 100 && !fs.existsSync(started); i++) await sleep(100);
+    const stopped = fs.existsSync(started) && !fs.existsSync(st);
+    process.kill(kid.pid, 'SIGTERM');
+    await sleep(1500);
+    const back = fs.existsSync(st);
+    try { process.kill(-kid.pid, 'SIGKILL'); } catch {}
+    ok('the service comes back when the window ends by a signal (closed terminal, Ctrl-C)', stopped && back, 'stopped=' + stopped + ' back=' + back);
+  }
+}
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);

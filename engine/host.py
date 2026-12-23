@@ -18,6 +18,33 @@ Routes: GET /health, GET /dmx/1/hello, GET /dmx/1/engines,
 from __future__ import annotations
 
 import os as _os
+import sys as _sys
+
+
+def _own_priority():
+    """Linux: the engine keeps one CPU core busy handing work to the GPU. When that core goes to somebody else the reply
+    waits, and some systems (ananicy on CachyOS) put everything Node starts in the idle class. So: the normal class, a
+    little ahead of other programs. Before any thread starts: they inherit it (the CPU expert tier lowers itself)."""
+    if not _sys.platform.startswith("linux") or _os.environ.get("DUET_ENGINE_NICE") == "off":
+        return
+    try:
+        if _os.sched_getscheduler(0) != _os.SCHED_OTHER:
+            _os.sched_setscheduler(0, _os.SCHED_OTHER, _os.sched_param(0))
+    except OSError:
+        pass
+    try:
+        want = int(_os.environ.get("DUET_ENGINE_NICE") or -5)
+    except ValueError:      # not a number: the default, not a crash before the engine has started
+        want = -5
+    for nice in (want, 0):
+        try:
+            _os.setpriority(_os.PRIO_PROCESS, 0, nice)
+            return
+        except OSError:      # this user may not go that far
+            pass
+
+
+_own_priority()
 _os.environ.setdefault("USE_HUB_KERNELS", "0")  # hub kernels (liger) need triton, which Windows lacks
 import argparse
 import json
@@ -245,14 +272,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         try:
             with (NOLOCK if getattr(ENGINE, "sched", None) else LOCK):
-                # heartbeats while a long prompt is read, so the stream never goes quiet long enough to be cut
-                if hasattr(ENGINE, "lib"):
-                    ENGINE.on_beat = lambda done, total: frame({"k": "beat", "read": done, "of": total})
-                try:
+                # heartbeats while a long prompt is read, so the stream never goes quiet long enough to be cut;
+                # pass per-request so concurrent multi-slot threads under NOLOCK never clobber a shared ENGINE.on_beat
+                beat = (lambda done, total: frame({"k": "beat", "read": done, "of": total})) if hasattr(ENGINE, "lib") else None
+                if beat is not None:
+                    t_in, t_out = ENGINE.generate(turns, tune, lambda piece: frame({"k": "say", "t": piece}), on_beat=beat)
+                else:
                     t_in, t_out = ENGINE.generate(turns, tune, lambda piece: frame({"k": "say", "t": piece}))
-                finally:
-                    if hasattr(ENGINE, "lib"):
-                        ENGINE.on_beat = None
             frame({"k": "tally", "in": t_in, "out": t_out})
             frame({"k": "end"})
         except (BrokenPipeError, ConnectionResetError):

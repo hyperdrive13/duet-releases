@@ -57,7 +57,7 @@ html[data-view="chat"] .side-stack { overflow-y: auto; min-height: 0; }
 }
 
 /* ---------- calmer motion: decorative layers stop while the model is writing */
-body.gen .holo-scan, body.gen .ambient .glow, body.gen .holo-floor { animation-play-state: paused; }
+body.gen .holo-scan, body.gen .ambient .glow { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001s !important; transition-duration: .001s !important; } }
 
 /* ---------- quick model loader */

@@ -3,7 +3,7 @@
 
    Windows system changes (network card settings, GPU power limit) run elevated: Windows shows its admin prompt and
    nothing changes unless the owner clicks Yes. Every change records the value it replaced, so it can be reverted. */
-import { spawn, execSync } from 'node:child_process';
+import { spawn, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { store, audit } from './core.js';
@@ -71,6 +71,18 @@ function nvsmi() {
   });
 }
 
+/* Linux: a network card's buffers and interrupt delay, as ethtool prints them (reading needs no admin rights). */
+export function parseNic(rings, coalesce) {
+  const [most, now] = String(rings).split(/current hardware settings:/i), num = (t, re) => { const m = re.exec(t || ''); return m ? Number(m[1]) : null; };
+  return { rx: num(now, /^RX:\s+(\d+)/m), rxMax: num(most, /^RX:\s+(\d+)/m), tx: num(now, /^TX:\s+(\d+)/m), txMax: num(most, /^TX:\s+(\d+)/m),
+    usecs: num(coalesce, /^rx-usecs:\s+(\d+)/m), adaptive: /Adaptive RX:\s*on/i.test(coalesce) ? 'on' : /Adaptive RX:\s*off/i.test(coalesce) ? 'off' : null };
+}
+function nicTune(name) {
+  const ask = (flag) => { const r = spawnSync('ethtool', [flag, name], { encoding: 'utf8', timeout: 3000 }); return r.status === 0 ? r.stdout : ''; };
+  const g = ask('-g'), c = ask('-c');
+  return g || c ? parseNic(g, c) : null;
+}
+
 /* Linux (headless compute node): the same picture from /proc and /sys. */
 function linuxScan() {
   const rd = (p) => { try { return fs.readFileSync(p, 'utf8').trim(); } catch { return ''; } };
@@ -82,7 +94,7 @@ function linuxScan() {
     const speed = Number(rd(`${d}/speed`)) || 0;
     const drv = (() => { try { return fs.readlinkSync(`${d}/device/driver`).split('/').pop(); } catch { return ''; } })();
     const ips = (os.networkInterfaces()[n] || []).filter((a) => a.family === 'IPv4').map((a) => a.address);
-    nics.push({ name: n, desc: drv || 'network card', status: rd(`${d}/operstate`) === 'up' ? 'Up' : 'Disconnected', linkBps: speed > 0 ? speed * 1e6 : 0, mtu: Number(rd(`${d}/mtu`)) || 0, mac: rd(`${d}/address`), driver: drv, ips, rdma: fs.existsSync(`${d}/device/infiniband`), advanced: [], mellanox: /mlx/i.test(drv) });
+    nics.push({ name: n, desc: drv || 'network card', status: rd(`${d}/operstate`) === 'up' ? 'Up' : 'Disconnected', linkBps: speed > 0 ? speed * 1e6 : 0, mtu: Number(rd(`${d}/mtu`)) || 0, mac: rd(`${d}/address`), driver: drv, ips, rdma: fs.existsSync(`${d}/device/infiniband`), advanced: [], tune: drv ? nicTune(n) : null, mellanox: /mlx/i.test(drv) });
   }
   let video = [];
   try { video = execSync('lspci', { encoding: 'utf8', timeout: 3000 }).split('\n').filter((l) => /VGA|3D controller|Display/i.test(l)).map((l) => ({ name: l.split(': ').pop(), vendor: /nvidia/i.test(l) ? 'nvidia' : /amd|ati|radeon/i.test(l) ? 'amd' : /intel/i.test(l) ? 'intel' : 'other' })); } catch {}
@@ -101,7 +113,7 @@ export async function scan() {
     if (process.platform !== 'win32') base = linuxScan();
     else try { base = JSON.parse(r.out || '{}'); } catch { base = { error: (r.err || r.out).slice(0, 300) }; }
     for (const n of base.nics || []) {
-      n.mellanox = /mellanox|connectx|nvidia.*connectx/i.test(n.desc || '');
+      n.mellanox = Boolean(n.mellanox) || /mellanox|connectx|nvidia.*connectx/i.test(n.desc || '');
       n.linkGbps = Math.round((n.linkBps || 0) / 1e8) / 10;
       n.advanced = (n.advanced || []).map((a) => ({ ...a, valid: Array.isArray(a.valid) ? a.valid : a.valid ? [a.valid] : [] }));
     }
@@ -131,6 +143,11 @@ export function options(s = hw.value.scan) {
   // network cards
   if (process.platform !== 'win32') for (const n of s.nics || []) {
     if (n.status === 'Up' && n.linkBps >= 1e10) add({ id: 'nic_mtu', group: 'Network', scope: n.name, target: '9000', current: String(n.mtu), title: `Jumbo MTU 9000 on ${n.name}`, why: 'Bigger packets for 10/25 GbE (set the same on the other end).', risk: 'medium' });
+    const t = n.tune; if (!t || (n.status !== 'Up' && !n.mellanox)) continue;
+    const till = ' Lasts until the PC restarts.';
+    if (t.rx && t.rxMax) add({ id: 'nic_rxbuf', group: 'Network', scope: n.name, target: String(t.rxMax), current: String(t.rx), title: `Largest receive buffers on ${n.name}`, why: 'Fewer dropped packets during big transfers. The link drops for a moment.' + till });
+    if (t.tx && t.txMax) add({ id: 'nic_txbuf', group: 'Network', scope: n.name, target: String(t.txMax), current: String(t.tx), title: `Largest send buffers on ${n.name}`, why: 'Keeps the 10/25 GbE pipe full on long transfers. The link drops for a moment.' + till });
+    if (t.usecs != null) add({ id: 'nic_intmod', group: 'Network', scope: n.name, target: t.adaptive ? 'off 0' : '0', current: t.adaptive ? `${t.adaptive} ${t.usecs}` : String(t.usecs), title: `Low-latency interrupts on ${n.name}`, why: 'Turns interrupt moderation off: each small DMX/1 message is handled at once, for a little more CPU work.' + till });
   }
   for (const n of process.platform === 'win32' ? s.nics || [] : []) {
     if (n.status !== 'Up' && !n.mellanox) continue;
@@ -165,6 +182,8 @@ export function commandFor(o) {
   if (process.platform !== 'win32') {
     const word = (v) => { if (!/^[\w.:@-]+$/.test(String(v))) throw new Error('unexpected value: ' + v); return v; };   // these go into a root shell
     if (o.id === 'nic_mtu') return { admin: 'sudo', cmd: `ip link set dev ${word(o.scope)} mtu ${Number(o.target)}`, revert: (prev) => `ip link set dev ${word(o.scope)} mtu ${Number(prev)}` };
+    if (o.id === 'nic_rxbuf' || o.id === 'nic_txbuf') { const set = (v) => `ethtool -G ${word(o.scope)} ${o.id === 'nic_rxbuf' ? 'rx' : 'tx'} ${Number(v)}`; return { admin: 'sudo', cmd: set(o.target), revert: set }; }
+    if (o.id === 'nic_intmod') { const set = (v) => { const m = /^(?:(on|off) )?(\d+)$/.exec(String(v)); if (!m) throw new Error('unexpected value: ' + v); return `ethtool -C ${word(o.scope)}${m[1] ? ` adaptive-rx ${m[1]}` : ''}${m[1] === 'on' ? '' : ` rx-usecs ${m[2]}`}`; }; return { admin: 'sudo', cmd: set(o.target), revert: set }; }
     if (o.id === 'cpu_governor') { const set = (v) => `for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo ${word(v)} > "$g"; done`; return { admin: 'sudo', cmd: set(o.target), revert: set }; }
     if (o.id === 'gpu_power') return { admin: 'sudo', cmd: `nvidia-smi -i ${Number(o.scope)} -pl ${Number(o.target)}`, revert: (prev) => `nvidia-smi -i ${Number(o.scope)} -pl ${Number(prev)}` };
     return null;
@@ -181,8 +200,8 @@ const runSudo = (cmd) => new Promise((resolve) => {
   const p = spawn('sudo', ['-n', 'sh', '-c', cmd]);
   let out = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
   p.on('error', (e) => resolve(`exit -1\n${e.message}`));
-  p.on('close', (code) => resolve(`exit ${code}\n${out.slice(0, 1500)}${code ? '\n(needs passwordless sudo for this user, or run the command yourself)' : ''}`));
-});
+  p.on('close', (code) => resolve(`exit ${code}\n${out.slice(0, 1500)}`));
+}).then((r) => (/^exit 0/.test(r) || !/^exit -1|password|sudo:/i.test(r) ? r : runAdmin(cmd, 180)));      // no passwordless sudo: the desktop's own password window
 
 /* Applies one option (id + scope, e.g. nic_jumbo on "Ethernet 3"). Records the value it replaces. */
 export async function apply(id, scope, actor = 'owner') {

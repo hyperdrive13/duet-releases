@@ -20,12 +20,13 @@ A mixture-of-experts model: each token uses 8 of 256 experts a layer. Weights lo
 The busiest experts sit in VRAM, the few cold ones in a small pinned RAM pool and trade places as topics change
 (adapt_every, adapt_swaps, adapt_decay). Speed comes from: CUDA graphs (a whole decode step replayed in one launch),
 MTP drafts (the model guesses the next token and checks it, same output), prompt-lookup drafts (copied text), int8
-tensor-core prompt reading in chunks, flash attention, an 8-bit KV cache. VRAM kept free: never under 2.5 GB.
+tensor-core prompt reading in chunks, flash attention, an 8-bit KV cache. VRAM kept free: 2.5 GB, 1.5 where the owner allows it.
 The context window is elastic: it starts with room for 32K tokens and takes VRAM pages from the expert pool as a chat
 grows, up to 256K, then gives them back (DUET_KV_ELASTIC, DUET_KV_START). Every expert has a checksum: RAM on this PC
 flips bits, so an expert is checked whenever it passes through RAM and re-read from the drive when it is wrong
-(health: ram_repairs). Qwen4 (q4.py) reads prompts 1,024 tokens at a time (DUET_Q4_FAST); its answers still shift more
-with rounding than they should, so Qwen3.6 stays the daily model until that is understood.
+(health: ram_repairs). Qwen4 (q4.py) shares one pass between up to four chats and guesses up to three tokens ahead. It answers more test questions
+right than Qwen3.6 but writes about half as fast (docs/BENCHMARKS.md), so Qwen3.6 stays the default.
+Up to four chats are rows of one pass: every weight is read once for all of them; free rows check guesses (crewguess.py).
 The CPU expert tier only helps when 10% or more of the experts are outside VRAM; forced on with fewer, it slows decoding.
 
 ## CPU engine (engine/duet-rs)

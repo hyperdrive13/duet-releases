@@ -77,6 +77,11 @@ class Prefill:
             moe += [("FG", 4 * R * ff), ("FU", 4 * R * ff), ("FA", 4 * R * ff)]
         al = lambda n: (n + 255) & ~255
         need = max(sum(al(n) for _, n in ph) for ph in (attn, ssm, moe))
+        # The states kept while a guess is checked (dcore.sp_list) live here too: before a prompt is read they have been
+        # brought home (Spec.settle), and between prompts the arena is free. 0.18 GB less, ~100 experts of the 35B more.
+        snap = al(4 * e.ssm_n) + al(4 * e.conv_n)
+        share = e.has_mtp and e.family == "q35" and os.environ.get("DUET_PF_ALIAS", "1") != "0" and os.environ.get("DUET_SNAP_SHARE", "1") != "0"
+        if share: need = max(need, 3 * snap)
         self.arena_bytes = need
         self.legacy_bytes = sum(al(n) for ph in (attn, ssm, moe) for _, n in ph)
         if os.environ.get("DUET_PF_ALIAS", "1") == "0":
@@ -85,6 +90,7 @@ class Prefill:
         else:
             self.arena = cu.malloc(need)
             cu.memset0(self.arena, need)
+            if share: self.snaps = [(self.arena + i * snap, self.arena + i * snap + al(4 * e.ssm_n)) for i in range(3)]
             for ph in (attn, ssm, moe):
                 off = 0
                 for name, n in ph:

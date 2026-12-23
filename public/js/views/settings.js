@@ -394,7 +394,7 @@ export function mount(el, ctx) {
     <div class="kicker">// FRIENDS · CLOUDFLARE TUNNEL</div>
     <h2 style="margin-top:4px">Put the friend site on your domain</h2>
     <ol style="font-size:12px;line-height:1.6;padding-left:18px">
-      <li>Install <b>cloudflared</b> on this PC (from Cloudflare), or put cloudflared.exe in <span class="mono-sm">&lt;data&gt;\\bin</span>.</li>
+      <li>Install <b>cloudflared</b> on this PC (from Cloudflare), or put the program in the data folder under <span class="mono-sm">bin</span>.</li>
       <li>Cloudflare dashboard → <b>Zero Trust → Networks → Tunnels → Create a tunnel</b> (type Cloudflared), name it e.g. <i>duet</i>.</li>
       <li>Copy the <b>token</b> from the install command it shows (the long string after <span class="mono-sm">--token</span>) and paste it here. You do not need to run that command.</li>
       <li>In the tunnel's <b>Public hostname</b> tab add e.g. <span class="mono-sm">chat.yourdomain.com</span> → service <b>HTTP</b>, URL <span class="mono-sm">localhost:4176</span>.</li>

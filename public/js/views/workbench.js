@@ -47,7 +47,7 @@ export function render(ctx) {
       <div class="panel-head"><div class="ph-left"><h2>pty · local</h2><span class="pill green"><i class="dot"></i>ATTACHED</span></div><div class="ph-right" id="termCwd">~/workspace</div></div>
       <div class="panel-body" style="padding:10px">
         <div class="term-shell" id="term">
-          <div><span class="prompt">duet@local:~/workspace$</span> <span class="di">PowerShell attached · ${esc(new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))} · type help</span></div>
+          <div><span class="prompt">duet@local:~/workspace$</span> <span class="di">${/Win/.test(navigator.platform) ? 'PowerShell' : 'Shell'} attached · ${esc(new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))} · type help</span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px" class="mono">
           <span class="prompt" style="color:var(--magenta);font-size:10.5px">$</span>
@@ -126,7 +126,7 @@ export function mount(el, ctx) {
     print(`<span class="prompt">duet@local:${esc(shortCwd(cwd))}$</span> <span class="in">${esc(c)}</span>`);
     if (c === 'clear' || c === 'cls') { term.innerHTML = ''; return; }
     if (c === 'help') {
-      print('<span class="di">This is a real PowerShell on this PC, started in the agents\' workspace. Every command is written to the audit chain.\ncd &lt;folder&gt; sticks between commands · clear · Ctrl+C or STOP ends a running command · ↑/↓ history</span>'.replace(/\n/g, '<br>'));
+      print(`<span class="di">This is a real ${/Win/.test(navigator.platform) ? 'PowerShell' : 'shell'} on this PC, started in the agents' workspace. Every command is written to the audit chain.\ncd &lt;folder&gt; sticks between commands · clear · Ctrl+C or STOP ends a running command · ↑/↓ history</span>`.replace(/\n/g, '<br>'));
       return;
     }
     busy = true;

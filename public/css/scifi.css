@@ -15,16 +15,15 @@
   transform-origin: 50% 100%;
   mask-image: linear-gradient(to top, rgba(0,0,0,.55), transparent 80%);
   opacity: .22;
-  animation: holo-floor 14s linear infinite;
+  /* It stands still: moving it made the browser redraw the whole window for every frame (12-20 instead of 60 fps on every page). */
 }
 .holo-scan {                /* scanlines + vignette */
   content: ""; position: fixed; inset: 0; z-index: 9998; pointer-events: none;
   background:
     repeating-linear-gradient(0deg, rgba(255,255,255,.018) 0 1px, transparent 1px 3px),
     radial-gradient(120% 90% at 50% 40%, transparent 60%, rgba(0,0,0,.35));
-  mix-blend-mode: overlay;
+  opacity: .5;              /* plain layer, no blend mode: a blend mixes the whole window again for every change below it */
 }
-@keyframes holo-floor { to { transform: perspective(520px) rotateX(64deg) translateY(64px); } }
 .app { position: relative; z-index: 1; }
 
 /* ---- HUD corners on panels and stats --------------------------------------------------------------- */
@@ -102,8 +101,8 @@
 .mem-hist time { margin-left: auto; font-family: var(--mono); font-size: 9px; color: var(--dim); text-decoration: none; }
 
 /* ---- the GPU belongs to the model while it generates ----------------------------------------------- */
-body.gen .holo-floor, body.gen .kicker { animation-play-state: paused; }
+body.gen .kicker { animation-play-state: paused; }
 html[data-fx="minimal"] .holo-floor, html[data-fx="minimal"] .holo-scan { display: none; }
 html[data-fx="minimal"] *, html[data-fx="minimal"] *::before, html[data-fx="minimal"] *::after { animation: none !important; transition: none !important; }
 html[data-fx="full"] .holo-floor { opacity: .3; }
-@media (prefers-reduced-motion: reduce) { .holo-floor, .kicker { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .kicker { animation: none; } }

@@ -28,7 +28,7 @@ function theKey() {
   const win = process.platform === 'win32', file = path.join(DIR, win ? 'key.dpapi' : 'key');
   if (fs.existsSync(file)) { const raw = fs.readFileSync(file); key = win ? dpapi('Unprotect', raw) : raw; }
   else {
-    if (fs.readdirSync(DIR).some((f) => f.endsWith('.sealed'))) throw new Error('the vault key is missing: sealed records cannot be opened');   // never replace a lost key silently
+    if (fs.readdirSync(DIR).some((f) => f.endsWith('.sealed'))) throw new Error(!win && fs.existsSync(path.join(DIR, 'key.dpapi')) ? 'these sealed records belong to a Windows account and only open there: move the exam folder away to start a new vault' : 'the vault key is missing: sealed records cannot be opened');   // never replace a lost key silently
     const k = randomBytes(32); fs.writeFileSync(file, win ? dpapi('Protect', k) : k, { mode: 0o600, flag: 'wx' }); key = k;
   }
   if (key.length !== 32) { key = null; throw new Error('the vault key is damaged'); }

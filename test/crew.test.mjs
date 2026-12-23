@@ -177,6 +177,19 @@ if (!TODAY) {
   ok('parts written as text are read too', /4711/.test(t.output), t.output);
   scripts.fails = [() => { throw new Error('x'); }];
 
+  /* build mode: what the code check finds goes to a doctor even when the reviewer sees nothing; old lines are left alone */
+  const { checksReady } = await import('../server/checks.js');
+  if (checksReady()) {
+    fs.writeFileSync(f('b.js'), 'if (old === NaN) stop();\nconst a = 1;\n'); const asked = [];
+    const all = (m) => m.filter((x) => x.role === 'user').map((x) => x.content).join('\n'), kind = (m) => (/Proved by the reviewer/.test(all(m)) ? 'doctor' : /Review the work on this job/.test(all(m)) ? 'reviewer' : 'lead');
+    scripts.bld = [(m) => { const k = kind(m); asked.push([k, all(m)]); return k === 'doctor' ? [['read_file', { path: f('b.js') }], ['edit_file', { path: f('b.js'), old_text: 'a === NaN', new_text: 'Number.isNaN(a)' }]] : k === 'reviewer' ? '{"verdict":"ok","findings":[]}' : [['crew_run', { mode: 'build', parts: [{ name: 'p', pod: 'builder', task: '[[bw]]' }] }]]; }, (m) => String(m.at(-1).content)];
+    scripts.bw = [[['read_file', { path: f('b.js') }], ['edit_file', { path: f('b.js'), old_text: 'const a = 1;', new_text: 'const a = 1;\nif (a === NaN) go();' }]], 'made'];
+    t = await go('bld'); const doc = asked.filter(([k]) => k === 'doctor').map(([, x]) => x);
+    ok('build: the code check sends a doctor by itself', doc.length === 1 && /b\.js line 3: nothing equals NaN/.test(doc[0]), [asked.map(([k]) => k), t.output]);
+    ok('build: it repairs the new line, the old one stays', fs.readFileSync(f('b.js'), 'utf8') === 'if (old === NaN) stop();\nconst a = 1;\nif (Number.isNaN(a)) go();\n' && !/line 1:/.test(doc[0] || ''), fs.readFileSync(f('b.js'), 'utf8'));
+    ok('build: the reviewer is told, and looks again after the repair', asked.filter(([k]) => k === 'reviewer').length === 2 && /code check has already found/.test(asked.find(([k]) => k === 'reviewer')[1]), asked.map(([k]) => k));
+  }
+
   /* -------------------------------------------------------------- 5. the owner's chat goes first (the real protocol, one reply at a time) */
   provider = 'host'; replyMs = 600;
   for (const k of ['1', '2', '3']) scripts[`long${k}`] = [`the long answer number ${k} of a crew member, word after word after word`];

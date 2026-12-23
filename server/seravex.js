@@ -6,12 +6,13 @@
 
    Code changes are made in a copy of the app, checked there and handed to the owner (lab.js, self_propose); a setting that
    does not measurably help is rolled back. Risky commands still wait for the owner (governance), in every mode. */
-import { store, audit, knobs, bus } from './core.js';
+import { store, audit, knobs, bus, MIN_VRAM_RESERVE } from './core.js';
 import { pods, dispatch, liveCount } from './agents.js';
 import { TOOL_NAMES } from './tools.js';
 import { localLoad } from './providers.js';
 import { hardwareBrief } from './hardware.js';
 import { gov } from './governance.js';
+import { reflectTask, personalitySummary } from './personality.js';
 
 export const SERAVEX = 'seravex';
 export const journal = store('seravex.json', { entries: [], best: null });
@@ -89,6 +90,9 @@ setInterval(() => {
 }, 60_000).unref();
 bus.on('task-done', (t) => { if (t.id === autoTask) { autoTask = null; addEntry({ kind: 'note', note: `autopilot cycle ${t.status || 'done'}: ${String(t.output || t.error || '').replace(/\s+/g, ' ').slice(0, 200)}` }); } });
 
+/* The personality engine learns from every finished mission the owner gave (personality.js; DUET_PERSONALITY_ENGINE=0 turns it off). */
+bus.on('task-done', (t) => { try { reflectTask(t); } catch (err) { audit('system', 'personality reflect failed', err.message); } });
+
 /* Hazard mode (Security → Hazard, or the SERAVEX page): the owner unlocked full autonomy across this PC and every
    paired node. Cycles run every hour while idle and drive the whole network. */
 export const HAZARD_BRIEF = `
@@ -99,7 +103,7 @@ HAZARD MODE IS ON: the owner unlocked you to act on your own across this PC and 
   improvement cycle and report numbers back; spread work so every machine is busy and fast.
 - hardware_scan, then hardware_apply what the scan recommends (power plan, NIC jumbo/RSS/buffers, GPU power). Admin
   changes may show a Windows prompt: if nobody answers, journal it as an idea.
-- engine_tune freely (core_slots, core_cpu_*, core_chunk ...; vram_reserve_gb never below 2.5) and keep only what measures faster.
+- engine_tune freely (core_slots, core_cpu_*, core_chunk ...; vram_reserve_gb never below ${MIN_VRAM_RESERVE}) and keep only what measures faster.
 - Never: format or wipe disks, delete outside the Duet folders, push code anywhere (this system stays local), shut down.
 Journal every change with before -> after numbers.`;
 
@@ -113,7 +117,7 @@ ${journalBlock()}
 Work exactly like this:
 1. system_status, then engine_bench: this is the baseline. Record it with seravex_journal (kind "baseline").
 2. Pick ONE change most likely to help, that the journal shows was not already tried and rejected. Options, cheapest first:
-   a) an engine setting (engine_tune: core_chunk, core_draft_vocab, core_batch, node_offload ...; vram_reserve_gb never below 2.5);
+   a) an engine setting (engine_tune: core_chunk, core_draft_vocab, core_batch, node_offload ...; vram_reserve_gb never below ${MIN_VRAM_RESERVE});
    b) a compute node: node_list, and node_load a model on an idle node so the "auto" source can share load;
    c) a code change in Duet (server/, public/, engine/duet/*.py or kernels.cu): ${knobs.settings.self_lab !== false ? `only in its copy: crew_run with mode "build",
       then self_check, then self_propose with the reason. The owner decides, so this cycle ends there: outcome "proposed".` : `delegate it with spawn_agent to builder,
@@ -131,5 +135,6 @@ export const publicSeravex = () => ({
   pod: pods.value.items.find((x) => x.id === SERAVEX) || null,
   journal: journal.value.entries.slice(0, 60),
   best: journal.value.best || {},
-  selfModify: knobs.settings.self_modify !== false
+  selfModify: knobs.settings.self_modify !== false,
+  personality: personalitySummary()
 });

@@ -1,7 +1,7 @@
 /* Memory core (owner spec: docs in Downloads/Duet_Matrix_Memory_and_Full_Autonomy_Specification.md).
    SQLite (node:sqlite, built into the runtime) holds canonical records with provenance, scope, confidence,
    verification and versions; an append-only event log records every change; an FTS5 index gives ranked recall
-   in well under a millisecond. Corrections never overwrite: they create a new version that supersedes the old.
+   in about a millisecond. Corrections never overwrite: they create a new version that supersedes the old.
    Forgetting tombstones the record and removes it from the index. memory.json from earlier builds is imported once.
    Same exports as before (memories, addMemory, deleteMemory, foldMemories, recall, recallBlock, isLocalSource). */
 import fs from 'node:fs';
@@ -463,13 +463,18 @@ export function markConsolidated(ids, into = []) {
 }
 
 /* The block agents and chats get: knowledge (continuity) + what acted on it before (evolution) + its arm. */
-export function mobiusBlock(query, n = 6, opts = {}) {
-  const block = recallBlock(query, n, undefined, opts);
+export function mobiusBlock(query, n = 6, budgetOrOpts, maybeOpts) {
+  const isObj = budgetOrOpts && typeof budgetOrOpts === 'object';
+  const budget = isObj ? undefined : budgetOrOpts;
+  const opts = isObj ? budgetOrOpts : (maybeOpts || {});
+  const block = recallBlock(query, n, budget, opts);
   if (!block) return '';
+  const scopes = opts.scopes ? new Set(opts.scopes) : null;
+  const okMate = (m) => (opts.negative || m.type !== 'lesson_negative') && (!scopes || scopes.has(m.scope)) && (!opts.agent || m.scope !== 'agent_private' || m.actor === opts.agent);
   const ids = [...lastRecall];
   const extra = [];
   const arm = branchOf(ids[0]);
-  if (arm) for (const m of branchMates(arm, 3)) if (!ids.includes(m.id)) { extra.push(`- (${m.type}, ${arm} arm) ${m.text}`); ids.push(m.id); }
+  if (arm) for (const m of branchMates(arm, 3)) if (!ids.includes(m.id) && okMate(m)) { extra.push(`- (${m.type}, ${arm} arm) ${m.text}`); ids.push(m.id); }
   const caps = capabilitiesFor(lastRecall);
   lastRecall = ids;
   const capLine = caps.length ? `\nWhat has worked with this knowledge before: ${caps.map((c) => `${c.kind} ${c.id} (${c.n}x)`).join(', ')}` : '';

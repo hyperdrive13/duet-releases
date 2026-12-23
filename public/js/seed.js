@@ -3,6 +3,7 @@
 
 export const NAV = [
   { id: 'chat', label: 'Chat', icon: 'chat', hint: 'Talk to your models', group: 'Start' },
+  { id: 'station', label: 'Crew', icon: 'station', hint: 'Your agents, live', group: 'Start' },
   { id: 'seravex', label: 'SERAVEX', icon: 'station', hint: 'Head agent · improves the system', group: 'Start' },
   { id: 'hardware', label: 'Hardware', icon: 'usage', hint: 'Scan, network links, tuning', group: 'Start' },
   { id: 'models', label: 'Models', icon: 'models', hint: 'Load & switch models', group: 'Start' },
@@ -12,7 +13,6 @@ export const NAV = [
   { id: 'skills', label: 'Skills', icon: 'skills', hint: 'Recipes & know-how', group: 'Build' },
   { id: 'forge', label: 'Forge', icon: 'forge', hint: 'Uncensor a model', group: 'Build' },
   { id: 'duet', label: 'Duet A/B', icon: 'matrix', hint: 'Two models side by side', group: 'Advanced' },
-  { id: 'station', label: 'Station', icon: 'station', hint: 'Agent crew', group: 'Advanced' },
   { id: 'galaxy', label: 'Galaxy', icon: 'galaxy', hint: 'Tools', group: 'Advanced' },
   { id: 'evolution', label: 'Evolution', icon: 'evolution', hint: 'Self-tuning', group: 'Advanced' },
   { id: 'matrix', label: 'Matrix', icon: 'matrix', hint: 'Every setting', group: 'Advanced' },
@@ -196,10 +196,13 @@ export const MATRIX = [
     { key: 'release_on_quit', label: 'Release model on quit', desc: 'Frees VRAM', type: 'bool', val: true },
   ] },
   { id: 'core', name: 'DUET CORE ENGINE', icon: 'dot', items: [
+    { key: 'owner_name', label: 'Your name', desc: 'What your head agent calls you (after a restart) · empty: "the owner"', type: 'text', val: '' },
     { key: 'agent_name', label: 'Head agent name', desc: 'Name of your head agent (SERAVEX by default)', type: 'text', val: 'SERAVEX' },
     { key: 'peer_agent_tasks', label: 'Let paired Duets\' agents give my agent tasks', desc: 'Agents on a paired PC (a friend or your node) may hand tasks to your head agent; they run under your own Security rules', type: 'bool', val: false },
     { key: 'seravex_autopilot', label: 'SERAVEX autopilot', desc: 'tune = both models tune the engine while nobody is chatting: one setting at a time, kept only if every answer stays identical and it measures faster, else undone · on = the agent may also change Duet\'s code (snapshot first) · off', type: 'select', val: 'off', options: ['off', 'tune', 'on'] },
     { key: 'seravex_every_h', label: 'SERAVEX cycle every (hours)', desc: 'Time between autopilot cycles', type: 'num', val: 6, step: 1 },
+    { key: 'team_log', label: 'Team log', desc: 'A .md file that outside agents (Grok, Claude) and you keep together · shown on the Crew page', type: 'text', val: '' },
+    { key: 'team_playbook', label: 'Team playbook', desc: 'A .md file with the rules your agents follow · shown on the Crew page', type: 'text', val: '' },
     { key: 'seravex_goal', label: 'SERAVEX goal', desc: 'What the autopilot works on (empty: speed of the loaded model)', type: 'text', val: '' },
     { key: 'node_remote_load', label: 'Let paired PCs load models here', desc: 'When this PC is a compute node: a paired Duet (its SERAVEX head agent) may load a model file from this PC\'s disk', type: 'bool', val: false },
     { key: 'node_offload', label: 'Compute nodes', desc: 'The "auto" source: busy = send work to a paired node while this PC is generating · prefer = always use the node · off', type: 'select', val: 'busy', options: ['busy', 'prefer', 'off'] },
