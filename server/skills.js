@@ -81,17 +81,19 @@ function skillOf(slug) {
   return readSkill(own, sourceOf(own)) || readSkill(path.join(BUILTIN, sl), 'builtin');
 }
 const publicSkill = (slug) => { const s = skillOf(slug); if (!s) return undefined; const { dir, mark, ...pub } = s; return pub; };
-export function listSkills() {
+/* onlyOn: just the ones in use. One without the owner's yes cannot be on, so it is not read: with 3,600 of those waiting, that was most of the time. */
+export function listSkills({ onlyOn = false } = {}) {
   const out = new Map();
   for (const [base, src] of [[BUILTIN, 'builtin'], [INSTALLED, null]]) {
     if (!fs.existsSync(base)) continue;
     for (const d of fs.readdirSync(base, { withFileTypes: true })) {
       if (!d.isDirectory()) continue;
+      if (onlyOn && !src && !out.has(d.name) && (!state.value.approved?.[d.name] || state.value.disabled.includes(d.name))) continue;      // a built-in one of the same name must still give way
       const dir = path.join(base, d.name), s = readSkill(dir, src || sourceOf(dir));
       if (s) out.set(s.slug, s);
     }
   }
-  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...out.values()].filter((s) => !onlyOn || s.enabled).sort((a, b) => a.name.localeCompare(b.name));
 }
 export const publicSkills = () => listSkills().map(({ dir, mark, ...s }) => s);
 // once, when this list is new: what is in use now stays in use
@@ -106,7 +108,7 @@ export function toolsFor(requires) {
 }
 export function skillsFor(allowedTools) {
   const have = new Set(allowedTools);
-  return listSkills().filter((s) => s.enabled).map((s) => {
+  return listSkills({ onlyOn: true }).map((s) => {
     const missing = s.requires.filter((r) => !(GEAR[r] || [r]).some((t) => have.has(t)));
     return { slug: s.slug, name: s.name, description: s.description, dormant: missing.length > 0, missing };
   });
@@ -339,7 +341,7 @@ let indexCache = { at: 0, list: [], idf: new Map() };
    with 450 of them, and a chat would wait for it. What changes behind Duet's back is caught when a skill is used. */
 export function index() {
   if (indexCache.at) return indexCache.list;
-  const list = listSkills().filter((s) => s.enabled).map((s) => ({ s, name: new Set(words(s.name + ' ' + s.slug.replace(/-/g, ' '))), desc: new Set(words(s.description)), seq: words(s.slug.replace(/-/g, ' ') + ' . ' + s.description).join(' ') }));
+  const list = listSkills({ onlyOn: true }).map((s) => ({ s, name: new Set(words(s.name + ' ' + s.slug.replace(/-/g, ' '))), desc: new Set(words(s.description)), seq: words(s.slug.replace(/-/g, ' ') + ' . ' + s.description).join(' ') }));
   const df = new Map();
   for (const x of list) for (const w of new Set([...x.name, ...x.desc])) df.set(w, (df.get(w) || 0) + 1);
   const idf = new Map([...df].map(([w, n]) => [w, Math.log((list.length + 1) / n)]));
@@ -388,6 +390,6 @@ export function knowledgeBlock(text, allowedTools, { inject = 3, budget = 14000 
 }
 export function searchSkills(query, allowedTools) {
   const hits = relevantSkills(query, allowedTools, 8);
-  const list = hits.length ? hits : listSkills().filter((s) => s.enabled).filter((s) => (s.name + ' ' + s.description).toLowerCase().includes(String(query).toLowerCase())).slice(0, 8);
+  const list = hits.length ? hits : listSkills({ onlyOn: true }).filter((s) => (s.name + ' ' + s.description).toLowerCase().includes(String(query).toLowerCase())).slice(0, 8);
   return list.length ? list.map((s) => `- ${s.slug}: ${s.description}`).join('\n') : 'no matching skill';
 }

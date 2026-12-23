@@ -202,4 +202,5 @@ export function holdModels(who) { const f = path.join(DATA, 'bench.lock'), put =
 export const MIN_VRAM_RESERVE = process.platform === 'win32' ? 2.5 : 1.5;   // Windows starts to swap card memory below 2.5; on Linux 1.5 measured faster (owner's yes, 2026-12-22)
 export const reserved = () => { try { return Date.now() - fs.statSync(path.join(DATA, 'bench.lock')).mtimeMs < 180_000; } catch { return false; } };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export const nowClock = () => new Date().toLocaleTimeString('en-GB', { hour12: false });
+const clock = new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false });      // made once: toLocaleTimeString makes one for every line of the log
+export const nowClock = () => clock.format(new Date());

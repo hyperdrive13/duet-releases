@@ -53,7 +53,7 @@ const logStore = store('harness-log.json', { items: [] });
 let logDirty = false, tasksDirty = false;
 setInterval(() => {
   if (logDirty) { logDirty = false; logStore.save(); }
-  if (tasksDirty) { tasksDirty = false; tasksStore.value.items = tasksStore.value.items.slice(0, 100); tasksStore.save(); }
+  if (tasksDirty) { tasksDirty = false; tasksStore.value.items = tasksStore.value.items.filter((t, i) => i < 100 || running.has(t.id)); tasksStore.save(); }
 }, 2000).unref();
 
 // tasks that were running when the app closed cannot resume
@@ -104,13 +104,17 @@ function systemFor(pod, task, privateMem) {
    comes along only when the request is about the engine, speed or the system. */
 const HARD = /(```|\b(code|function|script|program|bug|stack trace|traceback|debug|refactor|algorithm|prove|proof|calculate|solve|equation|integral|derivative|math|plan|roadmap|design|architecture|step by step|optimi[sz]e|strategy)\b)|[\s\S]{600,}/i;
 const SYSTEMY = /\b(engine|speed|faster|slow|tok\/s|tokens? per|bench|tun(e|ing)|vram|gpu|cpu|ram|model|load|experts?|optimi[sz]|improve|journal|setting|latency|prefill|decode|crash|error|log)\b/i;
+/* Memory helps a task, it does not decide whether there is one: trouble in the database is said in the log and the agent works without it. */
+function fromMemory(look) {
+  try { return look(); } catch (err) { MEM.forgetRecall(); log('memory', `not available for this task: ${err.message}`, 're'); return ''; }
+}
 function contextFor(pod, task, privateMem, chat = false) {
   return [
     pod?.id === 'seravex' && (!chat || SYSTEMY.test(task)) ? journalBlock() : '',
     methodsBlock(task),
     knobs.settings.skills_auto === false ? '' : knowledgeBlock(task,pod?.tools?.length ? [...pod.tools, 'spawn_agent', 'search_memory', 'save_memory'] : TOOL_NAMES, { inject: Number(knobs.settings.skills_inject ?? 3), budget: Number((isLocalSource(sourceOf(pod)) ? knobs.settings.skills_budget_local : knobs.settings.skills_budget) ?? 14000) }),
-    privateMem ? '' : MEM.mobiusBlock(task, Number(knobs.settings.recall_depth ?? 6), { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] }),
-    privateMem ? '' : tetherBlock(task)
+    privateMem ? '' : fromMemory(() => MEM.mobiusBlock(task, Number(knobs.settings.recall_depth ?? 6), { agent: pod?.name, scopes: ['shared', 'owner_private', 'project', 'installation', 'agent_private', 'system'] })),
+    privateMem ? '' : fromMemory(() => tetherBlock(task))
   ].filter(Boolean).join('\n\n');
 }
 
@@ -854,7 +858,8 @@ export function stopAll() { for (const ac of running.values()) ac.abort(); }
 export function waitTask(id) {
   return new Promise((resolve) => {
     const t = tasksStore.value.items.find((x) => x.id === id);
-    if (t && !running.has(id)) return resolve(t);
+    // not running and not in the list any more (the list keeps 100): nothing will ever report it
+    if (!running.has(id)) return resolve(t || { id, status: 'failed', output: '', error: 'that task is no longer in the list' });
     const on = (done) => { if (done.id === id) { bus.off('task-done', on); resolve(done); } };
     bus.on('task-done', on);
   });
