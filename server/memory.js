@@ -23,6 +23,7 @@ const db = new DatabaseSync(path.join(DATA, 'memory.db'));
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 1000;
   CREATE TABLE IF NOT EXISTS memories (
     rid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, type TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'owner_private',
     project_id TEXT, installation_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -31,6 +32,8 @@ db.exec(`
     retention TEXT NOT NULL DEFAULT 'durable', version INTEGER NOT NULL DEFAULT 1, supersedes TEXT, superseded_by TEXT,
     hash TEXT NOT NULL, deleted_at TEXT, uses INTEGER NOT NULL DEFAULT 0, last_used TEXT);
   CREATE INDEX IF NOT EXISTS mem_live ON memories(deleted_at, superseded_by);
+  CREATE INDEX IF NOT EXISTS mem_hash ON memories(hash);
+  CREATE INDEX IF NOT EXISTS mem_lessons ON memories(rid) WHERE type = 'lesson_negative' AND deleted_at IS NULL AND superseded_by IS NULL;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT, op TEXT NOT NULL, memory_id TEXT, version INTEGER, detail TEXT, hash TEXT);
   CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts USING fts5(content, entities, tokenize = 'unicode61');
   CREATE VIRTUAL TABLE IF NOT EXISTS mem_vocab USING fts5vocab(mem_fts, 'row');
@@ -239,8 +242,10 @@ export function memoryStats() {
 }
 
 /* Fold exact and near-exact duplicates (same words): the older copy is superseded by the newer, nothing is lost. */
+let foldedAt = -1;      // the revision of the last time: without a change since then there is nothing to find
 export function foldMemories() {
-  const rows = db.prepare(`SELECT * FROM memories WHERE ${live} ORDER BY updated_at DESC`).all();
+  if (syncRev() === foldedAt) return 0;
+  const rows = db.prepare(`SELECT rid, id, content FROM memories WHERE ${live} ORDER BY updated_at DESC`).all();
   const seen = new Map();
   let folded = 0;
   tx(() => {
@@ -254,6 +259,7 @@ export function foldMemories() {
       } else seen.set(key, r.id);
     }
   });
+  foldedAt = syncRev();
   if (folded) event('fold', 'system', null, null, `${folded} duplicates`);
   return folded;
 }
@@ -274,8 +280,8 @@ export function recall(query, n = 6, opts = {}) {
   try {
     // Words in more than a fifth of all memories carry little signal and make ranking score everything:
     // rank by the rare words; if every word is common, rank only the most recent matches.
-    const N = Math.max(1, db.prepare('SELECT count(*) n FROM mem_fts').get().n);
-        const dfq = db.prepare('SELECT max(doc) d FROM mem_vocab WHERE term >= ? AND term < ?');
+    const N = Math.max(1, db.prepare('SELECT count(*) n FROM mem_fts_docsize').get().n);      // one row per memory; counting mem_fts itself reads every text
+    const dfq = db.prepare('SELECT max(doc) d FROM mem_vocab WHERE term >= ? AND term < ?');
     const rare = q.filter((w) => { const r = dfq.get(w, w + '\uffff'); return !r || !r.d || r.d / N < 0.2; });
     if (rare.length) {
       rows = db.prepare(`SELECT m.*, f.rank AS rank FROM (SELECT rowid, rank FROM mem_fts WHERE mem_fts MATCH ? ORDER BY rank LIMIT ?) f
@@ -307,10 +313,12 @@ export function recall(query, n = 6, opts = {}) {
   // one hop along the graph: memories consolidated from, derived from or linked to a hit come along when there is room
   if (out.length && out.length < n + Math.ceil(n / 2) && opts.graph !== false) {
     const have = new Set(out.map((r) => r.id));
-    const nb = db.prepare(`SELECT m.* FROM links l JOIN memories m ON m.id = (CASE WHEN l.a_id = ? THEN l.b_id ELSE l.a_id END)
-      WHERE ((l.a_kind = 'memory' AND l.a_id = ?) OR (l.b_kind = 'memory' AND l.b_id = ?)) AND l.a_kind = 'memory' AND l.b_kind = 'memory' AND m.${live.replace(/ AND /g, ' AND m.')} LIMIT 4`);
+    // each side by its own index: as one OR, SQLite went through the links of all memories for every hit
+    const nb = db.prepare(`SELECT m.* FROM (SELECT a_id, rel, b_id, b_id AS other FROM links WHERE a_kind = 'memory' AND a_id = ? AND b_kind = 'memory'
+        UNION SELECT a_id, rel, b_id, a_id FROM links WHERE b_kind = 'memory' AND b_id = ? AND +a_kind = 'memory') l
+      CROSS JOIN memories m ON m.id = l.other WHERE m.${live.replace(/ AND /g, ' AND m.')} ORDER BY l.a_id, l.rel, l.b_id LIMIT 4`);
     for (const r of [...out]) {
-      for (const x of nb.all(r.id, r.id, r.id)) {
+      for (const x of nb.all(r.id, r.id)) {
         if (have.has(x.id) || !allowed(x) || out.length >= n + Math.ceil(n / 2)) continue;
         have.add(x.id); out.push(x);
       }
@@ -322,9 +330,17 @@ export function recall(query, n = 6, opts = {}) {
 }
 
 /* What did not work, newest first (tethers.js). alike: how much of the shorter text's words both share, 0 to 1. */
-export const lessons = (n = 400) => db.prepare(`SELECT * FROM memories WHERE type = 'lesson_negative' AND ${live} ORDER BY rid DESC LIMIT ?`).all(n).map(shape);
+export const lessons = (n = 400) => db.prepare(`SELECT * FROM memories INDEXED BY mem_lessons WHERE type = 'lesson_negative' AND ${live} ORDER BY rid DESC LIMIT ?`).all(n).map(shape);
+// a request is held against up to 400 lessons each time, and the lessons stay the same: their words are kept
+const wordsOf = new Map();
+function termsKept(s) {
+  const k = String(s);
+  let t = wordsOf.get(k);
+  if (!t) { if (wordsOf.size >= 1000) wordsOf.clear(); t = terms(k); if (k.length <= 2000) wordsOf.set(k, t); }
+  return t;
+}
 export function alike(a, b) {
-  const [x, y] = [terms(a), terms(b)], both = x.filter((w) => y.includes(w)).length;
+  const [x, y] = [termsKept(a), termsKept(b)], both = x.filter((w) => y.includes(w)).length;
   return both < 2 ? 0 : both / Math.min(x.length, y.length);
 }
 
@@ -348,6 +364,7 @@ process.on('exit', () => { try { flushUses(); } catch { /* closing */ } });
 export const isLocalSource = (src) => !src || src === 'main' || src === 'host' || src === 'seravex' || src === 'bay:local' || src === 'auto' || String(src).startsWith('ep:');
 
 export let lastRecall = [];
+export const forgetRecall = () => { lastRecall = []; };
 export function recallBlock(query, n = 6, budget = Number(knobs.settings?.memory_budget ?? 2400), opts = {}) {
   const hits = recall(query, n, opts);
   lastRecall = hits.map((m) => m.id);
@@ -409,11 +426,12 @@ export function memoryGraph(limit = 260) {
    For the memories a recall found: which tools, skills and agents worked with them before, and how often. */
 export function capabilitiesFor(memIds, limit = 6) {
   if (!memIds?.length) return [];
+  // CROSS JOIN: from the memory to its tasks. Left to choose, SQLite started with every task there ever was
   const q = db.prepare(`SELECT l2.b_kind AS kind, l2.b_id AS id, count(*) AS n FROM links l1
-    JOIN links l2 ON l2.a_kind = 'task' AND l2.a_id = l1.b_id AND l2.rel = 'used'
+    CROSS JOIN links l2 ON l2.a_kind = 'task' AND l2.a_id = l1.b_id AND l2.rel = 'used'
     WHERE l1.a_kind = 'memory' AND l1.a_id = ? AND l1.rel = 'informed' AND l1.b_kind = 'task' GROUP BY l2.b_kind, l2.b_id`);
   const qa = db.prepare(`SELECT l2.a_id AS id, count(*) AS n FROM links l1
-    JOIN links l2 ON l2.b_kind = 'task' AND l2.b_id = l1.b_id AND l2.rel = 'ran' AND l2.a_kind = 'agent'
+    CROSS JOIN links l2 ON l2.b_kind = 'task' AND l2.b_id = l1.b_id AND l2.rel = 'ran' AND +l2.a_kind = 'agent'
     WHERE l1.a_kind = 'memory' AND l1.a_id = ? AND l1.rel = 'informed' GROUP BY l2.a_id`);
   const acc = new Map();
   for (const id of memIds) {

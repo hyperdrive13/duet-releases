@@ -16,6 +16,7 @@ const db = new DatabaseSync(path.join(DATA, 'library.db'));
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 1000;
   CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, source TEXT, conv TEXT, chars INTEGER NOT NULL, at TEXT NOT NULL, hash TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS docs_conv ON docs(conv);
   CREATE UNIQUE INDEX IF NOT EXISTS docs_once ON docs(hash, conv);
